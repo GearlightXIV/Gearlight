@@ -115,6 +115,7 @@ public sealed partial class ArmoryWindow
         // Small and white, centred above the character on the left menu's GLAMOUR row.
         var r = MathF.Round(14.5f * s);
         var cy = _navGlamourCenterY > min.Y ? _navGlamourCenterY : min.Y + 52f * s; // same row as the left menu's GLAMOUR
+        if (_vitalsBottom > 0f) cy = MathF.Max(cy, _vitalsBottom + MathF.Round(14.5f * s) + 8f * s); // below the HP/MP bars
         var c = new Vector2(MathF.Round(min.X + size.X * 0.5f), MathF.Round(cy));
         ImGui.SetCursorScreenPos(c - new Vector2(r + 4f));
         var clicked = ImGui.InvisibleButton("##TryOnBack", new Vector2((r + 4f) * 2f));

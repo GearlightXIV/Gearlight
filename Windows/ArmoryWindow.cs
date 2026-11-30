@@ -54,6 +54,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     private volatile string? _pendingPhotoToast;
     private bool _supersampleWarned;
     private float _navGlamourCenterY; // vertical centre of the left menu's GLAMOUR row (the try-on icon lines up with it)
+    private float _vitalsBottom;      // bottom of the top-centre HP/MP bars (0 when hidden)
     private readonly IClientState _clientState;
 
     private List<GearsetInfo> _gearsets = new();
@@ -672,6 +673,15 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             bisText,
             bis != null && bis.TotalItems > 0 && bis.ItemsMatched >= bis.TotalItems,
             ilvHovered && !inspecting);
+
+        // Live HP/MP centred at the top of the stage — only for the worn gear (a previewed gearset would have
+        // different numbers) and never while inspecting someone else.
+        _vitalsBottom = 0f;
+        if (!inspecting && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals)
+        {
+            _backdropRenderer.DrawVitalsCentered(dl, min.X + (max.X - min.X) * 0.5f, min.Y + 28f * uiScale, vitals, uiScale);
+            _vitalsBottom = min.Y + 28f * uiScale + 32f * uiScale; // text + bar + glow
+        }
 
         if (inspecting) return; // the rest (BiS link, title picker, equip, gear care) is about the local character
 

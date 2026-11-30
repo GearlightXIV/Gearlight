@@ -351,8 +351,92 @@ public sealed class StageBackdropRenderer
                     ImGui.ColorConvertFloat4ToU32(itemLevelHovered ? ivory : gold), ilvStr, 0.48f);
                 LastItemLevelRect = (new Vector2(x - 4f * uiScale, row3Y - 2f * uiScale), new Vector2(right, row3Y + lvDim.Y + 2f * uiScale));
             }
+
         }
     }
+
+    /// <summary>
+    /// Live vitals centred at the top of the stage, in the HUD's frosted-glass style: for each resource a diamond bullet +
+    /// label, the value on the right, and a glass track with a gold hairline holding a gradient fill with a gloss line,
+    /// a soft glow and a white diamond at the current value. A small gold ornament sits between HP and MP.
+    /// Colours follow the game (HP green, MP pink, CP purple, GP blue).
+    /// </summary>
+    public void DrawVitalsCentered(ImDrawListPtr dl, float centerX, float y, (uint Hp, uint MaxHp, uint Res, uint MaxRes, string ResLabel) v, float uiScale)
+    {
+        if (v.MaxHp == 0) return;
+        var textSz = 14f * uiScale;
+        var barW = MathF.Round(160f * uiScale);
+        var barH = MathF.Max(5f, MathF.Round(6f * uiScale));
+        var gap = MathF.Round(44f * uiScale);
+        var gold = new Vector4(0.95f, 0.80f, 0.42f, 1f);
+        var resCol = v.ResLabel switch
+        {
+            "CP" => new Vector4(0.72f, 0.55f, 0.95f, 1f),
+            "GP" => new Vector4(0.42f, 0.70f, 1.00f, 1f),
+            _ => new Vector4(0.96f, 0.50f, 0.78f, 1f),
+        };
+        var items = new List<(string Label, uint Cur, uint Max, Vector4 Col)> { ("HP", v.Hp, v.MaxHp, new Vector4(0.58f, 0.88f, 0.38f, 1f)) };
+        if (v.MaxRes > 0) items.Add((v.ResLabel, v.Res, v.MaxRes, resCol));
+
+        var total = items.Count * barW + (items.Count - 1) * gap;
+        var x = MathF.Round(centerX - total * 0.5f);
+        float barY = 0f;
+        using (_fonts.PickMiedinger(textSz).Push())
+        {
+            for (var idx = 0; idx < items.Count; idx++)
+            {
+                var (label, cur, max, col) = items[idx];
+                var num = cur.ToString("N0");
+                var numDim = CalcScaledTextSize(num, textSz);
+                var labDim = CalcScaledTextSize(label, textSz);
+                var mid = y + numDim.Y * 0.5f;
+
+                // label with a diamond bullet, value on the right
+                DrawDiamondFilled(dl, new Vector2(x + 3.5f * uiScale, mid), 3f * uiScale, ImGui.ColorConvertFloat4ToU32(col));
+                AddScaledTextShadow(dl, new Vector2(x + 11f * uiScale, y), textSz, ImGui.ColorConvertFloat4ToU32(col), label, 0.6f);
+                AddScaledTextShadow(dl, new Vector2(x + barW - numDim.X, y), textSz, ImGui.ColorConvertFloat4ToU32(new Vector4(0.97f, 0.97f, 0.95f, 0.95f)), num, 0.6f);
+
+                // glass track with a gold hairline
+                barY = MathF.Round(y + numDim.Y + 4f * uiScale);
+                var tMin = new Vector2(x, barY);
+                var tMax = new Vector2(x + barW, barY + barH);
+                var r = barH * 0.5f;
+                dl.AddRectFilled(tMin - new Vector2(1f), tMax + new Vector2(1f), ImGui.ColorConvertFloat4ToU32(new Vector4(0.02f, 0.03f, 0.05f, 0.62f)), r + 1f);
+
+                var frac = max > 0 ? Math.Clamp(cur / (float)max, 0f, 1f) : 0f;
+                if (frac > 0f)
+                {
+                    var fMax = new Vector2(x + MathF.Max(barH, barW * frac), barY + barH);
+                    for (var g = 3; g >= 1; g--) // soft glow
+                        dl.AddRectFilled(tMin - new Vector2(g * 1.5f * uiScale), fMax + new Vector2(g * 1.5f * uiScale),
+                            ImGui.ColorConvertFloat4ToU32(col with { W = 0.07f }), r + g * 1.5f * uiScale);
+                    var dark = ImGui.ColorConvertFloat4ToU32(new Vector4(col.X * 0.55f, col.Y * 0.55f, col.Z * 0.55f, 1f));
+                    var bright = ImGui.ColorConvertFloat4ToU32(col);
+                    dl.PushClipRect(tMin, fMax, true);
+                    dl.AddRectFilledMultiColor(tMin, fMax, dark, bright, bright, dark);
+                    dl.PopClipRect();
+                    // gloss line along the top
+                    dl.AddLine(new Vector2(x + r, barY + 1f), new Vector2(fMax.X - r, barY + 1f),
+                        ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.38f)), 1f);
+                    // white diamond at the current value
+                    DrawDiamondFilled(dl, new Vector2(fMax.X, barY + barH * 0.5f), barH * 0.85f, ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.95f)));
+                }
+                dl.AddRect(tMin - new Vector2(1f), tMax + new Vector2(1f), ImGui.ColorConvertFloat4ToU32(gold with { W = 0.42f }), r + 1f, ImDrawFlags.None, 1f);
+
+                // gold ornament between the bars
+                if (idx < items.Count - 1)
+                {
+                    var oc = new Vector2(x + barW + gap * 0.5f, barY + barH * 0.5f);
+                    var line = ImGui.ColorConvertFloat4ToU32(gold with { W = 0.55f });
+                    dl.AddLine(oc - new Vector2(gap * 0.32f, 0f), oc - new Vector2(6f * uiScale, 0f), line, 1f);
+                    dl.AddLine(oc + new Vector2(6f * uiScale, 0f), oc + new Vector2(gap * 0.32f, 0f), line, 1f);
+                    DrawDiamondFilled(dl, oc, 3.6f * uiScale, ImGui.ColorConvertFloat4ToU32(gold));
+                }
+                x += barW + gap;
+            }
+        }
+    }
+
 
     /// <summary>Screen rect of the "ILV … · BIS …" segment from the last DrawFf80TopRightHero call (click → BiS).</summary>
     public (Vector2 Min, Vector2 Max)? LastItemLevelRect { get; private set; }

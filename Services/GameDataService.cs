@@ -964,6 +964,19 @@ public sealed class GameDataService
 
     public List<GearSlotInfo> ReadLiveEquippedSlots() => ReadContainerSlots(InventoryType.EquippedItems);
 
+    /// <summary>
+    /// Live HP and the job's second resource of the local player: MP for combat jobs, CP for crafters, GP for gatherers
+    /// (as the game's own bars). Null when not logged in.
+    /// </summary>
+    public (uint Hp, uint MaxHp, uint Res, uint MaxRes, string ResLabel)? GetLocalVitals()
+    {
+        if (_objectTable.LocalPlayer is not Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc) return null;
+        var job = pc.ClassJob.RowId;
+        if (job is >= 8 and <= 15) return (pc.CurrentHp, pc.MaxHp, pc.CurrentCp, pc.MaxCp, "CP");
+        if (job is >= 16 and <= 18) return (pc.CurrentHp, pc.MaxHp, pc.CurrentGp, pc.MaxGp, "GP");
+        return (pc.CurrentHp, pc.MaxHp, pc.CurrentMp, pc.MaxMp, "MP");
+    }
+
     /// <summary>Gearset id used for the synthetic gearset of an inspected player (Gearlight Inspect).</summary>
     public const int InspectGearsetId = -100;
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Live HP and MP (CP for crafters, GP for gatherers) bars at the top of the stage while viewing your equipped gearset.
+- New plugin icon.
+
 ## 0.1.1
 
 - Licensed under the GNU AGPL v3.0.
