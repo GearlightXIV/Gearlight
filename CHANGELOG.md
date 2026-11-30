@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15
+
+- The GAZE panel opens above the bottom bar, inside the window; the direction pad only shows in Manual mode.
+
 ## 0.1.14
 
 - New GAZE button on the bottom bar: choose where the character looks — the animation's own gaze, at the camera (follows when you orbit), or a manual direction you drag on a pad; the head can turn along. Saved per job.

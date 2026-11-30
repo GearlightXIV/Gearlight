@@ -1379,7 +1379,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     ImGui.OpenPopup("##GazePopup");
                 if (gazeOn) ImGui.PopStyleColor();
                 if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Para onde o personagem olha (cabeça e olhos)."));
-                DrawGazePopup(pScale);
+                var gazeBtnMin = ImGui.GetItemRectMin();
+                var gazeBtnMax = ImGui.GetItemRectMax();
+                DrawGazePopup(pScale, gazeBtnMin, gazeBtnMax);
 
                 ImGui.SameLine(0, gap);
                 if (ImGui.Button(camLabel + "##stripCam", new Vector2(camW, btnH)))
@@ -1401,8 +1403,15 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     /// <summary>
     /// Gaze popup: Natural / Camera / Manual, a drag pad for the manual direction and "head follows".
     /// </summary>
-    private void DrawGazePopup(float s)
+    private void DrawGazePopup(float s, Vector2 btnMin, Vector2 btnMax)
     {
+        // open above the bottom bar, centred on the button, and kept inside the plugin window
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        var popW = MathF.Round(360f * s); // room for the three mode buttons in the game font
+        var x = Math.Clamp((btnMin.X + btnMax.X) * 0.5f - popW * 0.5f, winMin.X + 8f, winMax.X - popW - 8f);
+        ImGui.SetNextWindowPos(new Vector2(x, btnMin.Y - 8f * s), ImGuiCond.Always, new Vector2(0f, 1f));
+        ImGui.SetNextWindowSize(new Vector2(popW, 0f), ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f, 10f) * s);
         ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
@@ -1429,41 +1438,40 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             if (ImGui.RadioButton(modes[i] + "##gazeMode" + i, mode == i)) { mode = i; changed = true; }
         }
 
-        // drag pad: a circle with a dot (manual direction); dragging switches to Manual
-        var padSz = MathF.Round(150f * s);
-        var p0 = ImGui.GetCursorScreenPos() + new Vector2(MathF.Round((ImGui.GetContentRegionAvail().X - padSz) * 0.5f), 4f * s);
-        ImGui.SetCursorScreenPos(p0);
-        ImGui.InvisibleButton("##gazePad", new Vector2(padSz, padSz));
-        var dl = ImGui.GetWindowDrawList();
-        var c = p0 + new Vector2(padSz * 0.5f);
-        var r = padSz * 0.5f - 4f * s;
-        dl.AddCircleFilled(c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.08f, 0.10f, 0.15f, 0.85f)), 48);
-        dl.AddCircle(c, r, ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.45f }), 48, 1.2f);
-        dl.AddLine(c - new Vector2(r, 0), c + new Vector2(r, 0), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.10f)), 1f);
-        dl.AddLine(c - new Vector2(0, r), c + new Vector2(0, r), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.10f)), 1f);
-        if (ImGui.IsItemActive())
-        {
-            var m = (ImGui.GetMousePos() - c) / r;
-            if (m.Length() > 1f) m = Vector2.Normalize(m);
-            manual = new Vector2(m.X, -m.Y);
-            mode = 2;
-            changed = true;
-        }
         if (mode == 2)
         {
+            // drag pad (Manual only): a circle with a dot for the direction
+            var padSz = MathF.Round(150f * s);
+            var p0 = ImGui.GetCursorScreenPos() + new Vector2(MathF.Round((ImGui.GetContentRegionAvail().X - padSz) * 0.5f), 4f * s);
+            ImGui.SetCursorScreenPos(p0);
+            ImGui.InvisibleButton("##gazePad", new Vector2(padSz, padSz));
+            var dl = ImGui.GetWindowDrawList();
+            var c = p0 + new Vector2(padSz * 0.5f);
+            var r = padSz * 0.5f - 4f * s;
+            dl.AddCircleFilled(c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.08f, 0.10f, 0.15f, 0.85f)), 48);
+            dl.AddCircle(c, r, ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.45f }), 48, 1.2f);
+            dl.AddLine(c - new Vector2(r, 0), c + new Vector2(r, 0), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.10f)), 1f);
+            dl.AddLine(c - new Vector2(0, r), c + new Vector2(0, r), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.10f)), 1f);
+            if (ImGui.IsItemActive())
+            {
+                var m = (ImGui.GetMousePos() - c) / r;
+                if (m.Length() > 1f) m = Vector2.Normalize(m);
+                manual = new Vector2(m.X, -m.Y);
+                changed = true;
+            }
             var dot = c + new Vector2(manual.X, -manual.Y) * r;
             dl.AddCircleFilled(dot, 6f * s, ImGui.ColorConvertFloat4ToU32(ColGold), 16);
             dl.AddCircle(dot, 9f * s, ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.5f }), 16, 1f);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Arraste para escolher a direção."));
         }
         else
         {
-            var txt = mode == 1 ? Loc.T("Olhando para a câmera") : Loc.T("Olhar da própria animação");
-            var ts = ImGui.CalcTextSize(txt);
-            dl.AddText(c - ts * 0.5f, ImGui.ColorConvertFloat4ToU32(ColTextDim), txt);
+            ImGui.Spacing();
+            ImGui.TextColored(ColTextDim, mode == 1 ? Loc.T("Olhando para a câmera") : Loc.T("Olhar da própria animação"));
+            ImGui.Spacing();
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Arraste para escolher a direção."));
 
-        if (ImGui.Checkbox(Loc.T("Virar a cabeça junto"), ref head)) changed = true;
+        if (mode != 0 && ImGui.Checkbox(Loc.T("Virar a cabeça junto"), ref head)) changed = true;
 
         if (changed) _stageRenderer.SetGaze(mode, manual, head);
         ImGui.EndPopup();
