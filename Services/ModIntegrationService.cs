@@ -229,8 +229,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
         bool hideHeadgearOverride,
         bool closeVisorOverride,
         bool weaponDrawn,
-        bool appearanceOnly = false,
-        bool keepLiveAppearance = false)
+        bool appearanceOnly = false)
     {
         GlamourerApplied = false;
         AppliedDesignCount = 0;
@@ -276,9 +275,6 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 // appearanceOnly (Glamour Plate previews): keep only Customizations (bit 2) so face/hair/makeup
                 // designs still show, while the plate's gear is never overridden by a design's equipment.
                 var flags = appearanceOnly ? rule.TypeFlags & 2 : rule.TypeFlags;
-                // the worn look: the actor's customize already is Glamourer's current state (manual changes
-                // included); an automation design would put back an older face / hair
-                if (keepLiveAppearance) flags &= ~2;
                 if (flags == 0) continue;
                 ApplyDesignJsonToCharacterData(data, design, flags, useHeadgearOverride, closeVisorOverride);
                 appliedNames.Add(design["Name"]?.ToString() ?? rule.DesignId.ToString()[..8]);

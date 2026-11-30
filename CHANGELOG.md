@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.17
+
+- Fix: since 0.1.16 your character could show without the face/hair set by your Glamourer automation. Glamourer automation designs apply to your current character again.
+
 ## 0.1.16
 
 - The stage reloads by itself when a mod in your Penumbra collection is turned on/off or your character is redrawn (a re-enabled hair mod used to stay missing until the next gear change).

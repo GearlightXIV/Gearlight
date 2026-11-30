@@ -911,8 +911,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _config.HideHeadgearOverride,
                 _config.CloseVisorOverride,
                 _weaponDrawn,
-                appearanceOnly: glamourerAppearanceOnly,
-                keepLiveAppearance: _previewingGearsetId == null); // live character: its customize is already Glamourer's state
+                appearanceOnly: glamourerAppearanceOnly);
         }
 
         var itemsDiag = string.Join(",", itemIds.ToArray());
