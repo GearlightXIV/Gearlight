@@ -1111,8 +1111,14 @@ public sealed class GameDataService
         try
         {
             string command;
-            if (glassesId == 0) command = "/facewear";
-            else
+            // There's no "remove" command: /facewear only equips. Sending the worn facewear's name again is tried as a
+            // toggle (as /fashion does for accessories); the caller checks whether it actually came off.
+            if (glassesId == 0)
+            {
+                var worn = GetLiveGlasses()?.Item1 ?? 0;
+                if (worn == 0) return true;
+                glassesId = worn;
+            }
             {
                 if (_glasses?.GetRowOrDefault(glassesId) is not { } row) return false;
                 var name = row.Name.ExtractText().Replace("\"", string.Empty).Trim();

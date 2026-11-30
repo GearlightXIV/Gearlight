@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.9
+
+- Eye button next to the HP/MP bars to hide them, in the same style as the weapon/headgear buttons; while hidden it shows up when you hover where the bars were.
+- CLASSES: jobs whose gearset is linked to a glamour plate show the plate number.
+- Facewear: the "remove" button now sends the worn facewear's name again, and warns you if the game kept it on.
+
 ## 0.1.8
 
 - New setting to hide the HP/MP (CP/GP) bars at the top of the stage.

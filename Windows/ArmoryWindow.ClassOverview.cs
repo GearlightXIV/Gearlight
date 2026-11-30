@@ -151,6 +151,16 @@ public sealed partial class ArmoryWindow
         return y + 4f * s;
     }
 
+    /// <summary>Two stacked cards (the game's glamour plate symbol), drawn in outline.</summary>
+    private static void DrawPlateGlyph(ImDrawListPtr dl, Vector2 min, Vector2 size, uint col, float s)
+    {
+        var off = MathF.Round(MathF.Max(2f, size.X * 0.28f));
+        var back = min + new Vector2(off, -off * 0.6f);
+        dl.AddRect(back, back + size, col, 1.5f * s, ImDrawFlags.None, 1f);
+        dl.AddRectFilled(min, min + size, ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.07f, 1f)), 1.5f * s);
+        dl.AddRect(min, min + size, col, 1.5f * s, ImDrawFlags.None, 1f);
+    }
+
     private void DrawOverviewRow(ImDrawListPtr dl, JobOverviewEntry job, Vector2 pos, float w, float h, float s)
     {
         var max = pos + new Vector2(w, h);
@@ -192,7 +202,22 @@ public sealed partial class ArmoryWindow
             var ls = ImGui.CalcTextSize(lvl);
             dl.AddText(new Vector2(MathF.Round(max.X - 4f * s - ls.X), MathF.Round(pos.Y + 2f * s)),
                 ImGui.ColorConvertFloat4ToU32(isMax ? ColGold : ColIvory with { W = alpha }), lvl);
-            var name = TruncateText(job.Name.ToUpperInvariant(), max.X - tx - ls.X - 12f * s, "...");
+            // linked glamour plate: small plate glyph + number, quiet, left of the level
+            var plateW = 0f;
+            if (gs is { GlamourPlateLink: > 0 } pg)
+            {
+                var num = pg.GlamourPlateLink.ToString();
+                var ns = ImGui.CalcTextSize(num);
+                var nx = max.X - 4f * s - ls.X - 12f * s - ns.X;
+                var plateCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.86f, 0.88f, 0.92f, 0.55f * alpha));
+                dl.AddText(new Vector2(MathF.Round(nx), MathF.Round(pos.Y + 2f * s)), plateCol, num);
+                var gh = MathF.Round(ImGui.GetTextLineHeight() * 0.72f);
+                var gw = MathF.Round(gh * 0.78f);
+                var gMin = new Vector2(MathF.Round(nx - 4f * s - gw), MathF.Round(pos.Y + 2f * s + (ImGui.GetTextLineHeight() - gh) * 0.5f));
+                DrawPlateGlyph(dl, gMin, new Vector2(gw, gh), plateCol, s);
+                plateW = max.X - 4f * s - gMin.X;
+            }
+            var name = TruncateText(job.Name.ToUpperInvariant(), max.X - tx - MathF.Max(ls.X, plateW) - 12f * s, "...");
             dl.AddText(new Vector2(MathF.Round(tx), MathF.Round(pos.Y + 2f * s)),
                 ImGui.ColorConvertFloat4ToU32((hov && unlocked ? ColGold : Vector4.Lerp(ColIvory, roleCol, 0.25f)) with { W = alpha }), name);
         }
@@ -212,6 +237,7 @@ public sealed partial class ArmoryWindow
             var tip = !unlocked ? Loc.T("{0}: ainda não desbloqueado.", job.Name)
                 : isMax ? Loc.T("{0} — Nível {1} (máximo)", job.Name, job.Level)
                 : Loc.T("{0} — Nível {1}\nEXP: {2:N0} / {3:N0}", job.Name, job.Level, job.Exp?.CurrentExp ?? 0, job.Exp?.ExpToNext ?? 0);
+            if (gs is { GlamourPlateLink: > 0 }) tip += "\n" + Loc.T("Vinculado ao Glamour Plate {0}.", gs.GlamourPlateLink);
             if (isCurrent) tip += "\n" + Loc.T("Job atual.");
             else if (gs != null && gs.Id != GameDataService.NoGearsetId)
                 tip += "\n" + Loc.T("Clique para trocar para {0} (gearset '{1}').", job.Name, gs.Name) + "\n" + Loc.T("Botão direito: só ver o gearset.");

@@ -468,5 +468,8 @@
   "Botão direito: só ver o gearset.": "Rechtsklick: Ausrüstungsset nur ansehen.",
   "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "Kein Ausrüstungsset: Wechsle im Spiel den Job und erstelle eins mit der +-Taste.",
   "Mostrar barras de HP/MP": "HP/MP-Leisten anzeigen",
-  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP- und MP-Leisten (CP/GP für Handwerker und Sammler) oben auf der Bühne."
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP- und MP-Leisten (CP/GP für Handwerker und Sammler) oben auf der Bühne.",
+  "Esconder HP/MP": "HP/MP ausblenden",
+  "Mostrar HP/MP": "HP/MP anzeigen",
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "Das Gesichtsaccessoire konnte hier nicht abgelegt werden. Lege es im Gesichtsaccessoire-Fenster des Spiels ab."
 }

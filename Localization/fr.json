@@ -468,5 +468,8 @@
   "Botão direito: só ver o gearset.": "Clic droit : voir seulement la tenue.",
   "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "Pas de tenue : changez de job dans le jeu et créez-en une avec le bouton +.",
   "Mostrar barras de HP/MP": "Afficher les barres de PV/PM",
-  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "Barres de PV et PM (PS/PR pour les artisans et récolteurs) en haut de la scène."
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "Barres de PV et PM (PS/PR pour les artisans et récolteurs) en haut de la scène.",
+  "Esconder HP/MP": "Masquer PV/PM",
+  "Mostrar HP/MP": "Afficher PV/PM",
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "Le jeu n'a pas permis de retirer l'accessoire de visage ici. Retirez-le depuis la fenêtre des accessoires de visage du jeu."
 }

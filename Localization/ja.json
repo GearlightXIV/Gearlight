@@ -468,5 +468,8 @@
   "Botão direito: só ver o gearset.": "右クリック：ギアセットを表示するだけ",
   "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "ギアセットなし：ゲームでジョブを変更し、＋ボタンで作成してください。",
   "Mostrar barras de HP/MP": "HP/MPバーを表示",
-  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "ステージ上部のHP・MPバー（クラフター・ギャザラーはCP/GP）。"
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "ステージ上部のHP・MPバー（クラフター・ギャザラーはCP/GP）。",
+  "Esconder HP/MP": "HP/MPを隠す",
+  "Mostrar HP/MP": "HP/MPを表示",
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "ここではフェイスアクセサリーを外せませんでした。ゲームのフェイスアクセサリー画面から外してください。"
 }

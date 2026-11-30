@@ -361,6 +361,9 @@ public sealed class StageBackdropRenderer
     /// a soft glow and a white diamond at the current value. A small gold ornament sits between HP and MP.
     /// Colours follow the game (HP green, MP pink, CP purple, GP blue).
     /// </summary>
+    /// <summary>Vertical centre of the HP/MP bars from the last draw (the hide button sits on that line).</summary>
+    public float LastVitalsBarMidY { get; private set; }
+
     public void DrawVitalsCentered(ImDrawListPtr dl, float centerX, float y, (uint Hp, uint MaxHp, uint Res, uint MaxRes, string ResLabel) v, float uiScale)
     {
         if (v.MaxHp == 0) return;
@@ -409,6 +412,7 @@ public sealed class StageBackdropRenderer
 
                 // glass track with a gold hairline
                 barY = MathF.Round(y + numDim.Y + 4f * uiScale);
+                LastVitalsBarMidY = barY + barH * 0.5f;
                 var tMin = new Vector2(x, barY);
                 var tMax = new Vector2(x + barW, barY + barH);
                 var r = barH * 0.5f;

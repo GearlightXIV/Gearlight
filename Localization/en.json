@@ -468,5 +468,8 @@
   "Botão direito: só ver o gearset.": "Right-click: just preview the gearset.",
   "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "No gearset: switch job in the game and create one with the + button.",
   "Mostrar barras de HP/MP": "Show HP/MP bars",
-  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP and MP bars (CP/GP for crafters and gatherers) at the top of the stage."
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP and MP bars (CP/GP for crafters and gatherers) at the top of the stage.",
+  "Esconder HP/MP": "Hide HP/MP",
+  "Mostrar HP/MP": "Show HP/MP",
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "The game didn't let Gearlight take the facewear off. Remove it from the game's Facewear window."
 }

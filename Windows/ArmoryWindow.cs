@@ -548,6 +548,49 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     private (Vector2 Min, Vector2 Max)? _jobsDrawerRect;
 
+    /// <summary>
+    /// Hide/show button for the HP/MP bars, in the mini toggle style of the gear-slot buttons: right of the bars, on
+    /// their line; when hidden it sits where the bars were and only shows while the mouse is over that spot. Same setting as the checkbox in Settings.
+    /// </summary>
+    private void DrawVitalsToggle(ImDrawListPtr dl, float cx, float top, float halfW, float uiScale)
+    {
+        // same square mini toggle as the weapon / headgear / visor buttons beside the gear slots
+        var sz = MathF.Round(21f * uiScale);
+        var shown = _config.ShowVitals;
+        // on the bars' line (last drawn position; estimated before the first draw)
+        var barMid = _backdropRenderer.LastVitalsBarMidY > top ? _backdropRenderer.LastVitalsBarMidY : top + 25f * uiScale;
+        var pos = shown
+            ? new Vector2(MathF.Round(cx + halfW + 12f * uiScale), MathF.Round(barMid - sz * 0.5f))
+            : new Vector2(MathF.Round(cx - sz * 0.5f), MathF.Round(barMid - sz * 0.5f));
+        if (!shown)
+        {
+            // hidden bars: the button stays invisible until the mouse comes to where the bars were
+            var m = ImGui.GetMousePos();
+            if (m.X < cx - halfW || m.X > cx + halfW || m.Y < top - 12f * uiScale || m.Y > barMid + 16f * uiScale) return;
+        }
+
+        if (DrawSlotMiniToggle(dl, "##vitalsToggle", pos, sz, !shown,
+                shown ? Loc.T("Esconder HP/MP") : Loc.T("Mostrar HP/MP"),
+                (d, c, gs, col) => DrawEyeToggleGlyph(d, c, gs, col, !shown)))
+        {
+            _config.ShowVitals = !shown;
+            _config.Save();
+        }
+    }
+
+    /// <summary>Eye outline (crossed out when the thing it stands for is hidden), in the mini toggle style.</summary>
+    private static void DrawEyeToggleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col, bool hidden)
+    {
+        var w = sz * 0.30f;
+        var h = sz * 0.36f;
+        var t = MathF.Max(1.2f, sz * 0.075f);
+        dl.AddBezierQuadratic(c - new Vector2(w, 0f), c - new Vector2(0f, h), c + new Vector2(w, 0f), col, t, 12);
+        dl.AddBezierQuadratic(c - new Vector2(w, 0f), c + new Vector2(0f, h), c + new Vector2(w, 0f), col, t, 12);
+        dl.AddCircleFilled(c, sz * 0.075f, col, 10);
+        if (hidden)
+            dl.AddLine(c + new Vector2(-w * 1.05f, -w * 0.9f), c + new Vector2(w * 1.05f, w * 0.9f), col, t * 1.15f);
+    }
+
     private void DrawFf80LeftNavMenu(ImDrawListPtr dl, Vector2 startPos, float uiScale)
     {
         (OverlayDrawer Drawer, string Label, int Count)[] items =
@@ -721,10 +764,17 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // Live HP/MP centred at the top of the stage — only for the worn gear (a previewed gearset would have
         // different numbers) and never while inspecting someone else.
         _vitalsBottom = 0f;
-        if (_config.ShowVitals && !inspecting && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals)
+        if (!inspecting && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals && vitals.MaxHp > 0)
         {
-            _backdropRenderer.DrawVitalsCentered(dl, min.X + (max.X - min.X) * 0.5f, min.Y + 28f * uiScale, vitals, uiScale);
-            _vitalsBottom = min.Y + 28f * uiScale + 32f * uiScale; // text + bar + glow
+            var vCx = min.X + (max.X - min.X) * 0.5f;
+            var vTop = min.Y + 28f * uiScale;
+            if (_config.ShowVitals)
+            {
+                _backdropRenderer.DrawVitalsCentered(dl, vCx, vTop, vitals, uiScale);
+                _vitalsBottom = vTop + 32f * uiScale; // text + bar + glow
+            }
+            // same widths as DrawVitalsCentered: 160 per bar, 44 between them
+            DrawVitalsToggle(dl, vCx, vTop, (vitals.MaxRes > 0 ? 364f : 160f) * uiScale * 0.5f, uiScale);
         }
 
         if (inspecting) return; // the rest (BiS link, title picker, equip, gear care) is about the local character
@@ -1688,8 +1738,17 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     /// Facewear (glasses) slot, a small glass square left of the head toggles. Facewear isn't an inventory item (it
     /// comes from the Facewear collection), so clicking opens the game's Facewear window instead of a swap list.
     /// </summary>
+    private DateTime? _facewearRemoveCheckAt;
+
     private void DrawFacewearSlot(ImDrawListPtr dl, float rightX, float midY, GearsetInfo gearset, float uiScale)
     {
+        // "remove" is a guess (the game has no command for it): tell the player if the facewear is still on
+        if (_facewearRemoveCheckAt is { } at && DateTime.UtcNow >= at)
+        {
+            _facewearRemoveCheckAt = null;
+            if (_gameData.GetLiveGlasses() is { Item1: > 0 })
+                ShowToast(Loc.T("O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo."));
+        }
         var sz = MathF.Round(27f * uiScale);
         var pos = new Vector2(MathF.Round(rightX - sz), MathF.Round(midY - sz * 0.5f));
         var info = _gameData.GetGlassesInfo(gearset.GlassesId0);
@@ -1836,6 +1895,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             if (!_gameData.EquipFacewear(chosen))
                 ShowToast(Loc.T("Não foi possível trocar o facewear."));
+            else if (chosen == 0)
+                _facewearRemoveCheckAt = DateTime.UtcNow.AddSeconds(1.5);
             ImGui.CloseCurrentPopup();
         }
         ImGui.EndPopup();
