@@ -349,7 +349,6 @@
   "{0}: ainda não desbloqueado.": "{0}: not unlocked yet.",
   "{0} — Nível {1} (máximo)": "{0} — Level {1} (max)",
   "{0} — Nível {1}\nEXP: {2:N0} / {3:N0}": "{0} — Level {1}\nEXP: {2:N0} / {3:N0}",
-  "Clique para ver o gearset '{0}'.": "Click to view the gearset '{0}'.",
   "POSE PERSONALIZADA (.pose)": "CUSTOM POSE (.pose)",
   "Atalho para abrir/fechar": "Shortcut to open/close",
   "Abre ou fecha a Gearlight. Ignorado enquanto você digita no chat ou em qualquer campo de texto.": "Opens or closes Gearlight. Ignored while you type in chat or any text field.",
@@ -457,5 +456,15 @@
   "ESCOLHA UMA PEÇA": "PICK A PIECE",
   "EQUIPADO": "EQUIPPED",
   "VIRAR {0}": "BECOME {0}",
-  "Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.": "You have the {0} soul crystal stored.\nClick to equip it and become {0}."
+  "Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.": "You have the {0} soul crystal stored.\nClick to equip it and become {0}.",
+  "Facewear": "Facewear",
+  "Nenhum": "None",
+  "Clique para trocar.": "Click to change.",
+  "Você ainda não desbloqueou nenhum facewear.": "You haven't unlocked any facewear yet.",
+  "Tirar o facewear": "Remove facewear",
+  "Não foi possível trocar o facewear.": "Couldn't change the facewear.",
+  "Job atual.": "Current job.",
+  "Clique para trocar para {0} (gearset '{1}').": "Click to switch to {0} (gearset '{1}').",
+  "Botão direito: só ver o gearset.": "Right-click: just preview the gearset.",
+  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "No gearset: switch job in the game and create one with the + button."
 }

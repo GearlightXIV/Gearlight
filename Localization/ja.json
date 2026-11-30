@@ -415,7 +415,6 @@
   "{0}: ainda não desbloqueado.": "{0}: まだ解放されていません。",
   "{0} — Nível {1} (máximo)": "{0} — レベル {1}（上限）",
   "{0} — Nível {1}\nEXP: {2:N0} / {3:N0}": "{0} — レベル {1}\nEXP: {2:N0} / {3:N0}",
-  "Clique para ver o gearset '{0}'.": "クリックでギアセット「{0}」を表示。",
   "Chance de crítico": "クリティカル発動率",
   "Dano crítico": "クリティカル倍率",
   "Chance de direct hit": "ダイレクトヒット発動率",
@@ -457,5 +456,15 @@
   "ESCOLHA UMA PEÇA": "装備を選択",
   "EQUIPADO": "装備中",
   "VIRAR {0}": "{0}になる",
-  "Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.": "{0}のソウルクリスタルを所持しています。\nクリックで装備して{0}になります。"
+  "Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.": "{0}のソウルクリスタルを所持しています。\nクリックで装備して{0}になります。",
+  "Facewear": "フェイスアクセサリー",
+  "Nenhum": "なし",
+  "Clique para trocar.": "クリックで変更",
+  "Você ainda não desbloqueou nenhum facewear.": "フェイスアクセサリーをまだ解放していません。",
+  "Tirar o facewear": "フェイスアクセサリーを外す",
+  "Não foi possível trocar o facewear.": "フェイスアクセサリーを変更できませんでした。",
+  "Job atual.": "現在のジョブ",
+  "Clique para trocar para {0} (gearset '{1}').": "クリックで{0}に切り替え（ギアセット「{1}」）",
+  "Botão direito: só ver o gearset.": "右クリック：ギアセットを表示するだけ",
+  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "ギアセットなし：ゲームでジョブを変更し、＋ボタンで作成してください。"
 }

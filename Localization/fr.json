@@ -415,7 +415,6 @@
   "{0}: ainda não desbloqueado.": "{0} : pas encore débloqué.",
   "{0} — Nível {1} (máximo)": "{0} — Niveau {1} (max)",
   "{0} — Nível {1}\nEXP: {2:N0} / {3:N0}": "{0} — Niveau {1}\nEXP : {2:N0} / {3:N0}",
-  "Clique para ver o gearset '{0}'.": "Cliquez pour voir la tenue « {0} ».",
   "Chance de crítico": "Chances de critique",
   "Dano crítico": "Dégâts critiques",
   "Chance de direct hit": "Chances de coup direct",
@@ -457,5 +456,15 @@
   "ESCOLHA UMA PEÇA": "CHOISISSEZ UNE PIÈCE",
   "EQUIPADO": "ÉQUIPÉ",
   "VIRAR {0}": "DEVENIR {0}",
-  "Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.": "Vous avez le cristal d'âme de {0} en réserve.\nCliquez pour l'équiper et devenir {0}."
+  "Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.": "Vous avez le cristal d'âme de {0} en réserve.\nCliquez pour l'équiper et devenir {0}.",
+  "Facewear": "Accessoire de visage",
+  "Nenhum": "Aucun",
+  "Clique para trocar.": "Cliquez pour changer.",
+  "Você ainda não desbloqueou nenhum facewear.": "Vous n'avez encore débloqué aucun accessoire de visage.",
+  "Tirar o facewear": "Retirer l'accessoire de visage",
+  "Não foi possível trocar o facewear.": "Impossible de changer l'accessoire de visage.",
+  "Job atual.": "Job actuel.",
+  "Clique para trocar para {0} (gearset '{1}').": "Cliquez pour passer en {0} (tenue « {1} »).",
+  "Botão direito: só ver o gearset.": "Clic droit : voir seulement la tenue.",
+  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "Pas de tenue : changez de job dans le jeu et créez-en une avec le bouton +."
 }

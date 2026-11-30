@@ -22,10 +22,12 @@ full-screen stage inspired by modern RPG showcases.
 - **Swap gear from the stage**: click a worn piece to see every piece for that slot in your inventory and Armoury
   Chest, with the item level difference, materia and a BiS mark, and equip it.
 - **Gear at a glance**: materia diamonds and a durability bar on every slot; repair and spiritbond warnings.
+- **Facewear**: see what you wear and pick any unlocked facewear from a slot next to the head.
 - **Glamour Plates**: browse all plates and preview them on your character.
 - **Dyes**: preview any dye on a piece live on the stage; "Dye for real" opens the game's own dye window on that piece.
 - **Try on stage**: put BiS items (or the real item under a glamour) on your character.
-- **CLASSES**: every job of the account on one screen, combat jobs and crafters/gatherers, with level and EXP.
+- **CLASSES**: every job of the account on one screen, combat jobs and crafters/gatherers, with level and EXP; click a
+  job to switch to it.
 - **Status**: crit chance and damage, direct hit, determination, GCD, tenacity and mitigation, with tier hints
   (points wasted and needed for the next tier) and a short explanation of every attribute.
 - **BiS**: The Balance / XivGear / Etro sets, base-stat comparison with what you wear and where you already own each

@@ -729,6 +729,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 }
             }
 
+            // facewear the character wears now (the gearset may not have been saved since it was changed)
+            if (_gameData.GetLiveGlasses() is { } liveGlasses) (glasses0, glasses1) = liveGlasses;
+
             var liveSlots = _gameData.ReadLiveEquippedSlots();
             var data = BuildCleanCharacterData(
                 jobId, activeGsId, liveSlots,
@@ -2000,6 +2003,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         void Mix(ulong v) { hash ^= v; hash *= 1099511628211UL; }
 
         Mix(local.ClassJob.RowId);
+        if (_gameData.GetLiveGlasses() is { } glasses) Mix(glasses.Item1);
         var invMgr = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance();
         var eq = invMgr != null ? invMgr->GetInventoryContainer(FFXIVClientStructs.FFXIV.Client.Game.InventoryType.EquippedItems) : null;
         if (eq != null)

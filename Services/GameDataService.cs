@@ -220,6 +220,7 @@ public sealed record CharacterStatsSnapshot(
 public sealed class GameDataService
 {
     private readonly IDataManager _dataManager;
+    private readonly ExcelSheet<Glasses>? _glasses;
     private readonly IPlayerState _playerState;
     private readonly IObjectTable _objectTable;
     private readonly IPluginLog _log;
@@ -296,6 +297,7 @@ public sealed class GameDataService
         _baseParams = _dataManager.GetExcelSheet<BaseParam>();
         _materias = _dataManager.GetExcelSheet<Materia>();
         _bannerTimelines = _dataManager.GetExcelSheet<BannerTimeline>();
+        _glasses = _dataManager.GetExcelSheet<Glasses>();
         _bannerBgs = _dataManager.GetExcelSheet<BannerBg>();
         _bannerFacials = _dataManager.GetExcelSheet<BannerFacial>();
         _loadingImages = _dataManager.GetExcelSheet<LoadingImage>();
@@ -911,6 +913,7 @@ public sealed class GameDataService
 
             var glasses0 = entry->GlassesIds.Length > 0 ? entry->GlassesIds[0] : (ushort)0;
             var glasses1 = entry->GlassesIds.Length > 1 ? entry->GlassesIds[1] : (ushort)0;
+            if (isEquipped && GetLiveGlasses() is { } liveGlasses) (glasses0, glasses1) = liveGlasses;
 
             list.Add(new GearsetInfo(
                 Id: i,
@@ -938,6 +941,7 @@ public sealed class GameDataService
         {
             var (jobName, jobAbbr, iconId, role) = GetJobInfo(liveJob);
             var slots = ReadLiveEquippedSlots();
+            var (liveG0, liveG1) = GetLiveGlasses() ?? ((ushort)0, (ushort)0);
             var gear = slots.Where(sl => sl.ItemId != 0 && sl.SlotIndex != 5 && sl.SlotIndex != 13).ToList();
             var ilv = gear.Sum(sl => (int)sl.ItemLevel);
             if (!slots.Any(sl => sl.SlotIndex == 1 && sl.ItemId != 0))
@@ -958,8 +962,8 @@ public sealed class GameDataService
                 WeaponsVisible: true,
                 VisorEnabled: false,
                 Slots: slots,
-                GlassesId0: 0,
-                GlassesId1: 0));
+                GlassesId0: liveG0,
+                GlassesId1: liveG1));
         }
 
         return list;
@@ -1043,6 +1047,12 @@ public sealed class GameDataService
                 sig = sig * 31 + live;
                 if (live != saved) changed++;
             }
+            if (GetLiveGlasses() is { } g)
+            {
+                sig = sig * 31 + g.Item1;
+                var savedGlasses = entry->GlassesIds.Length > 0 ? entry->GlassesIds[0] : (ushort)0;
+                if (g.Item1 != savedGlasses) changed++;
+            }
             return (changed, sig);
         }
         catch (Exception ex)
@@ -1053,6 +1063,75 @@ public sealed class GameDataService
     }
 
     public List<GearSlotInfo> ReadLiveEquippedSlots() => ReadContainerSlots(InventoryType.EquippedItems);
+
+    /// <summary>
+    /// Facewear the local player is wearing right now (read from the character, so it is right even when the gearset
+    /// wasn't saved after changing it). Null when not logged in.
+    /// </summary>
+    public unsafe (ushort, ushort)? GetLiveGlasses()
+    {
+        var local = _objectTable.LocalPlayer;
+        if (local == null || local.Address == IntPtr.Zero) return null;
+        var chara = (FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)local.Address;
+        var ids = chara->DrawData.GlassesIds;
+        return (ids.Length > 0 ? ids[0] : (ushort)0, ids.Length > 1 ? ids[1] : (ushort)0);
+    }
+
+    /// <summary>Name and icon of a facewear (Glasses sheet). Null for 0 / unknown ids.</summary>
+    public (string Name, uint IconId)? GetGlassesInfo(ushort glassesId)
+    {
+        if (glassesId == 0 || _glasses?.GetRowOrDefault(glassesId) is not { } row) return null;
+        var name = row.Name.ExtractText();
+        if (string.IsNullOrWhiteSpace(name)) name = row.Singular.ExtractText();
+        return (Capitalize(name), (uint)Math.Max(0, row.Icon));
+    }
+
+    /// <summary>Facewear the player has unlocked (Facewear collection), in the game's order.</summary>
+    public unsafe List<(ushort Id, string Name, uint IconId)> GetUnlockedFacewear()
+    {
+        var list = new List<(ushort, string, uint)>();
+        var ps = PlayerState.Instance();
+        if (ps == null || _glasses == null) return list;
+        foreach (var row in _glasses)
+        {
+            if (row.RowId == 0 || row.RowId > ushort.MaxValue || row.Icon <= 0) continue;
+            var id = (ushort)row.RowId;
+            if (!ps->IsGlassesUnlocked(id)) continue;
+            if (GetGlassesInfo(id) is { } info) list.Add((id, info.Name, info.IconId));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Puts on a facewear (or takes it off with 0) through the game's own text command (/facewear "name"), the same
+    /// as typing it in chat: no game window opens. The name comes from the Glasses sheet in the client language.
+    /// </summary>
+    public unsafe bool EquipFacewear(ushort glassesId)
+    {
+        try
+        {
+            string command;
+            if (glassesId == 0) command = "/facewear";
+            else
+            {
+                if (_glasses?.GetRowOrDefault(glassesId) is not { } row) return false;
+                var name = row.Name.ExtractText().Replace("\"", string.Empty).Trim();
+                if (name.Length == 0) return false;
+                command = $"/facewear \"{name}\"";
+            }
+            var ui = FFXIVClientStructs.FFXIV.Client.UI.UIModule.Instance();
+            if (ui == null) return false;
+            var str = FFXIVClientStructs.FFXIV.Client.System.String.Utf8String.FromString(command);
+            ui->ProcessChatBoxEntry(str, IntPtr.Zero, false);
+            str->Dtor(true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao trocar o facewear");
+            return false;
+        }
+    }
 
     /// <summary>
     /// Live HP and the job's second resource of the local player: MP for combat jobs, CP for crafters, GP for gatherers

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7
+
+- Facewear slot next to the head toggles: shows the facewear you're wearing and opens a picker with every facewear you've unlocked (equipped with the game's /facewear command, no game window).
+- The stage now shows the facewear you're actually wearing, even if the gearset wasn't saved after changing it; a different facewear also lights up the save-gearset button.
+- CLASSES: click a job to switch to it right there (right-click only previews its gearset); the current job is marked.
+- CLASSES: tanks, healers and ranged on the first column, melee and casters on the second, and rows shrink on small windows so every job fits (Beastmaster no longer falls off the panel). Gear slots are hidden behind the panel.
+- Left menu entries covered by the Jobs drawer are drawn blurred instead of cutting across its header.
+
 ## 0.1.6
 
 - Swap gear from the stage: click a worn piece to list every piece for that slot in your inventory and Armoury Chest (item level difference, location, materia, BiS mark) and equip it.

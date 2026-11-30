@@ -9,7 +9,8 @@ namespace Gearlight.Windows;
 /// <summary>
 /// Class overview: every job of the account on one screen, combat jobs on the left (tanks, healers, melee, ranged,
 /// casters; two columns) and crafters / gatherers on the right. Icon, name, level (MAX in gold) and an EXP bar; jobs not
-/// unlocked yet are dimmed. Clicking a job with a gearset previews that gearset. Opened from the left menu (CLASSES).
+/// unlocked yet are dimmed. Clicking a job with a gearset switches to it (right-click only previews); the current job has
+/// a gold mark. Opened from the left menu (CLASSES).
 /// </summary>
 public sealed partial class ArmoryWindow
 {
@@ -42,15 +43,46 @@ public sealed partial class ArmoryWindow
         // dim the stage behind
         dl.AddRectFilled(min, min + size, ImGui.ColorConvertFloat4ToU32(new Vector4(0.01f, 0.02f, 0.04f, 0.55f)), StageBackdropRenderer.WindowCornerRadius);
 
+        // Combat groups in two sub-columns: tanks, healers, ranged | melee, casters (14 / 15 rows with every job),
+        // so the 7 melee jobs don't stack under tanks + healers and run off the panel.
+        var combat = CombatGroups
+            .Select(g => (g.Group, g.Label, List: jobs.Where(j => j.Group == g.Group).ToList()))
+            .Where(g => g.List.Count > 0).ToList();
+        var rightColumns = 0;
+        for (var i = 0; i < combat.Count; i++)
+            if (combat[i].Group is JobOverviewGroup.Melee or JobOverviewGroup.Caster) rightColumns |= 1 << i;
+        var crafters = jobs.Where(j => j.Group == JobOverviewGroup.Crafter).ToList();
+        var gatherers = jobs.Where(j => j.Group == JobOverviewGroup.Gatherer).ToList();
+
+        var rowH = MathF.Round(34f * s);
+        var headH = MathF.Round(22f * s);
+        float ColumnHeight(IEnumerable<int> counts) => counts.Sum(n => headH + n * rowH + 4f * s);
+        float NeededHeight() => MathF.Max(
+            MathF.Max(ColumnHeight(combat.Where((_, i) => (rightColumns & (1 << i)) == 0).Select(g => g.List.Count)),
+                      ColumnHeight(combat.Where((_, i) => (rightColumns & (1 << i)) != 0).Select(g => g.List.Count))),
+            ColumnHeight(new[] { crafters.Count, gatherers.Count }) + 4f * s);
+
+        var pad = MathF.Round(18f * s);
+        var headerH = MathF.Round(40f * s);
         var w = MathF.Round(MathF.Min(size.X * 0.74f, 1020f * s));
-        var h = MathF.Round(MathF.Min(size.Y * 0.80f, 640f * s));
+        var maxH = MathF.Round(size.Y * 0.86f);
+        var needed = NeededHeight();
+        var avail = maxH - pad * 2f - headerH;
+        if (needed > avail)
+        {
+            // small windows: tighten the rows instead of letting the last jobs fall off the panel
+            var f = Math.Clamp(avail / needed, 0.66f, 1f);
+            rowH = MathF.Floor(rowH * f);
+            headH = MathF.Floor(headH * MathF.Max(f, 0.8f));
+            needed = NeededHeight();
+        }
+        var h = MathF.Round(MathF.Min(maxH, pad * 2f + headerH + needed));
         var pMin = new Vector2(MathF.Round(min.X + (size.X - w) * 0.5f), MathF.Round(min.Y + (size.Y - h) * 0.46f));
         var pMax = pMin + new Vector2(w, h);
         dl.AddRectFilled(pMin, pMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.07f, 0.94f)), 12f);
         dl.AddRect(pMin, pMax, ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.40f }), 12f, ImDrawFlags.None, 1.2f);
 
         // header: title, "n/m at max", close
-        var pad = MathF.Round(18f * s);
         var maxed = jobs.Count(j => j.Exp is { CanGainExp: false } && j.Level > 0);
         using (_fonts.JupiterHeader.Push())
         {
@@ -77,7 +109,7 @@ public sealed partial class ArmoryWindow
         dl.AddLine(closeC + new Vector2(xh, -xh), closeC + new Vector2(-xh, xh), xCol, 1.3f * s);
 
         // body: combat (2 sub-columns) | divider | crafters & gatherers
-        var top = pMin.Y + pad + 40f * s;
+        var top = pMin.Y + pad + headerH;
         var bodyW = w - pad * 2f;
         var gap = MathF.Round(18f * s);     // between the two combat sub-columns
         var divGap = MathF.Round(36f * s);  // around the divider: the same breathing room on both sides
@@ -87,30 +119,18 @@ public sealed partial class ArmoryWindow
         var divX = MathF.Round(rightX - divGap * 0.5f);
         dl.AddLine(new Vector2(divX, top), new Vector2(divX, pMax.Y - pad), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.22f }), 1f);
 
-        var rowH = MathF.Round(34f * s);
-        var headH = MathF.Round(22f * s);
-
-        // combat: groups flow down two sub-columns, starting the second one when the first is about half full
-        var combatRows = CombatGroups.Sum(g => 1 + jobs.Count(j => j.Group == g.Group));
-        var x = leftX;
-        var y = top;
-        var placed = 0;
-        foreach (var (group, label) in CombatGroups)
+        var yA = top;
+        var yB = top;
+        for (var i = 0; i < combat.Count; i++)
         {
-            var list = jobs.Where(j => j.Group == group).ToList();
-            if (list.Count == 0) continue;
-            if (x == leftX && placed > 0 && placed + 1 + list.Count / 2 > combatRows / 2)
-            {
-                x = leftX + colW + gap;
-                y = top;
-            }
-            y = DrawOverviewGroup(dl, label, list, x, y, colW, rowH, headH, s);
-            placed += 1 + list.Count;
+            if ((rightColumns & (1 << i)) == 0)
+                yA = DrawOverviewGroup(dl, combat[i].Label, combat[i].List, leftX, yA, colW, rowH, headH, s);
+            else
+                yB = DrawOverviewGroup(dl, combat[i].Label, combat[i].List, leftX + colW + gap, yB, colW, rowH, headH, s);
         }
 
-        y = top;
-        y = DrawOverviewGroup(dl, Loc.T("CRAFTERS"), jobs.Where(j => j.Group == JobOverviewGroup.Crafter).ToList(), rightX, y, colW, rowH, headH, s);
-        DrawOverviewGroup(dl, Loc.T("GATHERERS"), jobs.Where(j => j.Group == JobOverviewGroup.Gatherer).ToList(), rightX, y + 4f * s, colW, rowH, headH, s);
+        var y = DrawOverviewGroup(dl, Loc.T("CRAFTERS"), crafters, rightX, top, colW, rowH, headH, s);
+        DrawOverviewGroup(dl, Loc.T("GATHERERS"), gatherers, rightX, y + 4f * s, colW, rowH, headH, s);
     }
 
     private float DrawOverviewGroup(ImDrawListPtr dl, string label, List<JobOverviewEntry> list, float x, float y, float w, float rowH, float headH, float s)
@@ -135,7 +155,8 @@ public sealed partial class ArmoryWindow
     {
         var max = pos + new Vector2(w, h);
         ImGui.SetCursorScreenPos(pos);
-        var clicked = ImGui.InvisibleButton($"##ov_{job.ClassJobId}", new Vector2(w, h));
+        var clicked = ImGui.InvisibleButton($"##ov_{job.ClassJobId}", new Vector2(w, h), ImGuiButtonFlags.MouseButtonLeft | ImGuiButtonFlags.MouseButtonRight);
+        var rightClicked = clicked && ImGui.IsMouseReleased(ImGuiMouseButton.Right);
         var hov = ImGui.IsItemHovered();
         var unlocked = job.Level > 0;
         var isMax = unlocked && job.Exp is { CanGainExp: false };
@@ -149,8 +170,14 @@ public sealed partial class ArmoryWindow
             _ => JobRoleCategory.Dps,
         });
 
+        var isCurrent = gs is { IsEquipped: true };
         if (hov && unlocked)
             dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(new Vector4(roleCol.X, roleCol.Y, roleCol.Z, 0.14f)), 5f * s);
+        if (isCurrent) // the job being played: soft gold plate + a small diamond left of the icon
+        {
+            dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.07f }), 5f * s);
+            StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(pos.X - 5f * s, pos.Y + h * 0.5f), 2.6f * s, ImGui.ColorConvertFloat4ToU32(ColGold));
+        }
         var alpha = unlocked ? 1f : 0.32f;
 
         var iconSz = h - 4f * s;
@@ -185,14 +212,26 @@ public sealed partial class ArmoryWindow
             var tip = !unlocked ? Loc.T("{0}: ainda não desbloqueado.", job.Name)
                 : isMax ? Loc.T("{0} — Nível {1} (máximo)", job.Name, job.Level)
                 : Loc.T("{0} — Nível {1}\nEXP: {2:N0} / {3:N0}", job.Name, job.Level, job.Exp?.CurrentExp ?? 0, job.Exp?.ExpToNext ?? 0);
-            if (gs != null) tip += "\n" + Loc.T("Clique para ver o gearset '{0}'.", gs.Name);
+            if (isCurrent) tip += "\n" + Loc.T("Job atual.");
+            else if (gs != null && gs.Id != GameDataService.NoGearsetId)
+                tip += "\n" + Loc.T("Clique para trocar para {0} (gearset '{1}').", job.Name, gs.Name) + "\n" + Loc.T("Botão direito: só ver o gearset.");
+            else if (unlocked) tip += "\n" + Loc.T("Sem gearset: troque de job pelo jogo e crie um com o botão +.");
             ImGui.SetTooltip(tip);
+            if (gs != null) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         }
         if (clicked && gs != null)
         {
-            _selectedGearsetId = gs.Id;
-            if (gs.IsEquipped) _stageRenderer.LoadLocalPlayer();
-            else _stageRenderer.LoadGearsetPreview(gs);
+            if (isCurrent || gs.Id == GameDataService.NoGearsetId)
+            {
+                _selectedGearsetId = gs.Id;
+                _stageRenderer.LoadLocalPlayer();
+            }
+            else if (rightClicked)
+            {
+                _selectedGearsetId = gs.Id;
+                _stageRenderer.LoadGearsetPreview(gs);
+            }
+            else EquipAndSelect(gs); // switch job right here
             _classOverviewOpen = false;
         }
     }

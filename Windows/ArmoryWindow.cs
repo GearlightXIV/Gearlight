@@ -430,10 +430,12 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // === LAYER 3: FULL-CANVAS 3D ORBIT / PAN / ZOOM HITBOX (yields to open drawers and foreground UI!) ===
         var orbitLeft = min.X;
         var orbitRight = min.X + size.X;
+        _jobsDrawerRect = null;
         if (_jobsOpen)
         {
             var (dPos, dSize, _, _) = ComputeDrawerLayout(OverlayDrawer.Jobs, min, size, uiScale);
             orbitLeft = MathF.Max(orbitLeft, dPos.X + dSize.X);
+            _jobsDrawerRect = (dPos, dPos + dSize);
         }
         if (_activeDrawer != OverlayDrawer.None)
         {
@@ -544,6 +546,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
     }
 
+    private (Vector2 Min, Vector2 Max)? _jobsDrawerRect;
+
     private void DrawFf80LeftNavMenu(ImDrawListPtr dl, Vector2 startPos, float uiScale)
     {
         (OverlayDrawer Drawer, string Label, int Count)[] items =
@@ -599,6 +603,14 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                         ? new Vector4(1.0f, 0.92f, 0.64f, 0.98f)
                         : new Vector4(0.92f, 0.92f, 0.90f, 0.80f);
 
+                // Menu entries the open Jobs drawer covers: drawn soft and blurred, as if seen through its frosted
+                // glass, instead of crisp text cutting across the drawer's header.
+                if (_jobsDrawerRect is { } jr && pos.Y + fontSize > jr.Min.Y && pos.X < jr.Max.X && pos.X + dim.X > jr.Min.X)
+                {
+                    DrawBlurredTitle(dl, pos, fontSize, label, count, uiScale);
+                    continue;
+                }
+
                 var offsetX = (active || hovered) ? 10f * uiScale : 0f;
                 if (active || hovered)
                 {
@@ -637,6 +649,19 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     }
 
     /// <summary>Jupiter title + optional "(n)" in Miedinger on the same baseline. Call with the Jupiter font pushed.</summary>
+    /// <summary>Faux blur: the title drawn faintly at a ring of small offsets (no shadow), so it reads as out of focus.</summary>
+    private void DrawBlurredTitle(ImDrawListPtr dl, Vector2 pos, float fontSize, string label, int count, float uiScale)
+    {
+        var col = ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.92f, 0.90f, 0.06f));
+        var r = 2.2f * uiScale;
+        for (var k = 0; k < 10; k++)
+        {
+            var a = k * MathF.PI * 2f / 10f;
+            var rr = k % 2 == 0 ? r : r * 0.5f;
+            DrawTitleWithCount(dl, pos + new Vector2(MathF.Cos(a) * rr, MathF.Sin(a) * rr), fontSize, col, label, count, 0f);
+        }
+    }
+
     private void DrawTitleWithCount(ImDrawListPtr dl, Vector2 pos, float fontSize, uint col, string label, int count, float shadowAlpha)
     {
         StageBackdropRenderer.AddScaledTextShadow(dl, pos, fontSize, col, label, shadowAlpha);
@@ -786,7 +811,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var innerRingX = heroHalfW * 0.42f;
 
         // Gear slots only show on the clean stage: any open drawer hides both columns.
-        if (AnyDrawerOpen) return;
+        if (AnyDrawerOpen || _classOverviewOpen) return; // the CLASSES panel covers the stage too
         var hideLeftArc = false;
         var hideRightArc = false;
 
@@ -1048,6 +1073,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     _config.Save();
                     _stageRenderer.SetGearVisibilityLive(_config.UseHeadgearOverride && _config.HideHeadgearOverride, nextVisor);
                 }
+
+                DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, midY, gearset, uiScale);
             }
             else if (slot.SlotIndex == 3)
             {
@@ -1656,6 +1683,176 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     }
 
     // ==================== INLINE RADIAL SLOT MINI TOGGLES ====================
+
+    /// <summary>
+    /// Facewear (glasses) slot, a small glass square left of the head toggles. Facewear isn't an inventory item (it
+    /// comes from the Facewear collection), so clicking opens the game's Facewear window instead of a swap list.
+    /// </summary>
+    private void DrawFacewearSlot(ImDrawListPtr dl, float rightX, float midY, GearsetInfo gearset, float uiScale)
+    {
+        var sz = MathF.Round(27f * uiScale);
+        var pos = new Vector2(MathF.Round(rightX - sz), MathF.Round(midY - sz * 0.5f));
+        var info = _gameData.GetGlassesInfo(gearset.GlassesId0);
+        var canChange = gearset.IsEquipped && _inspect == null;
+
+        ImGui.SetCursorScreenPos(pos);
+        var clicked = ImGui.InvisibleButton("##facewearSlot", new Vector2(sz, sz));
+        var hovered = ImGui.IsItemHovered();
+        var max = pos + new Vector2(sz, sz);
+        var rounding = MathF.Round(4f * uiScale);
+
+        dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(hovered
+            ? new Vector4(0.76f, 0.84f, 0.94f, 0.34f) : new Vector4(0.72f, 0.80f, 0.90f, 0.20f)), rounding);
+        var inset = MathF.Round(2.5f * uiScale);
+        if (info is { } fw && _textureProvider.TryGetIcon(fw.IconId, false, true) is { } wrap)
+            dl.AddImageRounded(wrap.Handle, pos + new Vector2(inset), max - new Vector2(inset), Vector2.Zero, Vector2.One,
+                0xFFFFFFFF, MathF.Max(1f, rounding - 1f), ImDrawFlags.RoundCornersAll);
+        else
+            DrawGlassesGlyph(dl, pos + new Vector2(sz * 0.5f), sz, ImGui.ColorConvertFloat4ToU32(new Vector4(0.86f, 0.88f, 0.92f, hovered ? 0.9f : 0.45f)));
+        dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(hovered ? ColGold : new Vector4(0.94f, 0.96f, 1.0f, 0.66f)),
+            rounding, ImDrawFlags.None, (hovered ? 1.5f : 1.1f) * uiScale);
+
+        if (hovered)
+        {
+            if (canChange) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            ImGui.BeginTooltip();
+            ImGui.TextColored(ColGold, Loc.T("Facewear"));
+            ImGui.TextUnformatted(info?.Name ?? Loc.T("Nenhum"));
+            if (canChange)
+                ImGui.TextColored(ColTextDim, Loc.T("Clique para trocar."));
+            ImGui.EndTooltip();
+        }
+        if (clicked && canChange)
+        {
+            _facewearList = null;
+            ImGui.OpenPopup("##FacewearPicker");
+        }
+        DrawFacewearPicker(pos, sz, gearset.GlassesId0, uiScale);
+    }
+
+    private List<(ushort Id, string Name, uint IconId)>? _facewearList;
+
+    /// <summary>
+    /// Facewear picker: grid of the unlocked facewear plus "remove", opened beside the slot inside the plugin window.
+    /// Equips through /facewear (no game window); the stage reloads by itself when the worn facewear changes.
+    /// </summary>
+    private void DrawFacewearPicker(Vector2 slotPos, float slotSz, ushort currentId, float uiScale)
+    {
+        var s = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        var cell = MathF.Round(44f * s);
+        var gap = MathF.Round(6f * s);
+        const int cols = 7;
+        var pad = MathF.Round(10f * s);
+        var w = cols * cell + (cols - 1) * gap + pad * 2f;
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        var margin = MathF.Round(10f * s);
+        var maxH = MathF.Max(200f * s, winMax.Y - winMin.Y - margin * 2f);
+        var count = (_facewearList?.Count ?? 14) + 1;
+        var rows = (count + cols - 1) / cols;
+        var estH = MathF.Min(maxH, 70f * s + rows * (cell + gap) + pad * 2f);
+        var x = Math.Clamp(slotPos.X, winMin.X + margin, winMax.X - w - margin);
+        var y = Math.Clamp(slotPos.Y + slotSz + 8f * s, winMin.Y + margin, winMax.Y - estH - margin);
+        ImGui.SetNextWindowPos(new Vector2(x, y), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new Vector2(w, 0f), ImGuiCond.Always);
+        ImGui.SetNextWindowSizeConstraints(Vector2.Zero, new Vector2(w, maxH));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(pad, pad));
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
+        if (!ImGui.BeginPopup("##FacewearPicker"))
+        {
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar(2);
+            return;
+        }
+
+        _facewearList ??= _gameData.GetUnlockedFacewear();
+        var list = _facewearList;
+        var dl = ImGui.GetWindowDrawList();
+
+        // header: diamond + FACEWEAR, the worn one's name on the right
+        var hp = ImGui.GetCursorScreenPos();
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var th = ImGui.GetTextLineHeight();
+            StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(hp.X + 3.5f * s, hp.Y + th * 0.5f), 2.8f * s, ImGui.ColorConvertFloat4ToU32(ColGold));
+            dl.AddText(new Vector2(MathF.Round(hp.X + 11f * s), MathF.Round(hp.Y)), ImGui.ColorConvertFloat4ToU32(ColGold), Loc.T("Facewear").ToUpperInvariant());
+            ImGui.Dummy(new Vector2(1f, th + 4f * s));
+        }
+        var curName = _gameData.GetGlassesInfo(currentId)?.Name ?? Loc.T("Nenhum");
+        ImGui.TextColored(ColTextDim, curName);
+        var lp = ImGui.GetCursorScreenPos();
+        var lw = ImGui.GetContentRegionAvail().X;
+        dl.AddLine(new Vector2(lp.X, lp.Y + 3f * s), new Vector2(lp.X + lw * 0.6f, lp.Y + 3f * s), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.45f }), 1f);
+        dl.AddLine(new Vector2(lp.X + lw * 0.6f, lp.Y + 3f * s), new Vector2(lp.X + lw, lp.Y + 3f * s), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.10f)), 1f);
+        ImGui.Dummy(new Vector2(1f, 8f * s));
+
+        if (list.Count == 0)
+            ImGui.TextColored(ColTextDim, Loc.T("Você ainda não desbloqueou nenhum facewear."));
+
+        ushort? pick = null;
+        var listH = MathF.Max(cell, estH - 70f * s - pad * 2f);
+        if (ImGui.BeginChild("##FacewearGrid", new Vector2(0, MathF.Min(rows * (cell + gap), listH)), false))
+        {
+            var cdl = ImGui.GetWindowDrawList();
+            for (var i = 0; i <= list.Count; i++)
+            {
+                if (i % cols != 0) ImGui.SameLine(0f, gap);
+                var isNone = i == 0;
+                var id = isNone ? (ushort)0 : list[i - 1].Id;
+                var p = ImGui.GetCursorScreenPos();
+                var clicked = ImGui.InvisibleButton($"##fw_{id}", new Vector2(cell, cell));
+                var hov = ImGui.IsItemHovered();
+                var cur = id == currentId;
+                var max = p + new Vector2(cell, cell);
+                var r = MathF.Round(6f * s);
+                cdl.AddRectFilled(p, max, ImGui.ColorConvertFloat4ToU32(hov ? new Vector4(0.30f, 0.24f, 0.12f, 0.45f)
+                    : cur ? new Vector4(0.10f, 0.12f, 0.18f, 0.80f) : new Vector4(0.08f, 0.10f, 0.15f, 0.55f)), r);
+                if (isNone)
+                {
+                    var c = p + new Vector2(cell * 0.5f);
+                    var col = ImGui.ColorConvertFloat4ToU32(new Vector4(0.86f, 0.88f, 0.92f, hov ? 0.95f : 0.55f));
+                    DrawGlassesGlyph(cdl, c, cell * 0.9f, col);
+                    cdl.AddLine(c + new Vector2(-cell * 0.26f, cell * 0.26f), c + new Vector2(cell * 0.26f, -cell * 0.26f), col, MathF.Max(1f, 1.4f * s));
+                }
+                else if (_textureProvider.TryGetIcon(list[i - 1].IconId, false, true) is { } wrap)
+                {
+                    var ins = MathF.Round(3f * s);
+                    cdl.AddImageRounded(wrap.Handle, p + new Vector2(ins), max - new Vector2(ins), Vector2.Zero, Vector2.One, 0xFFFFFFFF, r - 2f, ImDrawFlags.RoundCornersAll);
+                }
+                cdl.AddRect(p, max, ImGui.ColorConvertFloat4ToU32(hov || cur ? ColGold : new Vector4(1f, 1f, 1f, 0.10f)), r, ImDrawFlags.None, (cur ? 1.6f : 1.1f) * s);
+                if (hov)
+                {
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    ImGui.SetTooltip(isNone ? Loc.T("Tirar o facewear") : list[i - 1].Name);
+                }
+                if (clicked && !cur) pick = id;
+            }
+        }
+        ImGui.EndChild();
+
+        if (pick is { } chosen)
+        {
+            if (!_gameData.EquipFacewear(chosen))
+                ShowToast(Loc.T("Não foi possível trocar o facewear."));
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.EndPopup();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(2);
+    }
+
+    /// <summary>Small pair of round lenses, for an empty facewear slot.</summary>
+    private static void DrawGlassesGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var r = sz * 0.15f;
+        var dx = sz * 0.19f;
+        var th = MathF.Max(1f, sz * 0.055f);
+        dl.AddCircle(c + new Vector2(-dx, 0f), r, col, 16, th);
+        dl.AddCircle(c + new Vector2(dx, 0f), r, col, 16, th);
+        dl.AddLine(c + new Vector2(-dx + r, -r * 0.2f), c + new Vector2(dx - r, -r * 0.2f), col, th);
+    }
 
     private static bool DrawSlotMiniToggle(
         ImDrawListPtr dl,
