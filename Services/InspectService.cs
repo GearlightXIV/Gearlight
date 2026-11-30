@@ -77,6 +77,17 @@ public sealed unsafe class InspectService : IDisposable
     {
         _windowSetupAt = DateTime.UtcNow;
         _dataRefreshAt = DateTime.MinValue;
+
+        // Hide the game's window right as it is created, before its first frame is drawn (hiding it later in
+        // Update let it flash for a frame behind Gearlight).
+        if (_config.UseGearlightInspect && args.Addon.Address != 0)
+        {
+            var addon = (AtkUnitBase*)args.Addon.Address;
+            _savedPos = (addon->X, addon->Y);
+            addon->SetAlpha(0);
+            addon->SetPosition(-4000, -4000);
+        }
+
         var c = InventoryManager.Instance()->GetInventoryContainer(InventoryType.Examine);
         _sigAtSetup = c != null && c->IsLoaded ? Signature(c) : 0;
         _log.Debug("[Gearlight] Inspect: janela do jogo criada.");
@@ -102,7 +113,8 @@ public sealed unsafe class InspectService : IDisposable
             {
                 _readyFrames = 0;
                 _handledEntityId = 0;
-                _savedPos = null;
+                // keep the position saved by OnWindowSetup while the window is still coming up
+                if (DateTime.UtcNow - _windowSetupAt > TimeSpan.FromSeconds(2)) _savedPos = null;
                 return;
             }
 

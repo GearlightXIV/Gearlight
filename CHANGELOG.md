@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5
+
+- Examine: the game's own window no longer flashes behind Gearlight.
+
 ## 0.1.4
 
 - Japanese, German and French translations; the UI starts in your game client's language.
