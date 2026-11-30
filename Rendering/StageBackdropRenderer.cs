@@ -375,8 +375,18 @@ public sealed class StageBackdropRenderer
             "GP" => new Vector4(0.42f, 0.70f, 1.00f, 1f),
             _ => new Vector4(0.96f, 0.50f, 0.78f, 1f),
         };
-        var items = new List<(string Label, uint Cur, uint Max, Vector4 Col)> { ("HP", v.Hp, v.MaxHp, new Vector4(0.58f, 0.88f, 0.38f, 1f)) };
+        // HP colour follows how hurt you are: green above 50%, easing to amber down to 25%, red below (pulsing).
+        var hpFrac = Math.Clamp(v.Hp / (float)v.MaxHp, 0f, 1f);
+        var green = new Vector4(0.58f, 0.88f, 0.38f, 1f);
+        var amber = new Vector4(1.00f, 0.72f, 0.28f, 1f);
+        var red = new Vector4(1.00f, 0.32f, 0.30f, 1f);
+        var hpCol = hpFrac >= 0.5f ? green
+            : hpFrac >= 0.25f ? Vector4.Lerp(amber, green, (hpFrac - 0.25f) / 0.25f)
+            : red;
+        var hpCritical = hpFrac < 0.25f;
+        var items = new List<(string Label, uint Cur, uint Max, Vector4 Col)> { ("HP", v.Hp, v.MaxHp, hpCol) };
         if (v.MaxRes > 0) items.Add((v.ResLabel, v.Res, v.MaxRes, resCol));
+        var pulse = hpCritical ? 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 5f) : 0f;
 
         var total = items.Count * barW + (items.Count - 1) * gap;
         var x = MathF.Round(centerX - total * 0.5f);
@@ -394,7 +404,8 @@ public sealed class StageBackdropRenderer
                 // label with a diamond bullet, value on the right
                 DrawDiamondFilled(dl, new Vector2(x + 3.5f * uiScale, mid), 3f * uiScale, ImGui.ColorConvertFloat4ToU32(col));
                 AddScaledTextShadow(dl, new Vector2(x + 11f * uiScale, y), textSz, ImGui.ColorConvertFloat4ToU32(col), label, 0.6f);
-                AddScaledTextShadow(dl, new Vector2(x + barW - numDim.X, y), textSz, ImGui.ColorConvertFloat4ToU32(new Vector4(0.97f, 0.97f, 0.95f, 0.95f)), num, 0.6f);
+                var numCol = idx == 0 && hpCritical ? new Vector4(1f, 0.62f, 0.58f, 1f) : new Vector4(0.97f, 0.97f, 0.95f, 0.95f);
+                AddScaledTextShadow(dl, new Vector2(x + barW - numDim.X, y), textSz, ImGui.ColorConvertFloat4ToU32(numCol), num, 0.6f);
 
                 // glass track with a gold hairline
                 barY = MathF.Round(y + numDim.Y + 4f * uiScale);
@@ -407,9 +418,10 @@ public sealed class StageBackdropRenderer
                 if (frac > 0f)
                 {
                     var fMax = new Vector2(x + MathF.Max(barH, barW * frac), barY + barH);
+                    var glowA = idx == 0 && hpCritical ? 0.08f + 0.10f * pulse : 0.07f; // critical HP: pulsing glow
                     for (var g = 3; g >= 1; g--) // soft glow
                         dl.AddRectFilled(tMin - new Vector2(g * 1.5f * uiScale), fMax + new Vector2(g * 1.5f * uiScale),
-                            ImGui.ColorConvertFloat4ToU32(col with { W = 0.07f }), r + g * 1.5f * uiScale);
+                            ImGui.ColorConvertFloat4ToU32(col with { W = glowA }), r + g * 1.5f * uiScale);
                     var dark = ImGui.ColorConvertFloat4ToU32(new Vector4(col.X * 0.55f, col.Y * 0.55f, col.Z * 0.55f, 1f));
                     var bright = ImGui.ColorConvertFloat4ToU32(col);
                     dl.PushClipRect(tMin, fMax, true);

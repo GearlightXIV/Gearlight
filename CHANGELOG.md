@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- The HP bar turns amber below 50% and red (pulsing) below 25%.
+
 ## 0.1.2
 
 - Live HP and MP (CP for crafters, GP for gatherers) bars at the top of the stage while viewing your equipped gearset.
