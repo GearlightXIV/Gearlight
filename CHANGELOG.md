@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.19
+
+- Examine: the examined player's hair, face and outfit now match what their sync plugin shows in the world (modded hairstyles and Glamourer outfits), not only their file mods.
+- Examine: rotating or panning the examined player no longer moves your own character's camera.
+- Examine: item levels are coloured by BiS like on your own gear (green = full BiS, blue = item only), against the BiS set picked for that job.
+- Examine: ESC closes Gearlight, like the game's own window.
+- The game's yes/no prompts (a gearset whose saved weapon is gone, "update the portrait?"...) open behind Gearlight: their question now shows on top of the stage, with buttons that answer it, or "Show" to answer in the game's window.
+- Extract All no longer stops after the first piece, and never leaves the game's Character window greyed out.
+
 ## 0.1.18
 
 - Examine: the examined player now shows with their own mods (synced collections such as Mare / Lightless), never yours; they stand still in a neutral pose, on Gearlight's background, and the mouse wheel zooms in for real.

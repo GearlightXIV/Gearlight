@@ -485,5 +485,11 @@
   "Olhando para a câmera": "Looking at the camera",
   "Olhar da própria animação": "The animation's own gaze",
   "Arraste para escolher a direção.": "Drag to pick the direction.",
-  "Virar a cabeça junto": "Turn the head too"
+  "Virar a cabeça junto": "Turn the head too",
+  "O jogo está perguntando:": "The game is asking:",
+  "Sim": "Yes",
+  "Não": "No",
+  "Mostrar": "Show",
+  "Marque a caixa de confirmação na janela do jogo (botão Mostrar).": "Tick the confirmation box in the game's window (Show button).",
+  "Fecha a Gearlight para responder na janela do jogo.": "Closes Gearlight so you can answer in the game's window."
 }

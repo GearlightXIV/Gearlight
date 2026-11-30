@@ -599,13 +599,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// Shows an inspected player: their appearance (customize data copied from the actor), job and examined gear.
     /// The local player's Glamourer automation, Customize+ profile and per-job stage state are not applied.
     /// </summary>
-    private (bool Paused, byte Expression, ushort Facial, float Time, float Elapsed)? _inspectStash;
+    private (bool Paused, byte Expression, ushort Facial, float Time, float Elapsed, StageSceneSnapshot? Camera)? _inspectStash;
 
     /// <summary>Entering Inspect: park the local character's pause / expression / facial emote / frame so the
     /// inspected player shows neutral, in their job's battle stance.</summary>
     private void StashForInspect()
     {
-        _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed);
+        // the camera too: orbiting / panning the examined player must not move our own character's camera
+        _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera);
         _isPaused = true; // neutral and still: paused on the pose's first frame
         _expressionId = 0;
         _facialTimelineId = 0;
@@ -623,7 +624,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (InspectMode) _modIntegration.ClearInspectCollection(StageObjectIndex);
         InspectMode = false;
         if (_inspectStash is not { } st) return;
-        (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed) = st;
+        (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera) = st;
         _inspectStash = null;
     }
 
@@ -632,6 +633,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (!IsSafeToRender()) return;
         StashForInspect();
         InspectMode = true;
+        _gameInspectRedrawPending = true; // each examined player: let Penumbra resolve them again once they show
+        _inspectTargetEntityId = inspect.EntityId;
+        _gameInspectRedrawFrames = 0;
         _previewingGearsetId = GameDataService.InspectGearsetId; // also stops the "local gear changed" auto-reload
         try
         {
@@ -1805,7 +1809,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private void StoreJobStage(uint job)
     {
-        if (job == 0) return;
+        if (job == 0 || InspectMode) return; // the scene on stage is someone else's
         var settled = SceneSettled;
         var prev = _config.StageByJob.GetValueOrDefault(job);
         var keepPrev = !settled && prev != null && job == _stageJobId;
@@ -2086,6 +2090,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private readonly HashSet<nint> _gameInspectRefd = new();
     private Vector3? _gameInspectOrigPos;
     private bool _gameInspectLensLogged;
+    private bool _gameInspectRedrawPending;
+    private uint _inspectTargetEntityId;
+    private int _gameInspectRedrawFrames;
     private float _gameInspectOrthoBase;
     private float _gameInspectZoom = 1f;
 
@@ -2208,6 +2215,27 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         if (!_gameInspectReady) _log.Information($"[Gearlight] Inspect: mostrando o CharaView do Examine do jogo (slot {cv->ClientObjectIndex}).");
         _gameInspectReady = true;
+
+        // Penumbra picks the collection when the model loads, from the examined player's name; if that happened before
+        // the server data arrived it stays mod-less. Redraw it once, a moment after it shows, so it resolves again.
+        if (_gameInspectRedrawPending && ++_gameInspectRedrawFrames == 20)
+        {
+            _gameInspectRedrawPending = false;
+            var world = _inspectTargetEntityId != 0 ? _objectTable.SearchByEntityId(_inspectTargetEntityId) : null;
+            // Face / hair / outfit as they are on the player in the world: sync plugins (Mare, Lightless...) apply a
+            // modded hairstyle and Glamourer outfit on that actor, the Examine data only has the server's look. Copied
+            // before the redraw below so the model is rebuilt with it (armor + accessories; weapons stay examined).
+            if (world != null && world.Address != nint.Zero)
+            {
+                var worldChara = (Character*)world.Address;
+                ch->DrawData.CustomizeData = worldChara->DrawData.CustomizeData;
+                for (var i = 0; i < ch->DrawData.EquipmentModelIds.Length; i++)
+                    ch->DrawData.EquipmentModelIds[i] = worldChara->DrawData.EquipmentModelIds[i];
+            }
+            _modIntegration.PenumbraRedraw(ch->GameObject.ObjectIndex);
+            _log.Information($"[Gearlight] Inspect diag Penumbra: Examine({ch->GameObject.ObjectIndex}) = {_modIntegration.DescribeCollection(ch->GameObject.ObjectIndex)}; "
+                             + (world != null ? $"jogador no mundo({world.ObjectIndex}) = {_modIntegration.DescribeCollection(world.ObjectIndex)}" : "jogador não está no mundo perto"));
+        }
     }
 
     /// <summary>

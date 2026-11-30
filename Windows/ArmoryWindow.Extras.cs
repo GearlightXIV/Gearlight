@@ -208,6 +208,68 @@ public sealed partial class ArmoryWindow
         }
     }
 
+    // ---------- the game's yes/no prompts ----------
+
+    /// <summary>
+    /// The game asks some things in a yes/no window (a gearset whose saved weapon is gone, "update the portrait?" after
+    /// saving a gearset...), and that window opens behind Gearlight. Its question is mirrored in a card at the top of
+    /// the stage; the buttons press the game's own Yes / No. "Show" closes Gearlight to answer in the game's window
+    /// (needed when the prompt has a checkbox to tick first).
+    /// </summary>
+    private void DrawGamePromptMirror(Vector2 min, Vector2 size, float uiScale)
+    {
+        var prompt = _gearActions.ReadGamePrompt();
+        if (prompt == null) return;
+
+        var w = MathF.Round(MathF.Min(460f * uiScale, size.X * 0.6f));
+        var textW = w - 28f * uiScale;
+        var textH = ImGui.CalcTextSize(prompt.Text, false, textW).Y;
+        var h = MathF.Round(textH + 82f * uiScale);
+        var pos = new Vector2(MathF.Round(min.X + (size.X - w) * 0.5f), MathF.Round(min.Y + 64f * uiScale));
+        ImGui.SetCursorScreenPos(pos);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.035f, 0.045f, 0.065f, 0.94f));
+        ImGui.PushStyleColor(ImGuiCol.Border, ColGlassHairlineGold);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 10f * uiScale);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildBorderSize, 1.2f);
+        try
+        {
+            if (ImGui.BeginChild("##gamePromptMirror", new Vector2(w, h), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysUseWindowPadding))
+            {
+                ImGui.TextColored(ColGold, Loc.T("O jogo está perguntando:"));
+                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + textW);
+                ImGui.TextUnformatted(prompt.Text);
+                ImGui.PopTextWrapPos();
+                ImGui.Spacing();
+
+                var yesLabel = string.IsNullOrEmpty(prompt.Yes) ? Loc.T("Sim") : prompt.Yes;
+                var noLabel = string.IsNullOrEmpty(prompt.No) ? Loc.T("Não") : prompt.No;
+                if (!prompt.YesEnabled) ImGui.BeginDisabled();
+                if (ImGui.Button(yesLabel + "##gpYes", new Vector2(MathF.Round(110f * uiScale), 0f)))
+                    _gearActions.AnswerGamePrompt(prompt, true);
+                if (!prompt.YesEnabled)
+                {
+                    ImGui.EndDisabled();
+                    if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                        ImGui.SetTooltip(Loc.T("Marque a caixa de confirmação na janela do jogo (botão Mostrar)."));
+                }
+                ImGui.SameLine();
+                if (ImGui.Button(noLabel + "##gpNo", new Vector2(MathF.Round(110f * uiScale), 0f)))
+                    _gearActions.AnswerGamePrompt(prompt, false);
+                ImGui.SameLine();
+                if (ImGui.Button(Loc.T("Mostrar") + "##gpShow"))
+                    IsOpen = false;
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(Loc.T("Fecha a Gearlight para responder na janela do jogo."));
+            }
+            ImGui.EndChild();
+        }
+        finally
+        {
+            ImGui.PopStyleVar(2);
+            ImGui.PopStyleColor(2);
+        }
+    }
+
     // ---------- try-on "back" icon ----------
 
     /// <summary>

@@ -82,6 +82,51 @@ public sealed class GearActionService : IDisposable
     private (short X, short Y, bool Saved) _savedRetrieveDlgPos;
 
     public bool IsBusy => _activeTask != TaskKind.None;
+
+    // ---------- the game's yes/no prompts (they open behind Gearlight's full-bleed window) ----------
+
+    /// <summary>A visible game yes/no prompt: its text, its button labels and whether "yes" can be pressed now.</summary>
+    public sealed record GamePrompt(nint Addon, string Text, string Yes, string No, bool YesEnabled);
+
+    /// <summary>The game's SelectYesno prompt when it is on screen (e.g. "save the gearset without the missing weapon?",
+    /// "update the portrait too?"), else null.</summary>
+    public unsafe GamePrompt? ReadGamePrompt()
+    {
+        try
+        {
+            var a = GetAddon("SelectYesno");
+            if (a == null || !a->IsVisible || !a->IsReady) return null;
+            var y = (AddonSelectYesno*)a;
+            var text = y->PromptText != null ? Dalamud.Utility.Utf8StringExtensions.ExtractText(y->PromptText->NodeText) : string.Empty;
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            var yes = ButtonLabel(y->YesButton);
+            var no = ButtonLabel(y->NoButton);
+            // prompts with a "confirm" checkbox keep their Yes disabled until it is ticked in the game's window
+            var yesEnabled = y->YesButton != null && y->YesButton->IsEnabled;
+            return new GamePrompt((nint)a, text.Trim(), yes, no, yesEnabled);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Falha ao ler a pergunta do jogo");
+            return null;
+        }
+    }
+
+    private static unsafe string ButtonLabel(AtkComponentButton* b)
+    {
+        if (b == null || b->ButtonTextNode == null) return string.Empty;
+        return Dalamud.Utility.Utf8StringExtensions.ExtractText(b->ButtonTextNode->NodeText).Trim();
+    }
+
+    /// <summary>Presses the game's own Yes / No on that prompt (same as clicking it), if it is still the one on screen.</summary>
+    public unsafe void AnswerGamePrompt(GamePrompt prompt, bool yes)
+    {
+        var a = GetAddon("SelectYesno");
+        if (a == null || (nint)a != prompt.Addon || !a->IsVisible) return;
+        if (yes && !(((AddonSelectYesno*)a)->YesButton is var yb && yb != null && yb->IsEnabled)) return;
+        _log.Information($"[Gearlight] Pergunta do jogo respondida pela Gearlight: {(yes ? "sim" : "não")}.");
+        FireSingleInt(a, yes ? 0 : 1, true);
+    }
     public string BusyStatusText { get; private set; } = string.Empty;
 
     /// <summary>
@@ -501,6 +546,7 @@ public sealed class GearActionService : IDisposable
         _extractTargetSlot = _extractQueue.Dequeue();
         _activeTask = TaskKind.ExtractMateria;
         _extractStep = ExtractStep.OpenMenu;
+        _log.Information($"[Gearlight] Extração: começando o slot {_extractTargetSlot} ({_extractQueue.Count} na fila).");
         _stepTimer = 0f;
         _waitAfterAnim = 0f;
         BusyStatusText = Loc.T("Extraindo matéria ({0})...", _extractDoneCount + 1);
@@ -599,13 +645,19 @@ public sealed class GearActionService : IDisposable
                 }
 
                 var matDlg = (AddonMaterializeDialog*)dlgAddon;
+                // right after the previous extraction the game keeps Yes disabled for a moment: wait for it
                 if (matDlg->YesButton != null && !matDlg->YesButton->IsEnabled)
                 {
-                    AbortTask(Loc.T("Não foi possível confirmar a extração de matéria."));
+                    if (_stepTimer > 3.5f)
+                    {
+                        AbortTask(Loc.T("Não foi possível confirmar a extração de matéria."));
+                        return;
+                    }
                     return;
                 }
 
                 FireSingleInt(dlgAddon, 0, true);
+                _log.Information($"[Gearlight] Extração: confirmada no slot {_extractTargetSlot}.");
                 _extractDoneCount++;
                 _extractStep = ExtractStep.WaitFinish;
                 _stepTimer = 0f;
@@ -614,17 +666,40 @@ public sealed class GearActionService : IDisposable
             }
 
             case ExtractStep.WaitFinish:
+            {
                 _waitAfterAnim += dt;
-                if (_waitAfterAnim < 0.55f || IsPlayerBusyAnimating()) return;
+                if (_waitAfterAnim < 0.55f) return;
+                var bond = EquippedSpiritbond(_extractTargetSlot);
+                var done = bond < 10000;
+                if (!done || _condition[ConditionFlag.Casting] || _condition[ConditionFlag.MeldingMateria])
+                {
+                    if (_stepTimer > 4f)
+                    {
+                        _log.Warning($"[Gearlight] Extração: o slot {_extractTargetSlot} não terminou (spiritbond {bond}).");
+                        AbortTask(Loc.T("Tempo limite atingido ao extrair matéria. Tente novamente."));
+                    }
+                    return;
+                }
+                if (_waitAfterAnim < 0.9f) return; // let the game refresh its list before the next click
                 BeginExtractNext();
                 break;
+            }
         }
+    }
+
+    private static unsafe int EquippedSpiritbond(int equippedSlot)
+    {
+        var inv = InventoryManager.Instance();
+        var item = inv != null ? inv->GetInventorySlot(InventoryType.EquippedItems, equippedSlot) : null;
+        return item != null ? item->SpiritbondOrCollectability : 0;
     }
 
     private unsafe void FinishExtractAll()
     {
+        _log.Information($"[Gearlight] Extração: fim, {_extractDoneCount} extraída(s).");
         RestoreAndCloseAddon("MaterializeDialog", ref _savedMaterializeDlgPos);
         RestoreAndCloseAddon("Materialize", ref _savedMaterializePos);
+        HideMaterializeAgent();
         _activeTask = TaskKind.None;
         BusyStatusText = string.Empty;
 
@@ -991,10 +1066,23 @@ public sealed class GearActionService : IDisposable
         saved = default;
     }
 
+    /// <summary>The extraction window, hidden off-screen, must never stay open (it greys out the game's Character window).</summary>
+    private static unsafe void HideMaterializeAgent()
+    {
+        try
+        {
+            var agent = AgentMaterialize.Instance();
+            if (agent != null && agent->IsAgentActive()) agent->Hide();
+        }
+        catch { /* best effort */ }
+    }
+
     private unsafe void AbortTask(string message)
     {
+        _log.Warning($"[Gearlight] Ação de matéria interrompida ({_activeTask}, passo {_extractStep}): {message}");
         RestoreAndCloseAddon("MaterializeDialog", ref _savedMaterializeDlgPos);
         RestoreAndCloseAddon("Materialize", ref _savedMaterializePos);
+        if (_activeTask == TaskKind.ExtractMateria) HideMaterializeAgent();
         RestoreAndCloseAddon("MateriaAttachDialog", ref _savedMeldDlgPos);
         RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
         RestoreAndCloseAddon("MateriaRetrieveDialog", ref _savedRetrieveDlgPos);

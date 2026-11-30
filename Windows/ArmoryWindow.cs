@@ -203,7 +203,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     /// <summary>
     /// ESC, one step at a time: popups / menus close themselves (ImGui), then the class overview, the right-hand
-    /// drawer, the Jobs drawer, Examine (back to your character), and only then the window. True = handled.
+    /// drawer, the Jobs drawer, and then the window (in Examine too: closing ends it, like the game's own window).
     /// </summary>
     public bool HandleEscape()
     {
@@ -211,7 +211,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (_classOverviewOpen) { _classOverviewOpen = false; return true; }
         if (_activeDrawer != OverlayDrawer.None) { _activeDrawer = OverlayDrawer.None; return true; }
         if (_jobsOpen) { _jobsOpen = false; return true; }
-        if (_inspect != null) { ExitInspect(); return true; }
         IsOpen = false;
         return true;
     }
@@ -441,7 +440,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         // Pre-fetch BiS summary for the active/previewed job
         GearsetBisSummary? stageBis = null;
-        if (_inspect == null && selectedGearset != null && _config.ShowBisBadges && _bisService.IsCombatJob(selectedGearset.JobAbbreviation))
+        // (Examine too: the examined player's gear against the BiS set picked for that job)
+        if (selectedGearset != null && _config.ShowBisBadges && _bisService.IsCombatJob(selectedGearset.JobAbbreviation))
         {
             var sheet = _bisService.GetOrStartFetch(selectedGearset.JobAbbreviation);
             stageBis = _bisService.CompareGearset(selectedGearset, sheet);
@@ -561,6 +561,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             RestoreFromPlatePreview(selectedGearset);
         }
+
+        // === LAYER 12: the game's yes/no prompts open behind this window: mirror them on top ===
+        DrawGamePromptMirror(min, size, uiScale);
         }
         finally
         {

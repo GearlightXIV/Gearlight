@@ -152,6 +152,40 @@ public sealed unsafe class ModIntegrationService : IDisposable
     }
     private readonly ICallGateSubscriber<int, Guid, string, bool, object?>? _penumbraModSettingChanged;
 
+    private ICallGateSubscriber<int, int, object?>? _penumbraRedraw;
+
+    /// <summary>Diagnostics: the collection Penumbra reports for an object index ("valid/individual/name").</summary>
+    public string DescribeCollection(int objectIndex)
+    {
+        try
+        {
+            var (valid, individual, (_, name)) = _penumbraGetCollectionForObject.InvokeFunc(objectIndex);
+            return $"{name} (válida={valid}, individual={individual})";
+        }
+        catch (Exception ex)
+        {
+            return $"erro: {ex.GetType().Name}";
+        }
+    }
+
+    /// <summary>
+    /// Asks Penumbra to redraw an object (RedrawType.Redraw): it resolves its collection again. Used on the game's
+    /// Examine actor once the examined player's name is known (resolved too early it stays without their mods).
+    /// </summary>
+    public void PenumbraRedraw(int objectIndex)
+    {
+        try
+        {
+            _penumbraRedraw ??= _pi.GetIpcSubscriber<int, int, object?>("Penumbra.RedrawObject.V5");
+            _penumbraRedraw.InvokeAction(objectIndex, 0);
+            _log.Information($"[Gearlight] Penumbra: redesenhando o objeto {objectIndex}.");
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Penumbra.RedrawObject indisponível");
+        }
+    }
+
     /// <summary>Something outside changed the character's look (Glamourer polled by the renderer).</summary>
     public void MarkAppearanceChanged() => PenumbraChangedUtc = DateTime.UtcNow;
 

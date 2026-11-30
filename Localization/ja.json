@@ -485,5 +485,11 @@
   "Olhando para a câmera": "カメラを見る",
   "Olhar da própria animação": "アニメーション通り",
   "Arraste para escolher a direção.": "ドラッグで方向を選びます。",
-  "Virar a cabeça junto": "頭も向ける"
+  "Virar a cabeça junto": "頭も向ける",
+  "O jogo está perguntando:": "ゲームからの確認:",
+  "Sim": "はい",
+  "Não": "いいえ",
+  "Mostrar": "表示",
+  "Marque a caixa de confirmação na janela do jogo (botão Mostrar).": "ゲームのウィンドウで確認ボックスにチェックを入れてください（「表示」ボタン）。",
+  "Fecha a Gearlight para responder na janela do jogo.": "Gearlightを閉じて、ゲームのウィンドウで回答します。"
 }

@@ -485,5 +485,11 @@
   "Olhando para a câmera": "Schaut in die Kamera",
   "Olhar da própria animação": "Blick der Animation",
   "Arraste para escolher a direção.": "Ziehen, um die Richtung zu wählen.",
-  "Virar a cabeça junto": "Kopf mitdrehen"
+  "Virar a cabeça junto": "Kopf mitdrehen",
+  "O jogo está perguntando:": "Das Spiel fragt:",
+  "Sim": "Ja",
+  "Não": "Nein",
+  "Mostrar": "Zeigen",
+  "Marque a caixa de confirmação na janela do jogo (botão Mostrar).": "Hake das Bestätigungskästchen im Fenster des Spiels an (Schaltfläche „Zeigen“).",
+  "Fecha a Gearlight para responder na janela do jogo.": "Schließt Gearlight, damit du im Fenster des Spiels antworten kannst."
 }

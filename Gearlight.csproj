@@ -8,7 +8,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>Gearlight</RootNamespace>
     <AssemblyName>Gearlight</AssemblyName>
-    <Version>0.1.18.0</Version>
+    <Version>0.1.19.0</Version>
     <Authors>SyntheticG</Authors>
     <Copyright>Copyright (C) 2026 SyntheticG</Copyright>
     <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>

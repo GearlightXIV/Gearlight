@@ -485,5 +485,11 @@
   "Olhando para a câmera": "Regarde la caméra",
   "Olhar da própria animação": "Regard de l'animation",
   "Arraste para escolher a direção.": "Faites glisser pour choisir la direction.",
-  "Virar a cabeça junto": "Tourner aussi la tête"
+  "Virar a cabeça junto": "Tourner aussi la tête",
+  "O jogo está perguntando:": "Le jeu demande :",
+  "Sim": "Oui",
+  "Não": "Non",
+  "Mostrar": "Afficher",
+  "Marque a caixa de confirmação na janela do jogo (botão Mostrar).": "Cochez la case de confirmation dans la fenêtre du jeu (bouton Afficher).",
+  "Fecha a Gearlight para responder na janela do jogo.": "Ferme Gearlight pour répondre dans la fenêtre du jeu."
 }
