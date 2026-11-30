@@ -127,6 +127,18 @@ public sealed class GearActionService : IDisposable
         }
     }
 
+    /// <summary>
+    /// The hidden plate window is about to be closed: put it back at its own position (the game saves the position on
+    /// close) but keep it transparent, so its closing animation never shows. Then the caller closes it.
+    /// </summary>
+    public unsafe void EndPlateSuppressionHidden()
+    {
+        _suppressPlateWindow = false;
+        var addon = GetAddon(PlateWindow);
+        if (addon != null && _plateWindowPos is { } p) addon->SetPosition(p.X, p.Y);
+        _plateWindowPos = null;
+    }
+
     private unsafe void OnPlateWindowSetup(AddonEvent type, AddonArgs args)
     {
         if (!_suppressPlateWindow) return;

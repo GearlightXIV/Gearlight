@@ -26,10 +26,15 @@ public sealed partial class ArmoryWindow
         _stageRenderer.LoadInspectPreview(snapshot);
     }
 
+    /// <summary>Set by the plugin: closes the hidden game Examine window kept open while Gearlight shows it.</summary>
+    public Action? CloseGameInspectWindow { get; set; }
+
     private void ExitInspect()
     {
         if (_inspect == null) return;
         _inspect = null;
+        _stageRenderer.RestoreGameInspectBackground(); // before the game window (and its slot) closes
+        CloseGameInspectWindow?.Invoke();
         RefreshData(selectEquipped: true);
         _stageRenderer.LoadLocalPlayer();
     }

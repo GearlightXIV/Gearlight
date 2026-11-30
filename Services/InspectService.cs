@@ -48,6 +48,34 @@ public sealed unsafe class InspectService : IDisposable
     private uint _pendingKey;
     private DateTime _pendingSince;
     private (short X, short Y)? _savedPos;
+    private bool _keptOpen;
+
+    private void RestoreWindow(AtkUnitBase* addon)
+    {
+        if (_savedPos is { } p) addon->SetPosition(p.X, p.Y);
+        addon->SetAlpha(255);
+        _savedPos = null;
+    }
+
+    /// <summary>Gearlight's Examine ended: put the hidden game window back where it was and close it.</summary>
+    public void CloseGameWindow()
+    {
+        if (!_keptOpen) return;
+        _keptOpen = false;
+        try
+        {
+            // own position back, still transparent while it closes (no blink of the game's window)
+            var ptr = _gameGui.GetAddonByName(AddonName, 1);
+            if (ptr.Address != 0 && _savedPos is { } p) ((AtkUnitBase*)ptr.Address)->SetPosition(p.X, p.Y);
+            _savedPos = null;
+            var agent = AgentInspect.Instance();
+            if (agent != null && agent->AgentInterface.IsAgentActive()) agent->AgentInterface.Hide();
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Inspect: falha ao fechar a janela do jogo");
+        }
+    }
 
     /// <summary>Raised on the framework thread with a fresh snapshot.</summary>
     public event Action<InspectSnapshot>? Inspected;
@@ -68,6 +96,7 @@ public sealed unsafe class InspectService : IDisposable
 
     public void Dispose()
     {
+        CloseGameWindow();
         _lifecycle.UnregisterListener(AddonEvent.PostSetup, AddonName, OnWindowSetup);
         _lifecycle.UnregisterListener(AddonEvent.PostRefresh, AddonName, OnWindowData);
         _lifecycle.UnregisterListener(AddonEvent.PostRequestedUpdate, AddonName, OnWindowData);
@@ -167,13 +196,16 @@ public sealed unsafe class InspectService : IDisposable
             var snapshot = BuildSnapshot(agent);
             _log.Information($"[Gearlight] Inspect: {snapshot?.Name ?? "?"} (current {agent->CurrentEntityId:X}, request {agent->RequestEntityId:X}, status {agent->FetchCharacterDataStatus}, modelos batendo {match:P0}, espera {waited.TotalSeconds:F1} s, sinal do jogo {(dataArrived ? "sim" : "não")}).");
 
-            // Put the game's window back where it was. Only close it when Gearlight could show the player;
-            // otherwise the game's own window simply stays (never leave it invisible).
-            if (_savedPos is { } p) addon->SetPosition(p.X, p.Y);
-            addon->SetAlpha(255);
-            _savedPos = null;
-            if (snapshot == null) return;
-            agent->AgentInterface.Hide();
+            // No snapshot: give the game's own window back (never leave it invisible).
+            if (snapshot == null)
+            {
+                RestoreWindow(addon);
+                return;
+            }
+            // Gearlight shows the player: the game's window stays open but hidden while Gearlight's Examine is up.
+            // Its CharaView is the one Penumbra resolves to the examined player (their synced mods, never ours), so
+            // the stage displays that render; CloseGameWindow ends it.
+            _keptOpen = true;
             Inspected?.Invoke(snapshot);
         }
         catch (Exception ex)

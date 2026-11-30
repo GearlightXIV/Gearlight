@@ -78,6 +78,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private int _facialReplayCooldown;
     private ulong _lastLocalSignature;
     private DateTime _lastModReloadUtc = DateTime.UtcNow; // changes before the plugin started don't count
+    private int _glamourerPollTicks;
+    private int _lastGlamourerHash;
 
     // True 360° unclamped upright spherical orbit camera state (strictly level horizon, zero roll!)
     private bool _cameraCalibrated;
@@ -266,12 +268,21 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void Update(bool windowOpen, float deltaTime)
     {
         if (_disposed) return;
+        if (!windowOpen) _framesRenderedSinceOpen = 0;
 
         var safe = IsSafeToRender();
         var safeToRender = windowOpen && safe;
 
         // Native N× supersampling: swap the CharaView render targets only while our stage is visible.
         _supersampler.Update(_config.CharaViewSupersampleScale, safeToRender && _hasStageAspect, ExpectsSplitHeroColumn ? HeroColumnAspect : CharaViewSupersampler.BaseAspect);
+        // The render targets were swapped (supersampling switched on/off or rebuilt, e.g. reopening right after closing,
+        // when the old set was still waiting to be freed): the new ones start empty (black) -> wait for fresh frames.
+        var ssState = (_supersampler.IsActive, _supersampler.ActiveScale);
+        if (ssState != _lastSupersampleState)
+        {
+            _lastSupersampleState = ssState;
+            _framesRenderedSinceOpen = 0;
+        }
 
         if (!safe)
         {
@@ -318,12 +329,22 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
             // A Penumbra mod changed / the player was redrawn: rebuild the live character (0.6 s after the last change,
             // so toggling several mods only reloads once)
+            if (_objectTable.LocalPlayer is { } lp) _modIntegration.LocalPlayerAddress = lp.Address;
+            // Glamourer face / hair changed by hand: poll its live state about once a second
+            if (_isSetup && _previewingGearsetId == null && !InspectMode && ++_glamourerPollTicks >= 60)
+            {
+                _glamourerPollTicks = 0;
+                var gh = _modIntegration.LiveGlamourerCustomizeHash();
+                if (gh != 0 && _lastGlamourerHash != 0 && gh != _lastGlamourerHash)
+                    _modIntegration.MarkAppearanceChanged();
+                if (gh != 0) _lastGlamourerHash = gh;
+            }
             var modsChanged = _modIntegration.PenumbraChangedUtc;
             if (_isSetup && _previewingGearsetId == null && !InspectMode && modsChanged > _lastModReloadUtc
                 && DateTime.UtcNow - modsChanged > TimeSpan.FromSeconds(0.6))
             {
                 _lastModReloadUtc = modsChanged;
-                _log.Information("[Gearlight] Penumbra mudou (mod/redraw): recarregando o palco.");
+                _log.Information("[Gearlight] Penumbra/Glamourer mudou: recarregando o palco.");
                 LoadLocalPlayerInternal();
             }
 
@@ -353,6 +374,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             ApplyOffscreenBackground();
 
             _charaView->Render(frameIndex);
+            _framesRenderedSinceOpen++;
+            SamplePauseStability();
+            UpdateGameInspectView();
 
             // Enforce strictly level upright camera (Vector_1 = (0,1,0), zero roll!) every frame once calibrated
             if (_cameraCalibrated)
@@ -582,7 +606,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private void StashForInspect()
     {
         _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed);
-        _isPaused = false;
+        _isPaused = true; // neutral and still: paused on the pose's first frame
         _expressionId = 0;
         _facialTimelineId = 0;
         _currentAnimTime = 0f;
@@ -617,10 +641,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             if (data == null) return;
             data->CustomizeData = inspect.Customize;
             data->HideVieraEars = inspect.HideVieraEars;
-            // their mods (sync collection) or none — never the user's own collection
-            var target = _objectTable.SearchByEntityId(inspect.EntityId);
-            var how = _modIntegration.ApplyInspectCollection(StageObjectIndex, target != null ? target.ObjectIndex : -1);
-            _log.Information($"[Gearlight] Inspect: mods do palco = {how}.");
+            // (mods: the stage shows the game's own Examine CharaView when available, see UpdateGameInspectView;
+            // a temporary Penumbra collection on our DyePreview actor is ignored, Penumbra maps it to the local player)
             SetupPortraitWithData(data, gs.ClassJobId);
         }
         catch (Exception ex)
@@ -911,7 +933,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _config.HideHeadgearOverride,
                 _config.CloseVisorOverride,
                 _weaponDrawn,
-                appearanceOnly: glamourerAppearanceOnly);
+                appearanceOnly: glamourerAppearanceOnly,
+                liveAppearance: _previewingGearsetId == null && !glamourerAppearanceOnly); // worn look: Glamourer's live face/hair
         }
 
         var itemsDiag = string.Join(",", itemIds.ToArray());
@@ -951,7 +974,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
         if (InspectMode)
         {
-            _activePoseId = _gameData.GetDefaultBattlePose(classJobId);
+            // examined players stand still in the neutral pose (the moving battle stance was distracting)
+            _activePoseId = 1; // "Standing 1"
         }
         else if (_config.PreferredPoseByJob.TryGetValue(classJobId, out var savedPose) && savedPose > 0)
         {
@@ -1317,6 +1341,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void Zoom(float deltaDistance)
     {
+        // Examining through the game's window: the wheel zooms the examined character only (our own stage camera,
+        // which may already be at its limit, stays as it was)
+        if (InspectMode && _gameInspectReady)
+        {
+            _gameInspectZoom = Math.Clamp(_gameInspectZoom * MathF.Exp(-deltaDistance * 1.2f), 1f, 3f);
+            return;
+        }
         if (_charaView == null || !IsReady) return;
         // Adjust both native CameraZoom (0..200) and orbit distance smoothly on mouse wheel!
         _cameraZoom = Math.Clamp(_cameraZoom - deltaDistance * 36f, 0f, 195f);
@@ -2043,13 +2074,189 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _charaView->SetAmbientLightingBrightness((byte)Math.Clamp((int)(ambBright * 100f), 0, 100));
     }
 
+    // ---------- Examine through the game's own CharaView ----------
+    // Penumbra resolves the game's Examine screen actor to the examined player (their synced collection, or none);
+    // our DyePreview actor always resolves to the local player. So while inspecting, the stage shows the render of
+    // the (hidden) game Examine window: our background is bound to its slot, its camera follows ours and its
+    // animation is frozen on a neutral standing frame. Falls back to our own actor if that window isn't there.
+    private bool _gameInspectReady;
+    private int _gameInspectFrames;
+    private uint _gameInspectSlot;
+    private int _gameInspectBgSlot = -1;
+    private readonly HashSet<nint> _gameInspectRefd = new();
+    private Vector3? _gameInspectOrigPos;
+    private bool _gameInspectLensLogged;
+    private float _gameInspectOrthoBase;
+    private float _gameInspectZoom = 1f;
+
+    /// <summary>UV rectangle of the stage texture to show (always the whole texture: no image zoom).</summary>
+    public (Vector2 Uv0, Vector2 Uv1) DisplayUv => (Vector2.Zero, Vector2.One);
+    private FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture* _gameInspectPrevBg;
+
+    /// <summary>Gives the game's Examine slot its own background back. Call BEFORE the game window closes.</summary>
+    public void RestoreGameInspectBackground()
+    {
+        if (_gameInspectBgSlot < 0) return;
+        var orm = OffscreenRenderingManager.Instance();
+        if (orm != null && _gameInspectBgSlot < orm->BackgroundTextures.Length)
+            orm->BackgroundTextures[_gameInspectBgSlot] = _gameInspectPrevBg;
+        _gameInspectBgSlot = -1;
+        _gameInspectPrevBg = null;
+        _gameInspectReady = false;
+        _gameInspectZoom = 1f;
+        _gameInspectOrigPos = null;
+        _gameInspectLensLogged = false;
+        _gameInspectOrthoBase = 0f;
+    }
+
+    private void UpdateGameInspectView()
+    {
+        if (!InspectMode)
+        {
+            RestoreGameInspectBackground();
+            _gameInspectFrames = 0;
+            return;
+        }
+        var agent = AgentInspect.Instance();
+        if (agent == null || !agent->AgentInterface.IsAgentActive())
+        {
+            _gameInspectReady = false;
+            return;
+        }
+        var cv = (CharaView*)&agent->CharaView;
+        var ch = cv->State >= 6 ? cv->GetCharacter() : null;
+        var own = _charaView != null ? _charaView->GetCharacter() : null;
+        if (ch == null || own == null || !_cameraCalibrated || cv->Camera == null)
+        {
+            _gameInspectReady = false;
+            return;
+        }
+        _gameInspectSlot = cv->ClientObjectIndex;
+
+        // our background in its slot (its render is opaque: without it the backdrop is the game's grey). The game's
+        // own value goes back before its window closes (RestoreGameInspectBackground), and each of our textures that
+        // lands there keeps one extra reference (never returned, a few MB at most) so the game can't free it under us.
+        var orm = OffscreenRenderingManager.Instance();
+        var idx = (int)cv->ClientObjectIndex;
+        var bg = _bgTexture.HeroSliceKernelTexture != null ? _bgTexture.HeroSliceKernelTexture : _bgTexture.KernelTexture;
+        if (orm != null && bg != null && idx >= 0 && idx < orm->BackgroundTextures.Length)
+        {
+            if (_gameInspectBgSlot < 0)
+            {
+                _gameInspectBgSlot = idx;
+                _gameInspectPrevBg = orm->BackgroundTextures[idx].Value;
+            }
+            if (_gameInspectRefd.Add((nint)bg)) bg->IncRef();
+            orm->BackgroundTextures[idx] = bg;
+        }
+
+        // neutral and still: let the idle settle a moment, then stop the animation
+        if (++_gameInspectFrames > 20) ch->Timeline.OverallSpeed = 0f;
+
+        // same camera as our stage, moved/rotated from our actor onto theirs
+        var (cam, target) = ComputeCameraVectors();
+        var ourPos = (Vector3)own->GameObject.Position;
+        var theirPos = _gameInspectOrigPos ??= (Vector3)ch->GameObject.Position;
+        var rot = ch->GameObject.Rotation - own->GameObject.Rotation;
+        Vector3 Map(Vector3 v)
+        {
+            var d = v - ourPos;
+            var c = MathF.Cos(rot);
+            var sn = MathF.Sin(rot);
+            return theirPos + new Vector3(d.X * c + d.Z * sn, d.Y, -d.X * sn + d.Z * c);
+        }
+        var sceneCam = cv->Camera;
+        var rc = sceneCam->RenderCamera;
+        var ourRc = _charaView->Camera != null ? _charaView->Camera->RenderCamera : null;
+
+        // Zoom: this window's camera is ORTHOGRAPHIC (moving the camera or the actor never changed the size, only the
+        // light; copying our perspective lens broke its lighting): zoom = its visible height, OrthoHeight / zoom.
+        _ = ourRc;
+        if (rc != null)
+        {
+            if (!_gameInspectLensLogged)
+            {
+                _gameInspectLensLogged = true;
+                _log.Information($"[Gearlight] Inspect: câmera do Examine ortho={rc->IsOrtho}, OrthoHeight={rc->OrthoHeight:F3}, FoV={rc->FoV:F3}, ZoomRatio={cv->ZoomRatio:F3}.");
+            }
+            // orthographic: distance never changes the size, the visible height does -> real zoom, full resolution
+            if (rc->IsOrtho && rc->OrthoHeight > 0.01f)
+            {
+                if (_gameInspectOrthoBase <= 0f) _gameInspectOrthoBase = rc->OrthoHeight;
+                rc->OrthoHeight = _gameInspectOrthoBase / _gameInspectZoom;
+            }
+        }
+        var nativeDist = Vector3.Distance(sceneCam->Position, sceneCam->LookAtVector);
+        if (nativeDist < 0.05f || nativeDist > 50f) nativeDist = 5f;
+        cam = target + Vector3.Normalize(cam - target) * nativeDist;
+        if (_gameInspectOrigPos is { } op && Vector3.DistanceSquared((Vector3)ch->GameObject.Position, op) > 1e-6f)
+            ch->SetPosition(op.X, op.Y, op.Z); // undo the actor move of the previous attempt
+
+        sceneCam->Position = Map(cam);
+        sceneCam->LookAtVector = Map(target);
+        sceneCam->Vector_1 = new Vector3(0f, 1f, 0f);
+
+        // aspect only (same as our own camera), so the wider hero column isn't stretched
+        var renderAspect = UsesSplitHeroColumn ? ActiveHeroAspect : _stageAspect;
+        if (_config.WidescreenStage && rc != null && renderAspect > 0.55f && renderAspect < 2.4f)
+        {
+            rc->AspectRatio = renderAspect;
+            if (MathF.Abs(rc->ProjectionMatrix.M22) > 0.001f)
+                rc->ProjectionMatrix.M11 = rc->ProjectionMatrix.M22 / renderAspect;
+            if (MathF.Abs(rc->ProjectionMatrix2.M22) > 0.001f)
+                rc->ProjectionMatrix2.M11 = rc->ProjectionMatrix2.M22 / renderAspect;
+        }
+        if (!_gameInspectReady) _log.Information($"[Gearlight] Inspect: mostrando o CharaView do Examine do jogo (slot {cv->ClientObjectIndex}).");
+        _gameInspectReady = true;
+    }
+
+    /// <summary>
+    /// A paused scene is being restored: the game only pauses the animation once its timeline is ready, so for a few
+    /// frames the pose would visibly play. The stage stays hidden (background only, no message) until the pause holds,
+    /// for at most ~2 s.
+    /// </summary>
+    public bool HoldingForPause =>
+        (_isSetup && _framesRenderedSinceOpen < 2) // just (re)opened: the target still holds an old / empty (black) frame
+        || (_isSetup && _supersampler.WaitingToActivate) // high-res targets about to come in: show the character once, not twice
+        || _charaView != null && _isSetup && _isPaused && !InspectMode && !_customPose.HasActivePose && _ticksSinceSetup < 180
+        && (_pauseStableFrames < 4 || _restoreEmoteRemaining > 0f || _postModReapplyTicks > 0);
+
+    // The game reports "paused" as soon as it is asked, before the timeline (slower on a cold start / plugin reload)
+    // actually stops: count frames where the animation time really doesn't move.
+    private float _pauseSampleTime = -1f;
+    private int _framesRenderedSinceOpen;
+    private (bool, float) _lastSupersampleState;
+    private int _pauseStableFrames;
+
+    private void SamplePauseStability()
+    {
+        if (_charaView == null || !_isSetup || _stylePending) { _pauseStableFrames = 0; _pauseSampleTime = -1f; return; }
+        var t = _charaView->GetAnimationTime();
+        if (_isPaused && MathF.Abs(t - _pauseSampleTime) < 0.0005f) _pauseStableFrames++;
+        else _pauseStableFrames = 0;
+        _pauseSampleTime = t;
+    }
+
     public bool TryGetRenderTexture(out ImTextureID textureId, out Vector2 textureSize)
     {
         textureId = ImTextureID.Null;
         textureSize = Vector2.Zero;
 
+        if (InspectMode && _gameInspectReady)
+        {
+            var grtm = RenderTargetManager.Instance();
+            var gtex = grtm != null ? grtm->GetCharaViewTexture(_gameInspectSlot) : null;
+            if (gtex != null && gtex->D3D11ShaderResourceView != null && gtex->ActualWidth > 0 && gtex->ActualHeight > 0)
+            {
+                textureId = new ImTextureID(gtex->D3D11ShaderResourceView);
+                textureSize = new Vector2(gtex->ActualWidth, gtex->ActualHeight);
+                return true;
+            }
+        }
+
         if (_charaView == null || !_isSetup || _charaView->State < 6 || !_cameraCalibrated || _stylePending)
             return false;
+        if (HoldingForPause) return false;
 
         var rtm = RenderTargetManager.Instance();
         if (rtm == null) return false;
@@ -2133,6 +2340,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void ReleaseView()
     {
+        if (!InspectMode) RestoreGameInspectBackground();
         _modIntegration.ClearCustomizePlus();
         _customPose.ClearTargetCharacterBase();
         ClearOffscreenBackgroundSlot();
@@ -2182,6 +2390,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_isSetup) SaveSceneSnapshot();
+        RestoreGameInspectBackground();
         ReleaseView();
         _supersampler.Dispose();
         _modIntegration.Dispose();

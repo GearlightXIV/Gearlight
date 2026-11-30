@@ -83,10 +83,77 @@ public sealed unsafe class ModIntegrationService : IDisposable
             _penumbraModSettingChanged.Subscribe(OnPenumbraModSettingChanged);
         }
         catch (Exception ex) { _log.Debug(ex, "[Gearlight] Penumbra.ModSettingChanged indisponível"); }
+        try
+        {
+            _glamourerGetState = _pi.GetIpcSubscriber<int, uint, (int, JObject?)>("Glamourer.GetState");
+            _glamourerStateChanged = _pi.GetIpcSubscriber<nint, object?>("Glamourer.StateChanged.V2");
+            _glamourerStateChanged.Subscribe(OnGlamourerStateChanged);
+        }
+        catch (Exception ex) { _log.Debug(ex, "[Gearlight] Glamourer IPC indisponível"); }
     }
 
     private readonly ICallGateSubscriber<nint, int, object?>? _penumbraRedrawn;
+    private readonly ICallGateSubscriber<int, uint, (int, JObject?)>? _glamourerGetState;
+    private readonly ICallGateSubscriber<nint, object?>? _glamourerStateChanged;
+
+    /// <summary>Address of the local player (set every frame by the stage renderer; IPC events compare against it).</summary>
+    public nint LocalPlayerAddress { get; set; }
+
+    /// <summary>
+    /// Hash of the local player's live Glamourer Customizations (0 when unavailable). The stage polls it: Glamourer's
+    /// change event alone didn't reliably reach us.
+    /// </summary>
+    public int LiveGlamourerCustomizeHash()
+    {
+        try
+        {
+            if (_glamourerGetState == null) return 0;
+            var (ec, state) = _glamourerGetState.InvokeFunc(0, 0u);
+            if (ec != 0 || state?["Customize"] is not JObject cust) return 0;
+            var h = new HashCode();
+            foreach (var prop in cust.Properties())
+                h.Add($"{prop.Name}={prop.Value["Value"]}");
+            return h.ToHashCode() | 1; // never 0
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private void OnGlamourerStateChanged(nint address)
+    {
+        if (address != 0 && address == LocalPlayerAddress) PenumbraChangedUtc = DateTime.UtcNow; // reload like a mod change
+    }
+
+    /// <summary>
+    /// The local player's current Glamourer state (what's on them right now, manual changes included) as design JSON;
+    /// null when Glamourer isn't available.
+    /// </summary>
+    private JObject? GetLiveGlamourerState()
+    {
+        try
+        {
+            if (_glamourerGetState == null) return null;
+            var (ec, state) = _glamourerGetState.InvokeFunc(0, 0u);
+            if (ec != 0 || state == null) return null;
+            // A state export can mark entries as "don't apply" (it describes the actor, it isn't a design to apply):
+            // everything in it is what the character wears now, so apply all of its Customizations.
+            if (state["Customize"] is JObject cust)
+                foreach (var prop in cust.Properties())
+                    if (prop.Value is JObject o) o["Apply"] = true;
+            return state;
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Glamourer.GetState indisponível");
+            return null;
+        }
+    }
     private readonly ICallGateSubscriber<int, Guid, string, bool, object?>? _penumbraModSettingChanged;
+
+    /// <summary>Something outside changed the character's look (Glamourer polled by the renderer).</summary>
+    public void MarkAppearanceChanged() => PenumbraChangedUtc = DateTime.UtcNow;
 
     /// <summary>UTC time of the last Penumbra change that should rebuild the stage (read by the stage renderer).</summary>
     public DateTime PenumbraChangedUtc { get; private set; } = DateTime.MinValue;
@@ -229,7 +296,8 @@ public sealed unsafe class ModIntegrationService : IDisposable
         bool hideHeadgearOverride,
         bool closeVisorOverride,
         bool weaponDrawn,
-        bool appearanceOnly = false)
+        bool appearanceOnly = false,
+        bool liveAppearance = false)
     {
         GlamourerApplied = false;
         AppliedDesignCount = 0;
@@ -246,8 +314,18 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 .OrderByDescending(s => s.Priority)
                 .ToList();
 
+            // no automation for this character: still mirror Glamourer's live face / hair on the worn look
+            bool LiveOnly()
+            {
+                if (!liveAppearance || GetLiveGlamourerState() is not { } liveOnly) return false;
+                ApplyDesignJsonToCharacterData(data, liveOnly, 2, useHeadgearOverride, closeVisorOverride);
+                GlamourerApplied = true;
+                _log.Information($"[Gearlight] Glamourer Pre-Setup Patch(Job={classJobId}, GS={gearsetId}): [estado atual]");
+                return true;
+            }
+
             if (matchingSets.Count == 0)
-                return false;
+                return LiveOnly();
 
             var matchedRules = new List<AutomationRule>();
             foreach (var set in matchingSets)
@@ -262,7 +340,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
             }
 
             if (matchedRules.Count == 0)
-                return false;
+                return LiveOnly();
 
             var appliedNames = new List<string>();
             // Apply bottom-to-top so topmost rules in Glamourer Automation have highest precedence!
@@ -293,6 +371,14 @@ public sealed unsafe class ModIntegrationService : IDisposable
             if (closeVisorOverride)
                 data->VisorClosed = true;
             data->WeaponHidden = !weaponDrawn;
+
+            // The character as it is now: Glamourer's live state carries face / hair changed by hand (not saved in any
+            // automation). Only its Customizations are used; the gear keeps the automation / gearset logic above.
+            if (liveAppearance && GetLiveGlamourerState() is { } live)
+            {
+                ApplyDesignJsonToCharacterData(data, live, 2, useHeadgearOverride, closeVisorOverride);
+                appliedNames.Add("estado atual");
+            }
 
             AppliedDesignCount = appliedNames.Count;
             GlamourerApplied = appliedNames.Count > 0;
@@ -554,6 +640,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
     public void Dispose()
     {
         try { _penumbraRedrawn?.Unsubscribe(OnPenumbraRedrawn); } catch { /* Penumbra gone */ }
+        try { _glamourerStateChanged?.Unsubscribe(OnGlamourerStateChanged); } catch { /* Glamourer gone */ }
         try { _penumbraModSettingChanged?.Unsubscribe(OnPenumbraModSettingChanged); } catch { /* Penumbra gone */ }
         _customizePlus.Clear();
         _inspectCollectionActive |= _inspectEmptyCollection != Guid.Empty;

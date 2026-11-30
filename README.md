@@ -33,7 +33,8 @@ full-screen stage inspired by modern RPG showcases.
   (points wasted and needed for the next tier) and a short explanation of every attribute.
 - **BiS**: The Balance / XivGear / Etro sets, base-stat comparison with what you wear and where you already own each
   piece (inventory, Armoury Chest, saddlebag, retainer, Glamour Dresser, Armoire).
-- **Examine in 3D**: examining someone opens them in Gearlight with their gear (can be turned off).
+- **Examine in 3D**: examining someone opens them in Gearlight with their gear and their own mods (synced
+  collections), never yours; zoom and rotate (can be turned off).
 - **Materia, extraction, repair**, profile, titles and allied society reputation.
 
 ## Commands

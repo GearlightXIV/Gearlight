@@ -110,6 +110,9 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
 
     public bool IsActive => _active;
     public float ActiveScale => _active ? _activeScale : 1f;
+
+    /// <summary>Wanted but not on yet because the previous set is still being freed (reopening right after closing).</summary>
+    public bool WaitingToActivate { get; private set; }
     public string? DisabledReason { get; private set; }
 
     /// <summary>
@@ -122,6 +125,7 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
         if (_disposed) return;
 
         TickPendingReleases();
+        WaitingToActivate = false;
 
         var scale = NormalizeScale(requestedScale);
         aspect = Math.Clamp(MathF.Round(aspect, 2), BaseAspect, 1.6f);
@@ -138,7 +142,11 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
             Deactivate();
         }
 
-        if (_pending.Count > 0) return;                    // wait until the old set is actually freed
+        if (_pending.Count > 0)                            // wait until the old set is actually freed
+        {
+            WaitingToActivate = true;
+            return;
+        }
         if (DateTime.UtcNow < _retryAfter) return;         // recent allocation failure: try again a bit later
         Activate(scale, aspect);
     }
@@ -307,10 +315,32 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
         for (var p = _pending.Count - 1; p >= 0; p--)
         {
             if (--_pending[p].FramesLeft > 0) continue;
-            foreach (var t in _pending[p].Textures)
-                if (t != null) t->DecRef();
+            // take the batch out first: a bad pointer must never make this throw again every frame (it froze the
+            // whole stage on "Loading 3D model..." after a reload)
+            var batch = _pending[p].Textures;
             _pending.RemoveAt(p);
+            foreach (var t in batch)
+            {
+                if (!LooksAlive(t)) continue;
+                try { t->DecRef(); }
+                catch (Exception ex) { _log.Warning(ex, "[Gearlight] Supersampling: falha ao liberar um render target antigo (ignorado)."); }
+            }
         }
+    }
+
+    /// <summary>
+    /// Sanity check before releasing a texture handed over by a previous plugin instance: its vtable must point into
+    /// the game module (a texture the game already freed reads as zeros / garbage).
+    /// </summary>
+    private static bool LooksAlive(Texture* t)
+    {
+        if (t == null) return false;
+        var vtbl = *(nint*)t;
+        if (vtbl == 0) return false;
+        var module = System.Diagnostics.Process.GetCurrentProcess().MainModule;
+        if (module == null) return true;
+        var start = module.BaseAddress;
+        return vtbl >= start && vtbl < start + module.ModuleMemorySize;
     }
 
     private void DisableForSession(string reason)
@@ -346,9 +376,16 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
             _log.Information("[Gearlight] Supersampling: plugin descarregado com o palco aberto; a próxima instância libera os render targets.");
         }
 
-        foreach (var p in _pending)
-            foreach (var t in p.Textures)
-                if (t != null) t->DecRef();
+        // never let a stale pointer break unloading: a failed Dispose leaves the plugin unloadable until the game
+        // restarts (and leaks its hooks)
+        var batches = _pending.ToList();
         _pending.Clear();
+        foreach (var p in batches)
+            foreach (var t in p.Textures)
+            {
+                if (!LooksAlive(t)) continue;
+                try { t->DecRef(); }
+                catch (Exception ex) { _log.Warning(ex, "[Gearlight] Supersampling: falha ao liberar um render target ao descarregar (ignorado)."); }
+            }
     }
 }

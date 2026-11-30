@@ -59,7 +59,9 @@ public sealed partial class ArmoryWindow
         if (!_gameData.GetGlamourPlatesInfo().Loaded) return;
 
         _plateLoadDeadline = DateTime.MinValue;
-        _gearActions.SuppressPlateWindow = false; // restore its position first, so a later manual open looks normal
+        // its own position back (a later manual open looks normal) but still transparent: closing it while visible
+        // showed the game's window for a blink
+        _gearActions.EndPlateSuppressionHidden();
         _gameData.CloseGlamourPlateEditor();
         if (_replayPreviewAfterPlates >= 0 && _replayPreviewAfterPlates == _selectedGearsetId
             && _gearsets.FirstOrDefault(g => g.Id == _replayPreviewAfterPlates) is { } gs)

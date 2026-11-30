@@ -28,6 +28,7 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
     private IDalamudTextureWrap? _currentWrap;
     private Texture* _currentKernelTex;
     private IDalamudTextureWrap? _heroSliceWrap;
+
     private Texture* _heroSliceKernelTex;
 
     private readonly record struct BgBuildKey(

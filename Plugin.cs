@@ -136,6 +136,7 @@ public sealed class Plugin : IDalamudPlugin
         Loc.Initialize(langDir, pluginLog);
         Loc.SetLanguage(config.UiLanguage);
 
+        _disposeLog = pluginLog;
         var gameData = new GameDataService(dataManager, playerState, objectTable, pluginLog);
         _gearActions = new GearActionService(gameGui, condition, addonLifecycle, pluginLog);
         _customPoseService = new CustomPoseService(gameInterop, sigScanner, pluginInterface.ConfigDirectory.FullName, pluginLog);
@@ -151,9 +152,10 @@ public sealed class Plugin : IDalamudPlugin
         var photo = new StagePhotoService(textureProvider, textureReadback, pluginLog);
         _armoryWindow = new ArmoryWindow(config, gameData, _gearActions, _customPoseService, _bisService, _stageRenderer, backdropRenderer, fxaa, _fonts, textureProvider, clientState, honorific, photo);
         _windowSystem.AddWindow(_armoryWindow);
-        _hotkey = new HotkeyService(keyState, config, ToggleMainUi);
+        _hotkey = new HotkeyService(keyState, config, ToggleMainUi, _armoryWindow.HandleEscape);
         _inspect = new InspectService(gameGui, objectTable, targetManager, addonLifecycle, gameData, config, pluginLog);
         _inspect.Inspected += _armoryWindow.ShowInspect;
+        _armoryWindow.CloseGameInspectWindow = _inspect.CloseGameWindow;
 
         var cmdInfo = new CommandInfo(OnCommand)
         {
@@ -259,10 +261,20 @@ public sealed class Plugin : IDalamudPlugin
         _commandManager.RemoveHandler(CommandAlias);
 
         _windowSystem.RemoveAllWindows();
-        _armoryWindow.Dispose();
-        _customPoseService.Dispose();
-        _gearActions.Dispose();
-        _bisService.Dispose();
-        _fonts.Dispose();
+        // each part on its own: one failure must not skip the rest (a skipped hook dispose leaks the hook and the
+        // plugin can't be loaded again until the game restarts)
+        SafeDispose(_armoryWindow.Dispose, "janela");
+        SafeDispose(_customPoseService.Dispose, "poses custom");
+        SafeDispose(_gearActions.Dispose, "ações de equipamento");
+        SafeDispose(_bisService.Dispose, "BiS");
+        SafeDispose(_fonts.Dispose, "fontes");
+    }
+
+    private IPluginLog? _disposeLog;
+
+    private void SafeDispose(Action dispose, string what)
+    {
+        try { dispose(); }
+        catch (Exception ex) { _disposeLog?.Error(ex, $"[Gearlight] Falha ao descarregar: {what}."); }
     }
 }

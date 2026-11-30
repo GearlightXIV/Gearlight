@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.18
+
+- Examine: the examined player now shows with their own mods (synced collections such as Mare / Lightless), never yours; they stand still in a neutral pose, on Gearlight's background, and the mouse wheel zooms in for real.
+- Changing your hair or face in Glamourer updates the stage within a second.
+- ESC steps back one thing at a time (menus, CLASSES, the right panel, Jobs, Examine) and closes Gearlight last; it works even when the window isn't focused.
+- A paused pose no longer plays for a moment when the stage loads (after a game restart or plugin update).
+- No black frame or flicker when opening and closing Gearlight quickly.
+- The game's Glamour Plate window no longer blinks when opening the Jobs tab.
+- Stability: reloading or updating the plugin can no longer freeze the stage or fail to unload (which could crash the game).
+
 ## 0.1.17
 
 - Fix: since 0.1.16 your character could show without the face/hair set by your Glamourer automation. Glamourer automation designs apply to your current character again.

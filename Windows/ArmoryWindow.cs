@@ -167,7 +167,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         Flags = ImGuiWindowFlags.NoTitleBar
               | ImGuiWindowFlags.NoScrollbar
               | ImGuiWindowFlags.NoScrollWithMouse;
-        RespectCloseHotkey = true;
+        RespectCloseHotkey = false; // ESC is handled step by step by HandleEscape (drawers first, then the window)
     }
 
     public override void OnOpen()
@@ -199,6 +199,23 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _stageRenderer.LoadLocalPlayer();
     }
 
+    private bool _popupOpenLastFrame;
+
+    /// <summary>
+    /// ESC, one step at a time: popups / menus close themselves (ImGui), then the class overview, the right-hand
+    /// drawer, the Jobs drawer, Examine (back to your character), and only then the window. True = handled.
+    /// </summary>
+    public bool HandleEscape()
+    {
+        if (!IsOpen || _popupOpenLastFrame) return false;
+        if (_classOverviewOpen) { _classOverviewOpen = false; return true; }
+        if (_activeDrawer != OverlayDrawer.None) { _activeDrawer = OverlayDrawer.None; return true; }
+        if (_jobsOpen) { _jobsOpen = false; return true; }
+        if (_inspect != null) { ExitInspect(); return true; }
+        IsOpen = false;
+        return true;
+    }
+
     public override void OnClose()
     {
         _activeDrawer = OverlayDrawer.None;
@@ -208,6 +225,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             _inspect = null;
             _reloadLocalOnOpen = true;
+            _stageRenderer.RestoreGameInspectBackground();
+            CloseGameInspectWindow?.Invoke();
         }
     }
 
@@ -261,6 +280,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     public override void PostDraw()
     {
+        _popupOpenLastFrame = ImGui.IsPopupOpen(string.Empty, ImGuiPopupFlags.AnyPopupId | ImGuiPopupFlags.AnyPopupLevel);
         ImGui.PopStyleColor(14);
         ImGui.PopStyleVar(7);
     }
@@ -380,17 +400,17 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     _config.FxaaPasses,
                     featherHorizontalEdges: true);
                 if (heroW >= size.X - 1f)
-                    dl.AddImageRounded(texId, heroMin, heroMax, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
+                    dl.AddImageRounded(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, 0xFFFFFFFF,
                         StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
                 else
-                    dl.AddImage(texId, heroMin, heroMax, Vector2.Zero, Vector2.One);
+                    dl.AddImage(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1);
             }
             else
             {
                 var msg = string.IsNullOrWhiteSpace(_stageRenderer.StatusText)
                     ? Loc.T("Carregando modelo 3D...")
                     : _stageRenderer.StatusText;
-                DrawCenteredMessage(dl, min, size, msg);
+                if (!_stageRenderer.HoldingForPause) DrawCenteredMessage(dl, min, size, msg);
             }
         }
         else if (_stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
@@ -402,7 +422,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 _config.EnableFxaa,
                 _config.FxaaPasses,
                 featherHorizontalEdges: false);
-            dl.AddImageRounded(texId, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
+            dl.AddImageRounded(texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, 0xFFFFFFFF,
                 StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
         }
         else
@@ -410,7 +430,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             var msg = string.IsNullOrWhiteSpace(_stageRenderer.StatusText)
                 ? Loc.T("Carregando modelo 3D...")
                 : _stageRenderer.StatusText;
-            DrawCenteredMessage(dl, min, size, msg);
+            if (!_stageRenderer.HoldingForPause) DrawCenteredMessage(dl, min, size, msg);
         }
 
         // === LAYER 2: ATMOSPHERIC SCRIMS + BOKEH STARDUST ===

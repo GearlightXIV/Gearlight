@@ -35,15 +35,37 @@ public sealed unsafe class HotkeyService
     private readonly Action _toggle;
     private bool _latched;
 
-    public HotkeyService(IKeyState keyState, Configuration config, Action toggle)
+    public HotkeyService(IKeyState keyState, Configuration config, Action toggle, Func<bool>? escapeCloses = null)
     {
         _keyState = keyState;
         _config = config;
         _toggle = toggle;
+        _escapeCloses = escapeCloses;
+    }
+
+    private readonly Func<bool>? _escapeCloses;
+    private bool _escLatched;
+
+    /// <summary>
+    /// ESC steps back through Gearlight (drawers first, then the window) even when its ImGui window isn't focused (the full-bleed window easily loses focus to the
+    /// game UI, and Dalamud only handles ESC for the focused window). Popups / text fields keep ESC for themselves.
+    /// </summary>
+    private void UpdateEscape()
+    {
+        if (!_keyState[VirtualKey.ESCAPE])
+        {
+            _escLatched = false;
+            return;
+        }
+        if (_escLatched) return;
+        _escLatched = true;
+        if (_escapeCloses == null || IsTyping() || !_escapeCloses()) return;
+        _keyState[VirtualKey.ESCAPE] = false; // handled: the game doesn't also open its system menu
     }
 
     public void Update()
     {
+        UpdateEscape();
         var key = (VirtualKey)_config.HotkeyKey;
         if (!_keyState.IsVirtualKeyValid(key)) return;
         if (!_keyState[key])
