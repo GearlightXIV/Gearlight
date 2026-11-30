@@ -1,0 +1,1635 @@
+using Gearlight.Localization;
+using System.Numerics;
+using Gearlight.Rendering;
+using Gearlight.Services;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Windowing;
+using Dalamud.Plugin.Services;
+
+namespace Gearlight.Windows;
+
+/// <summary>
+/// Full-bleed Final Fantasy XIV 8.0-inspired Celestial Armory Showcase:
+/// - Zero clunky title bar or rigid boxes: the entire window is a live 16:9 3D Hero Stage over official FFXIV map artwork!
+/// - Top-Left: Majestic golden "GEARLIGHT" title + borderless vertical text navigation (JOBS / EQUIPAMENTOS / STATUS / BiS GUIDE / ESTÚDIO 3D)
+/// - Mid-Left: Circular "ITEM LEVEL" dial gauge with golden BiS progress arc
+/// - Center: 3D Hero framed by 12 frosted-glass radial gear slots with hairline connectors, golden BiS checkmarks, tooltips & native right-click menus!
+/// - Top-Right: Framed live FFXIV Map Banner Card + borderless Character/Job/Lv header + quick native star actions (Meld / Extrair / Reparar / Plates)
+/// - Bottom: job EXP bar (hidden at max level), floating pose bar, background gallery (🖼) and Studio (⚙) corner icons; close (✕) top-right.
+/// - Floating translucent smoked-glass overlay drawers slide smoothly on demand whenever you click a navigation item!
+/// </summary>
+public sealed partial class ArmoryWindow : Window, IDisposable
+{
+    private enum OverlayDrawer
+    {
+        None = 0,
+        Jobs = 1,
+        Gear = 2,
+        Stats = 3,
+        Bis = 4,
+        Studio = 5,
+        Meld = 6,
+        Extract = 7,
+        Repair = 8,
+        Plates = 9,
+        Profile = 10,
+        Backgrounds = 11,
+        Lighting = 12,
+    }
+
+    private readonly Configuration _config;
+    private readonly HonorificBridge _honorific;
+    private readonly GameDataService _gameData;
+    private readonly GearActionService _gearActions;
+    private readonly CustomPoseService _customPose;
+    private readonly BisService _bisService;
+    private readonly CharacterStageRenderer _stageRenderer;
+    private readonly StageBackdropRenderer _backdropRenderer;
+    private readonly FxaaPostProcessor _fxaa;
+    private readonly FfFonts _fonts;
+    private readonly ITextureProvider _textureProvider;
+    private readonly IconCutoutCache _iconCutouts;
+    private readonly StagePhotoService _photo;
+    private volatile string? _pendingPhotoToast;
+    private bool _supersampleWarned;
+    private float _navGlamourCenterY; // vertical centre of the left menu's GLAMOUR row (the try-on icon lines up with it)
+    private readonly IClientState _clientState;
+
+    private List<GearsetInfo> _gearsets = new();
+    private List<CustomPoseFileEntry>? _cachedPoseFiles;
+    private CharacterStatsSnapshot? _currentStats;
+    private PlayerProfileInfo? _currentProfile;
+    private List<TribeReputationInfo> _tribeReputations = new();
+    private int _selectedGearsetId = -1;
+    private int _meldSelectedSlot = 0;
+    private byte _previewingPlateNumber;
+    private int _poseTabMode = 0;
+    private int _profileTabMode = 0;
+    private int _repFilterMode = 0;
+    private string _gearsetSearch = string.Empty;
+    private string _meldSearch = string.Empty;
+    private string _poseSearch = string.Empty;
+    private string _repSearch = string.Empty;
+    private string _poseFolderDraft = string.Empty;
+    private string _bgSearch = string.Empty;
+    private string _customBisUrlInput = string.Empty;
+    private string _customBisUrlForJob = string.Empty;
+    private JobRoleCategory _roleFilter = JobRoleCategory.All;
+    private OverlayDrawer _activeDrawer = OverlayDrawer.None; // right-hand drawer (Glamour, Status, Profile, BiS...)
+    private bool _jobsOpen;                                      // left Jobs drawer: can stay open next to the right one
+    private OverlayDrawer _drawingDrawer;                        // drawer whose content is being drawn (header ✕ target)
+    private bool AnyDrawerOpen => _jobsOpen || _activeDrawer != OverlayDrawer.None;
+    private float _refreshCooldown;
+    private int _lastEquippedGearsetId = -1;
+    private string? _toastMessage;
+    private float _toastTimer;
+
+    // Color Palette (FFXIV 8.0 Frosted Crystal Glass + Champagne Gold)
+    private static readonly Vector4 ColDrawerBg = new(0.032f, 0.040f, 0.058f, 0.72f);
+    private static readonly Vector4 ColBgCard = new(0.11f, 0.13f, 0.17f, 0.28f);
+    private static readonly Vector4 ColBgCardHover = new(0.20f, 0.22f, 0.28f, 0.44f);
+    private static readonly Vector4 ColBgCardSelected = new(0.30f, 0.23f, 0.11f, 0.46f);
+    private static readonly Vector4 ColGlassWell = new(0.03f, 0.04f, 0.065f, 0.42f);
+    private static readonly Vector4 ColGlassHairlineGold = new(0.92f, 0.80f, 0.44f, 0.42f);
+    private static readonly Vector4 ColGold = new(0.95f, 0.79f, 0.38f, 1.0f);
+    private static readonly Vector4 ColGoldMuted = new(0.76f, 0.62f, 0.32f, 0.86f);
+    private static readonly Vector4 ColIvory = new(0.97f, 0.97f, 0.95f, 0.98f);
+    private static readonly Vector4 ColTextDim = new(0.74f, 0.78f, 0.85f, 0.92f);
+    private static readonly Vector4 ColGlamour = new(0.84f, 0.64f, 1.00f, 1.0f);
+    private static readonly Vector4 ColBorder = new(0.94f, 0.95f, 0.99f, 0.17f);
+
+    private static readonly (int SlotIdx, string Label)[] LeftArcSlots =
+    [
+        (0, "MAIN ARM"),
+        (2, "HEAD"),
+        (3, "BODY"),
+        (4, "HANDS"),
+        (6, "LEGS"),
+        (7, "FEET"),
+    ];
+
+    private static readonly (int SlotIdx, string Label)[] RightArcSlots =
+    [
+        (1,  "OFF ARM"),
+        (8,  "EARS"),
+        (9,  "NECK"),
+        (10, "WRISTS"),
+        (11, "RIGHT RING"),
+        (12, "LEFT RING"),
+    ];
+
+    public ArmoryWindow(
+        Configuration config,
+        GameDataService gameData,
+        GearActionService gearActions,
+        CustomPoseService customPose,
+        BisService bisService,
+        CharacterStageRenderer stageRenderer,
+        StageBackdropRenderer backdropRenderer,
+        FxaaPostProcessor fxaa,
+        FfFonts fonts,
+        ITextureProvider textureProvider,
+        IClientState clientState,
+        HonorificBridge honorific,
+        StagePhotoService photo)
+        : base("Gearlight###GearlightMain")
+    {
+        _photo = photo;
+        _honorific = honorific;
+        _config = config;
+        _gameData = gameData;
+        _gearActions = gearActions;
+        _customPose = customPose;
+        _bisService = bisService;
+        _stageRenderer = stageRenderer;
+        _backdropRenderer = backdropRenderer;
+        _fxaa = fxaa;
+        _fonts = fonts;
+        _textureProvider = textureProvider;
+        _iconCutouts = new IconCutoutCache(textureProvider, gameData);
+        _clientState = clientState;
+
+        _poseFolderDraft = string.IsNullOrWhiteSpace(_config.CustomPoseFolder)
+            ? _customPose.DefaultPoseFolder
+            : _config.CustomPoseFolder;
+        _gearActions.OnActionCompleted += OnGearActionCompleted;
+
+        Size = new Vector2(1340, 760);
+        SizeCondition = ImGuiCond.FirstUseEver;
+        SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new Vector2(960, 580),
+            MaximumSize = new Vector2(3840, 2160),
+        };
+        // Full-bleed borderless FF 8.0 showcase window (draggable via top drag zone or empty canvas, ESC or ✕ closes!)
+        Flags = ImGuiWindowFlags.NoTitleBar
+              | ImGuiWindowFlags.NoScrollbar
+              | ImGuiWindowFlags.NoScrollWithMouse;
+        RespectCloseHotkey = true;
+    }
+
+    public override void OnOpen()
+    {
+        if (_inspect != null) // opened by Gearlight Inspect: show the inspected player
+        {
+            if (!_stageRenderer.InspectMode || !_stageRenderer.IsSceneAlive) _stageRenderer.LoadInspectPreview(_inspect);
+            return;
+        }
+        if (_reloadLocalOnOpen) // last session ended in Inspect: the hibernated scene is someone else
+        {
+            _reloadLocalOnOpen = false;
+            _previewingPlateNumber = 0;
+            RefreshData(selectEquipped: true);
+            _stageRenderer.LoadLocalPlayer();
+            return;
+        }
+
+        // The stage hibernates while the window is closed (see CharacterStageRenderer.Update): when it is still alive,
+        // keep the exact scene (paused frame, emote, camera, gearset / glamour plate preview) instead of reloading.
+        if (_stageRenderer.IsSceneAlive)
+        {
+            RefreshData(selectEquipped: false);
+            return;
+        }
+
+        _previewingPlateNumber = 0;
+        RefreshData(selectEquipped: true);
+        _stageRenderer.LoadLocalPlayer();
+    }
+
+    public override void OnClose()
+    {
+        _activeDrawer = OverlayDrawer.None;
+        _jobsOpen = false;
+        if (_inspect != null)
+        {
+            _inspect = null;
+            _reloadLocalOnOpen = true;
+        }
+    }
+
+    public void RefreshData(bool selectEquipped = false)
+    {
+        if (!_clientState.IsLoggedIn) return;
+        _gearsets = _gameData.GetGearsets();
+        var liveSlots = _gameData.ReadLiveEquippedSlots();
+        _currentStats = _gameData.GetCurrentPlayerStats(liveSlots);
+        _currentProfile = _gameData.GetPlayerProfileInfo();
+        _tribeReputations = _gameData.GetTribeReputations();
+
+        if (selectEquipped || _selectedGearsetId < 0 || !_gearsets.Any(g => g.Id == _selectedGearsetId))
+        {
+            var eq = _gearsets.FirstOrDefault(g => g.IsEquipped) ?? _gearsets.FirstOrDefault();
+            _selectedGearsetId = eq?.Id ?? -1;
+        }
+    }
+
+    private void ShowToast(string message)
+    {
+        _toastMessage = message;
+        _toastTimer = 2.8f;
+    }
+
+    public override void PreDraw()
+    {
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, StageBackdropRenderer.WindowCornerRadius);
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 8f);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 5f);
+        ImGui.PushStyleVar(ImGuiStyleVar.PopupRounding, 7f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarRounding, 6f);
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 6));
+
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0.03f, 0.04f, 0.06f, 0.98f));
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.042f, 0.050f, 0.072f, 0.94f));
+        ImGui.PushStyleColor(ImGuiCol.Border, ColGlassHairlineGold);
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.09f, 0.11f, 0.16f, 0.92f));
+        ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, new Vector4(0.14f, 0.17f, 0.24f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.15f, 0.21f, 0.86f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.22f, 0.26f, 0.34f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.36f, 0.28f, 0.13f, 1.0f));
+        ImGui.PushStyleColor(ImGuiCol.SliderGrab, ColGold);
+        ImGui.PushStyleColor(ImGuiCol.SliderGrabActive, new Vector4(1.0f, 0.86f, 0.48f, 1.0f));
+        ImGui.PushStyleColor(ImGuiCol.CheckMark, ColGold);
+        ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.22f, 0.18f, 0.11f, 0.95f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.30f, 0.24f, 0.14f, 0.98f));
+        ImGui.PushStyleColor(ImGuiCol.HeaderActive, new Vector4(0.38f, 0.30f, 0.16f, 1.0f));
+    }
+
+    public override void PostDraw()
+    {
+        ImGui.PopStyleColor(14);
+        ImGui.PopStyleVar(7);
+    }
+
+    public override void Draw()
+    {
+        // Restore inner breathing room for all child tooltips, right-click popups, and overlays while keeping main window full-bleed
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12f, 9f));
+        try
+        {
+            var dt = ImGui.GetIO().DeltaTime;
+        _backdropRenderer.AdvanceTime(dt);
+
+        if (!_supersampleWarned && _stageRenderer.SupersamplingDisabledReason != null)
+        {
+            _supersampleWarned = true; // once per session: the stage still works, just without the extra sharpness
+            ShowToast(Loc.T("Supersampling desativado nesta sessão (incompatível com esta versão do jogo). Detalhes no Studio 3D."));
+        }
+
+        if (_pendingPhotoToast is { } photoToast) // set by the photo worker thread
+        {
+            _pendingPhotoToast = null;
+            ShowToast(photoToast);
+        }
+
+        if (_toastTimer > 0f)
+        {
+            _toastTimer -= dt;
+            if (_toastTimer <= 0f) _toastMessage = null;
+        }
+
+        _refreshCooldown -= dt;
+        if (_refreshCooldown <= 0f)
+        {
+            _refreshCooldown = 0.5f;
+            var currentGsId = GetActiveGearsetIndexFast();
+            var currentJob = GetCurrentClassJobFast();
+            if (_gearsets.Count == 0)
+            {
+                _lastEquippedGearsetId = currentGsId;
+                _lastClassJobId = currentJob;
+                RefreshData(selectEquipped: false);
+            }
+            else if (_lastClassJobId == 0)
+            {
+                // first reading after load: just remember it (don't wipe a hibernated scene)
+                _lastEquippedGearsetId = currentGsId;
+                _lastClassJobId = currentJob;
+            }
+            else if (currentGsId != _lastEquippedGearsetId || currentJob != _lastClassJobId)
+            {
+                // Job/gearset changed through the game's own UI: follow it (select the new gearset, drop any
+                // gearset/plate preview and reload the stage with the live character).
+                _lastEquippedGearsetId = currentGsId;
+                _lastClassJobId = currentJob;
+                _previewingPlateNumber = 0;
+                _platesFocus = 0;
+                _inspect = null;
+                RefreshData(selectEquipped: true);
+                _stageRenderer.LoadLocalPlayer();
+            }
+
+            // Worn gear vs. the saved gearset: drives the "save gearset" mini button, and refreshes the slots when
+            // a piece is swapped through the game's own UI.
+            var (changedSlots, liveSig) = _gameData.GetUnsavedGearsetChanges(currentGsId);
+            _unsavedGearsetSlots = changedSlots;
+            if (_lastLiveGearSignature != 0 && liveSig != 0 && liveSig != _lastLiveGearSignature)
+                RefreshData(selectEquipped: false);
+            _lastLiveGearSignature = liveSig;
+        }
+
+        TickPlateLoad();
+
+        var min = ImGui.GetWindowPos();
+        var size = ImGui.GetWindowSize();
+        var max = min + size;
+        var uiScale = Math.Clamp(size.Y / 740f, 1.0f, 1.75f);
+        var dl = ImGui.GetWindowDrawList();
+
+        if (!_clientState.IsLoggedIn)
+        {
+            _backdropRenderer.DrawOuterAtmosphere(dl, min, max, _config.Theme);
+            DrawCenteredMessage(dl, min, size, Loc.T("Entre com um personagem no FFXIV para usar a Gearlight."));
+            DrawCornerCircleButtons(dl, min, max, uiScale);
+            return;
+        }
+
+        var selectedGearset = _gearsets.FirstOrDefault(g => g.Id == _selectedGearsetId)
+                              ?? _gearsets.FirstOrDefault(g => g.IsEquipped)
+                              ?? _gearsets.FirstOrDefault();
+        if (_inspect != null) selectedGearset = _inspect.Gearset;
+        TickStageUndo(selectedGearset);
+        RevertDyePreviewWhenClosed();
+
+        // === LAYER 1: FULL-BLEED 16:9 3D CHARACTER + OFFICIAL FFXIV MAP ARTWORK ===
+        _backdropRenderer.DrawOuterAtmosphere(dl, min, max, _config.Theme);
+        var stageAspect = size.X / Math.Max(1f, size.Y);
+        _stageRenderer.SetStageAspectRatio(stageAspect);
+
+        if (_stageRenderer.ExpectsSplitHeroColumn)
+        {
+            if (_stageRenderer.FullBackgroundWrap is { } fullBgWrap)
+                dl.AddImageRounded(fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
+                    StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+
+            if (_stageRenderer.UsesSplitHeroColumn && _stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
+            {
+                var heroW = MathF.Min(size.X, size.Y * _stageRenderer.LayoutHeroAspect);
+                var heroMin = new Vector2(min.X + (size.X - heroW) * 0.5f, min.Y);
+                var heroMax = new Vector2(heroMin.X + heroW, max.Y);
+                var texId = _fxaa.Process(
+                    rawTexId,
+                    texSize,
+                    heroMax - heroMin,
+                    _config.EnableFxaa,
+                    _config.FxaaPasses,
+                    featherHorizontalEdges: true);
+                if (heroW >= size.X - 1f)
+                    dl.AddImageRounded(texId, heroMin, heroMax, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
+                        StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+                else
+                    dl.AddImage(texId, heroMin, heroMax, Vector2.Zero, Vector2.One);
+            }
+            else
+            {
+                var msg = string.IsNullOrWhiteSpace(_stageRenderer.StatusText)
+                    ? Loc.T("Carregando modelo 3D...")
+                    : _stageRenderer.StatusText;
+                DrawCenteredMessage(dl, min, size, msg);
+            }
+        }
+        else if (_stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
+        {
+            var texId = _fxaa.Process(
+                rawTexId,
+                texSize,
+                size,
+                _config.EnableFxaa,
+                _config.FxaaPasses,
+                featherHorizontalEdges: false);
+            dl.AddImageRounded(texId, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
+                StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+        }
+        else
+        {
+            var msg = string.IsNullOrWhiteSpace(_stageRenderer.StatusText)
+                ? Loc.T("Carregando modelo 3D...")
+                : _stageRenderer.StatusText;
+            DrawCenteredMessage(dl, min, size, msg);
+        }
+
+        // === LAYER 2: ATMOSPHERIC SCRIMS + BOKEH STARDUST ===
+        var stageCenter = new Vector2(min.X + size.X * 0.50f, min.Y + size.Y * 0.44f);
+        var gearRingR = MathF.Min(size.X * 0.27f, size.Y * 0.36f);
+
+        _backdropRenderer.DrawForegroundAtmosphere(dl, min, max, _config);
+
+        // Pre-fetch BiS summary for the active/previewed job
+        GearsetBisSummary? stageBis = null;
+        if (_inspect == null && selectedGearset != null && _config.ShowBisBadges && _bisService.IsCombatJob(selectedGearset.JobAbbreviation))
+        {
+            var sheet = _bisService.GetOrStartFetch(selectedGearset.JobAbbreviation);
+            stageBis = _bisService.CompareGearset(selectedGearset, sheet);
+        }
+
+        // === LAYER 3: FULL-CANVAS 3D ORBIT / PAN / ZOOM HITBOX (yields to open drawers and foreground UI!) ===
+        var orbitLeft = min.X;
+        var orbitRight = min.X + size.X;
+        if (_jobsOpen)
+        {
+            var (dPos, dSize, _, _) = ComputeDrawerLayout(OverlayDrawer.Jobs, min, size, uiScale);
+            orbitLeft = MathF.Max(orbitLeft, dPos.X + dSize.X);
+        }
+        if (_activeDrawer != OverlayDrawer.None)
+        {
+            var (dPos, _, _, _) = ComputeDrawerLayout(_activeDrawer, min, size, uiScale);
+            orbitRight = MathF.Min(orbitRight, dPos.X);
+        }
+
+        ImGui.SetCursorScreenPos(new Vector2(orbitLeft, min.Y + 42f));
+        ImGui.InvisibleButton(
+            "##StageOrbitCanvas",
+            new Vector2(Math.Max(40f, orbitRight - orbitLeft), Math.Max(40f, size.Y - 122f)),
+            ImGuiButtonFlags.MouseButtonLeft | ImGuiButtonFlags.MouseButtonRight);
+        ImGui.SetItemAllowOverlap();
+
+        if (ImGui.IsItemActive())
+        {
+            var delta = ImGui.GetIO().MouseDelta;
+            if (ImGui.IsMouseDragging(ImGuiMouseButton.Left))
+                _stageRenderer.Orbit(delta.X * 0.015f, delta.Y * 0.009f);
+            else if (ImGui.IsMouseDragging(ImGuiMouseButton.Right))
+                _stageRenderer.Pan(-delta.X * 0.0022f, delta.Y * 0.0022f);
+        }
+        if (ImGui.IsItemHovered())
+        {
+            var wheel = ImGui.GetIO().MouseWheel;
+            if (MathF.Abs(wheel) > 0.001f)
+                _stageRenderer.Zoom(-wheel * 0.28f);
+            if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+                _stageRenderer.ResetCamera();
+        }
+
+        // === LAYER 4: TOP-LEFT BORDERLESS NAVIGATION MENU ===
+        if (_inspect != null) DrawInspectPanel(dl, min, uiScale);
+        else DrawFf80LeftNavMenu(dl, min + new Vector2(30f * uiScale, 26f * uiScale), uiScale);
+
+        // === LAYER 6: 12 CURVED RADIAL FROSTED-GLASS GEAR SLOTS FLANKING THE 3D HERO ===
+        if (selectedGearset != null)
+        {
+            DrawFf80RadialGearArcs(dl, min, size, stageCenter, gearRingR, selectedGearset, stageBis, uiScale);
+        }
+
+        // === LAYER 7: BORDERLESS HERO IDENTITY ===
+        if (selectedGearset != null && _activeDrawer == OverlayDrawer.None)
+        {
+            DrawFf80RightColumnHud(dl, min, max, selectedGearset, stageBis, uiScale);
+        }
+
+        // === LAYER 8: BOTTOM JOB EXP BAR (only while the job can still level; hidden at max level) ===
+        if (selectedGearset != null)
+        {
+            var expInfo = _gameData.GetJobExpInfo(selectedGearset.ClassJobId);
+            var trackY = max.Y - MathF.Round(72f * MathF.Min(uiScale, 1.18f));
+            var trackLeft = min.X + 76f * MathF.Min(uiScale, 1.35f);
+            var trackRight = max.X - 76f * MathF.Min(uiScale, 1.35f);
+
+            if (_inspect == null && expInfo != null && expInfo.CanGainExp)
+            {
+                _backdropRenderer.DrawFf80BottomExpTrack(dl, trackLeft, trackRight, trackY, expInfo, uiScale);
+
+                ImGui.SetCursorScreenPos(new Vector2(trackLeft, trackY - 24f * uiScale));
+                ImGui.InvisibleButton("##BottomExpTrackHit", new Vector2(MathF.Max(120f, trackRight - trackLeft), 38f * uiScale));
+                if (ImGui.IsItemHovered())
+                {
+                    var pct = expInfo.CurrentExp / (float)expInfo.ExpToNext * 100f;
+                    var rem = Math.Max(0, expInfo.ExpToNext - expInfo.CurrentExp);
+                    var restedStr = expInfo.RestedExp > 0 ? Loc.T("\nBônus Descansado (Rested): +{0:N0} EXP", expInfo.RestedExp) : string.Empty;
+                    ImGui.SetTooltip(Loc.T("{0} — Nível {1} / {2}\nEXP: {3:N0} / {4:N0} ({5:F1}%)\nFaltam: {6:N0} EXP para Lv.{7}{8}", selectedGearset.JobName, expInfo.Level, expInfo.MaxLevel, expInfo.CurrentExp, expInfo.ExpToNext, pct, rem, expInfo.Level + 1, restedStr));
+                }
+            }
+
+            if (_inspect == null) DrawMinimalBottomPoseStrip(dl, min, max, size, selectedGearset, uiScale);
+            else DrawTryOnBackIcon(dl, min, size, selectedGearset, uiScale);
+        }
+
+        // === LAYER 9: BOTTOM-LEFT CLOSE (✕) & BOTTOM-RIGHT STUDIO GEAR (⚙) CIRCLE BUTTONS ===
+        DrawCornerCircleButtons(dl, min, max, uiScale);
+        if (_inspect == null) DrawWelcomeTips(dl, min, size, uiScale);
+
+        // === LAYER 10: TOAST — only for things the screen doesn't already show (errors, saved file, copied text) ===
+        // Small and quiet, just above the bottom pose bar, fading out.
+        if (!string.IsNullOrEmpty(_toastMessage))
+        {
+            var fade = Math.Clamp(_toastTimer / 0.4f, 0f, 1f);
+            var ts = ImGui.CalcTextSize(_toastMessage);
+            var padX = MathF.Round(12f * uiScale);
+            var padY = MathF.Round(5f * uiScale);
+            var tMin = new Vector2(MathF.Round(min.X + (size.X - ts.X) * 0.5f - padX), MathF.Round(max.Y - 78f * Math.Min(uiScale, 1.2f) - ts.Y - padY * 2f));
+            var tMax = tMin + new Vector2(ts.X + padX * 2f, ts.Y + padY * 2f);
+            dl.AddRectFilled(tMin, tMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.06f, 0.72f * fade)), (tMax.Y - tMin.Y) * 0.5f);
+            dl.AddText(tMin + new Vector2(padX, padY), ImGui.ColorConvertFloat4ToU32(new Vector4(0.95f, 0.95f, 0.93f, 0.92f * fade)), _toastMessage);
+        }
+
+        // === LAYER 11: SLEEK FLOATING SMOKED-GLASS OVERLAY DRAWER (ON DEMAND!) ===
+        if (_jobsOpen)
+            DrawOverlayDrawer(OverlayDrawer.Jobs, min, size, selectedGearset, uiScale);
+        if (_activeDrawer != OverlayDrawer.None)
+            DrawOverlayDrawer(_activeDrawer, min, size, selectedGearset, uiScale);
+
+        if (_previewingPlateNumber > 0 && _activeDrawer != OverlayDrawer.Plates)
+        {
+            RestoreFromPlatePreview(selectedGearset);
+        }
+        }
+        finally
+        {
+            ImGui.PopStyleVar();
+        }
+    }
+
+    private void DrawFf80LeftNavMenu(ImDrawListPtr dl, Vector2 startPos, float uiScale)
+    {
+        (OverlayDrawer Drawer, string Label, int Count)[] items =
+        [
+            (OverlayDrawer.Jobs, "JOBS", _gearsets.Count),
+            (OverlayDrawer.Plates, "GLAMOUR", -1),
+            (OverlayDrawer.Stats, "STATUS", -1),
+            (OverlayDrawer.Profile, Loc.T("PERFIL"), -1),
+        ];
+
+        var fontSize = MathF.Round(24f * uiScale);
+        var rowStep = MathF.Round(26f * uiScale);
+
+        using (_fonts.JupiterMenu.Push())
+        {
+            for (var i = 0; i < items.Length; i++)
+            {
+                var (drawer, label, count) = items[i];
+                var active = drawer == OverlayDrawer.Jobs ? _jobsOpen : _activeDrawer == drawer;
+                var pos = startPos + new Vector2(0f, i * rowStep);
+                var dim = new Vector2(MeasureTitleWithCount(label, count, fontSize), fontSize);
+                if (drawer == OverlayDrawer.Plates) _navGlamourCenterY = pos.Y + fontSize * 0.5f;
+
+                ImGui.SetCursorScreenPos(pos - new Vector2(4f * uiScale, 2f * uiScale));
+                var clicked = ImGui.InvisibleButton($"##nav80_{drawer}", new Vector2(dim.X + 28f * uiScale, rowStep - 1f));
+                var hovered = ImGui.IsItemHovered();
+
+                if (clicked)
+                {
+                    if (drawer == OverlayDrawer.Jobs) _jobsOpen = !_jobsOpen; // Jobs stays open beside the others
+                    else _activeDrawer = active ? OverlayDrawer.None : drawer;
+                }
+
+                var textCol = active
+                    ? ColGold
+                    : hovered
+                        ? new Vector4(1.0f, 0.92f, 0.64f, 0.98f)
+                        : new Vector4(0.92f, 0.92f, 0.90f, 0.80f);
+
+                var offsetX = (active || hovered) ? 10f * uiScale : 0f;
+                if (active || hovered)
+                {
+                    StageBackdropRenderer.DrawDiamondFilled(
+                        dl, new Vector2(pos.X + 2f * uiScale, pos.Y + fontSize * 0.50f),
+                        (active ? 3.8f : 2.8f) * uiScale,
+                        ImGui.ColorConvertFloat4ToU32(ColGold));
+
+                    dl.AddLine(
+                        new Vector2(pos.X + offsetX, pos.Y + fontSize - 1f),
+                        new Vector2(pos.X + offsetX + dim.X + 8f * uiScale, pos.Y + fontSize - 1f),
+                        ImGui.ColorConvertFloat4ToU32(new Vector4(ColGold.X, ColGold.Y, ColGold.Z, active ? 0.78f : 0.42f)),
+                        1.1f * uiScale);
+                }
+
+                DrawTitleWithCount(dl, new Vector2(pos.X + offsetX, pos.Y), fontSize,
+                    ImGui.ColorConvertFloat4ToU32(textCol), label, count, 0.38f);
+            }
+        }
+    }
+
+    // Jupiter (the title font) has old-style figures: digits sink below the caps like lowercase letters. Counts next
+    // to Jupiter titles are drawn in Miedinger (the game's numeral font), smaller and sitting on the caps' baseline.
+    private float CountFontSize(float titleSize) => MathF.Round(titleSize * 0.66f);
+    private float CountGap(float titleSize) => MathF.Round(titleSize * 0.2f);
+
+    /// <summary>Width of <see cref="DrawTitleWithCount"/>; call with the Jupiter title font pushed.</summary>
+    private float MeasureTitleWithCount(string label, int count, float fontSize)
+    {
+        var w = StageBackdropRenderer.CalcScaledTextSize(label, fontSize).X;
+        if (count < 0) return w;
+        var nSize = CountFontSize(fontSize);
+        using (_fonts.PickMiedinger(nSize).Push())
+            w += CountGap(fontSize) + StageBackdropRenderer.CalcScaledTextSize($"({count})", nSize).X;
+        return w;
+    }
+
+    /// <summary>Jupiter title + optional "(n)" in Miedinger on the same baseline. Call with the Jupiter font pushed.</summary>
+    private void DrawTitleWithCount(ImDrawListPtr dl, Vector2 pos, float fontSize, uint col, string label, int count, float shadowAlpha)
+    {
+        StageBackdropRenderer.AddScaledTextShadow(dl, pos, fontSize, col, label, shadowAlpha);
+        if (count < 0) return;
+        // Vertically centre the (smaller) number on the capitals: bottom-aligned it reads as sitting low. Cap height is
+        // estimated from each font's Ascent (glyph boxes of the game fonts include padding, so Y0/Y1 aren't usable).
+        const float capOfAscent = 0.72f;
+        var labelSz = StageBackdropRenderer.CalcScaledTextSize(label, fontSize);
+        var titleAscent = ImGui.GetFont().Ascent * labelSz.Y / ImGui.GetFontSize();
+        var capCenter = pos.Y + titleAscent * (1f - capOfAscent * 0.5f);
+        var nSize = CountFontSize(fontSize);
+        using (_fonts.PickMiedinger(nSize).Push())
+        {
+            var num = $"({count})";
+            var nAscent = ImGui.GetFont().Ascent * StageBackdropRenderer.CalcScaledTextSize(num, nSize).Y / ImGui.GetFontSize();
+            StageBackdropRenderer.AddScaledTextShadow(dl,
+                new Vector2(pos.X + labelSz.X + CountGap(fontSize), capCenter - nAscent * (1f - capOfAscent * 0.5f)), nSize, col, num, shadowAlpha);
+        }
+    }
+
+    private void DrawFf80RightColumnHud(
+        ImDrawListPtr dl,
+        Vector2 min,
+        Vector2 max,
+        GearsetInfo selectedGearset,
+        GearsetBisSummary? stageBis,
+        float uiScale)
+    {
+        var topRight = new Vector2(max.X - 76f * uiScale, min.Y + 28f * uiScale); // room for the ✕ in the corner
+
+        // Item level (+ BiS once the job is at max level) lives on the HUD's "LV" row; hover uses last frame's rect.
+        var exp = _gameData.GetJobExpInfo(selectedGearset.ClassJobId);
+        var bis = exp == null || !exp.CanGainExp ? stageBis : null;
+        var bisText = bis != null && bis.TotalItems > 0 ? $"BIS {bis.ItemsMatched}/{bis.TotalItems}" : null;
+        var ilvRect = _backdropRenderer.LastItemLevelRect;
+        var ilvHovered = ilvRect is { } r0 && ImGui.IsMouseHoveringRect(r0.Min, r0.Max) && ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
+        var inspecting = _inspect != null;
+        var charName = _inspect?.Name ?? _currentStats?.Name ?? _currentProfile?.Name ?? Loc.T("Aventureiro");
+
+        _backdropRenderer.DrawFf80TopRightHero(
+            dl, topRight,
+            charName,
+            selectedGearset.JobIconId,
+            selectedGearset.JobName,
+            selectedGearset.JobLevel,
+            selectedGearset.Role,
+            uiScale,
+            inspecting ? null : _honorific.LocalTitle?.Text ?? _currentProfile?.Title,
+            inspecting ? _inspect!.FreeCompanyTag : _currentProfile?.FreeCompanyTag,
+            inspecting ? null : _honorific.LocalTitle?.Color,
+            inspecting ? null : Loc.T("Sem título"),
+            selectedGearset.ItemLevel,
+            bisText,
+            bis != null && bis.TotalItems > 0 && bis.ItemsMatched >= bis.TotalItems,
+            ilvHovered && !inspecting);
+
+        if (inspecting) return; // the rest (BiS link, title picker, equip, gear care) is about the local character
+
+        if (_backdropRenderer.LastItemLevelRect is { } ilv)
+        {
+            ImGui.SetCursorScreenPos(ilv.Min);
+            if (ImGui.InvisibleButton("##HudItemLevel", ilv.Max - ilv.Min))
+                _activeDrawer = _activeDrawer == OverlayDrawer.Bis ? OverlayDrawer.None : OverlayDrawer.Bis;
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                ImGui.SetTooltip(bis != null
+                    ? Loc.T("Item Level {0}\nBiS: {1}/{2} peças • {3}/{4} matérias\nClique para abrir o Guia BiS", selectedGearset.ItemLevel, bis.ItemsMatched, bis.TotalItems, bis.MeldsMatched, bis.TotalMelds)
+                    : Loc.T("Item Level {0}\nClique para abrir Atributos / BiS", selectedGearset.ItemLevel));
+            }
+        }
+
+        DrawTitleMenu();
+
+        // Previewing another gearset: compact gold "▶ EQUIP WAR" pill on the job row, left of the job icon
+        // (same Miedinger typography as the HUD; no extra row, so it never crowds the gear slots below).
+        if (!selectedGearset.IsEquipped)
+        {
+            var (rowLeft, rowY, rowH) = _backdropRenderer.LastJobRow;
+            using (_fonts.MiedingerSmall.Push())
+            {
+                var label = Loc.T("EQUIPAR {0}", selectedGearset.JobAbbreviation).ToUpperInvariant();
+                var ts = ImGui.CalcTextSize(label);
+                var tri = MathF.Round(7f * uiScale);
+                var pillH = MathF.Round(MathF.Max(ts.Y + 6f * uiScale, rowH));
+                var pillW = MathF.Round(ts.X + tri + 26f * uiScale);
+                var pMin = new Vector2(MathF.Round(rowLeft - 14f * uiScale - pillW), MathF.Round(rowY + (rowH - pillH) * 0.5f));
+                var pMax = pMin + new Vector2(pillW, pillH);
+
+                ImGui.SetCursorScreenPos(pMin);
+                var clicked = ImGui.InvisibleButton("##HudEquipGs", pMax - pMin);
+                var hov = ImGui.IsItemHovered();
+                var active = ImGui.IsItemActive();
+                dl.AddRectFilled(pMin, pMax, ImGui.ColorConvertFloat4ToU32(active
+                    ? new Vector4(0.52f, 0.36f, 0.09f, 0.95f)
+                    : hov ? new Vector4(0.78f, 0.56f, 0.16f, 0.95f) : new Vector4(0.40f, 0.29f, 0.09f, 0.78f)), pillH * 0.5f);
+                dl.AddRect(pMin, pMax, ImGui.ColorConvertFloat4ToU32(ColGold), pillH * 0.5f, ImDrawFlags.None, 1.1f * uiScale);
+                var tc = new Vector2(pMin.X + 12f * uiScale + tri * 0.5f, (pMin.Y + pMax.Y) * 0.5f);
+                var txtCol = ImGui.ColorConvertFloat4ToU32(hov ? new Vector4(1f, 0.98f, 0.92f, 1f) : new Vector4(1f, 0.90f, 0.62f, 1f));
+                dl.AddTriangleFilled(tc + new Vector2(-tri * 0.45f, -tri * 0.55f), tc + new Vector2(-tri * 0.45f, tri * 0.55f), tc + new Vector2(tri * 0.55f, 0f), txtCol);
+                dl.AddText(new Vector2(MathF.Round(tc.X + tri * 0.5f + 6f * uiScale), MathF.Round((pMin.Y + pMax.Y - ts.Y) * 0.5f)), txtCol, label);
+                if (hov)
+                {
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    ImGui.SetTooltip(Loc.T("Equipar o gearset '{0}'", selectedGearset.Name));
+                }
+                if (clicked) EquipAndSelect(selectedGearset);
+            }
+        }
+        else
+        {
+            DrawGearCareChips(dl, uiScale);
+        }
+    }
+
+    private void DrawFf80RadialGearArcs(
+        ImDrawListPtr dl,
+        Vector2 stageMin,
+        Vector2 stageSize,
+        Vector2 center,
+        float gearRingR,
+        GearsetInfo gearset,
+        GearsetBisSummary? bisSummary,
+        float uiScale)
+    {
+        var capsuleW = MathF.Round(92f * uiScale);
+        var capsuleH = MathF.Round(44f * uiScale);
+
+        // First row starts below the top-right identity HUD (title, name, job, LV ≈ 140px) so OFF ARM never overlaps it.
+        var topY = stageMin.Y + MathF.Max(150f * uiScale, stageSize.Y * 0.14f);
+        // Bottom row clears the pose strip / EXP bar / corner buttons (the old item-level dial no longer needs room).
+        var botY = stageMin.Y + stageSize.Y - MathF.Max(140f * uiScale, stageSize.Y * 0.185f);
+        if (botY - topY < 230f) return;
+
+        var heroHalfW = MathF.Min(stageSize.X, stageSize.Y * MathF.Min(_stageRenderer.LayoutHeroAspect, CharacterStageRenderer.GearLayoutAspect)) * 0.5f;
+        var spreadX = MathF.Max(stageSize.X * 0.185f, heroHalfW * 0.76f);
+        var curveDepth = MathF.Min(64f * uiScale, stageSize.X * 0.042f);
+        var innerRingX = heroHalfW * 0.42f;
+
+        // Gear slots only show on the clean stage: any open drawer hides both columns.
+        if (AnyDrawerOpen) return;
+        var hideLeftArc = false;
+        var hideRightArc = false;
+
+        for (var i = 0; i < 6; i++)
+        {
+            var t = i / 5f;
+            var y = topY + (botY - topY) * t;
+            var arch = 1f - MathF.Pow((t - 0.5f) * 2f, 2f);
+
+            if (!hideLeftArc)
+            {
+                var def = LeftArcSlots[i];
+                var slot = gearset.Slots.FirstOrDefault(s => s.SlotIndex == def.SlotIdx);
+                if (slot != null)
+                {
+                    var capRightX = center.X - spreadX - arch * curveDepth + capsuleW * 0.5f;
+                    var minSafeX = stageMin.X + MathF.Min(stageSize.X * 0.18f, 195f * uiScale);
+                    var capMin = new Vector2(MathF.Max(minSafeX, capRightX - capsuleW), y - capsuleH * 0.5f);
+                    var anchorX = center.X - innerRingX - arch * (curveDepth * 0.48f);
+                    SlotBisComparison? comp = null;
+                    bisSummary?.BySlot.TryGetValue(slot.SlotIndex, out comp);
+                    DrawSingleRadialGearNode(dl, capMin, new Vector2(capsuleW, capsuleH), def.Label, isLeftSide: true, anchorX, slot, gearset, comp, uiScale);
+                }
+            }
+
+            if (!hideRightArc)
+            {
+                var def = RightArcSlots[i];
+                var slot = gearset.Slots.FirstOrDefault(s => s.SlotIndex == def.SlotIdx);
+                if (slot != null)
+                {
+                    var capLeftX = center.X + spreadX + arch * curveDepth - capsuleW * 0.5f;
+                    var maxSafeX = stageMin.X + stageSize.X - MathF.Min(stageSize.X * 0.18f, 195f * uiScale) - capsuleW;
+                    var capMin = new Vector2(MathF.Min(maxSafeX, capLeftX), y - capsuleH * 0.5f);
+                    var anchorX = center.X + innerRingX + arch * (curveDepth * 0.48f);
+                    SlotBisComparison? comp = null;
+                    bisSummary?.BySlot.TryGetValue(slot.SlotIndex, out comp);
+                    DrawSingleRadialGearNode(dl, capMin, new Vector2(capsuleW, capsuleH), def.Label, isLeftSide: false, anchorX, slot, gearset, comp, uiScale);
+                }
+            }
+        }
+    }
+
+    private void DrawSingleRadialGearNode(
+        ImDrawListPtr dl,
+        Vector2 capMin,
+        Vector2 capSize,
+        string slotLabel,
+        bool isLeftSide,
+        float anchorX,
+        GearSlotInfo slot,
+        GearsetInfo gearset,
+        SlotBisComparison? bisComp,
+        float uiScale)
+    {
+        var capMax = capMin + capSize;
+        var midY = capMin.Y + capSize.Y * 0.5f;
+        var isEquipped = gearset.IsEquipped;
+
+        ImGui.SetCursorScreenPos(capMin);
+        ImGui.InvisibleButton($"##radSlot_{slot.SlotIndex}", capSize);
+        var hovered = ImGui.IsItemHovered();
+
+        if (slot.ItemId > 0 && ImGui.BeginPopupContextItem($"##radCtx_{slot.SlotIndex}"))
+        {
+            DrawItemContextMenuContents(slot, gearset, isEquipped);
+            ImGui.EndPopup();
+        }
+
+        // 1. Hairline glowing white/gold connector line + diamond anchor pointing toward the 3D Hero!
+        var lineStart = isLeftSide ? new Vector2(capMax.X + 4f * uiScale, midY) : new Vector2(capMin.X - 4f * uiScale, midY);
+        var lineEnd = new Vector2(anchorX, midY);
+        var validLine = isLeftSide ? (lineEnd.X > lineStart.X + 10f) : (lineEnd.X < lineStart.X - 10f);
+        if (validLine)
+        {
+            dl.AddLine(lineStart, lineEnd,
+                ImGui.ColorConvertFloat4ToU32(hovered ? ColGold : new Vector4(0.96f, 0.97f, 1.0f, 0.44f)),
+                (hovered ? 1.8f : 1.2f) * uiScale);
+
+            StageBackdropRenderer.DrawDiamondFilled(dl, lineEnd, (hovered ? 4.6f : 3.4f) * uiScale,
+                ImGui.ColorConvertFloat4ToU32(hovered ? ColGold : new Vector4(0.98f, 0.98f, 1.0f, 0.85f)));
+        }
+
+        // 2. Crisp uppercase slot label beside capsule in nearest native Miedinger font!
+        var lblSz = MathF.Round(14.5f * uiScale);
+        Vector2 lblPos;
+        using (_fonts.PickMiedinger(lblSz).Push())
+        {
+            var lblDim = StageBackdropRenderer.CalcScaledTextSize(slotLabel, lblSz);
+            lblPos = isLeftSide
+                ? new Vector2(capMin.X - lblDim.X - 12f * uiScale, midY - lblDim.Y * 0.5f)
+                : new Vector2(capMax.X + 12f * uiScale, midY - lblDim.Y * 0.5f);
+            StageBackdropRenderer.AddScaledTextShadow(dl, lblPos, lblSz,
+                ImGui.ColorConvertFloat4ToU32(hovered ? ColGold : ColIvory), slotLabel, 0.46f);
+        }
+
+        // 2b. Inline quick-action buttons beside Weapon (Main Arm), Headgear (Head) and Body (Recommended Gear)
+        if (isLeftSide && (slot.SlotIndex == 0 || slot.SlotIndex == 2 || slot.SlotIndex == 3))
+        {
+            var miniSz = MathF.Round(21f * uiScale);
+            var miniGap = MathF.Round(5f * uiScale);
+            var miniY = midY - miniSz * 0.5f;
+            var cursorX = lblPos.X - 9f * uiScale - miniSz;
+
+            if (slot.SlotIndex == 0)
+            {
+                var drawn = _stageRenderer.WeaponDrawn;
+                if (DrawSlotMiniToggle(dl, "##inlineWepDraw", new Vector2(cursorX, miniY), miniSz, drawn,
+                    drawn ? Loc.T("Arma: Sacada (clique para guardar)") : Loc.T("Arma: Guardada (clique para sacar)"),
+                    DrawSwordToggleGlyph))
+                {
+                    _stageRenderer.SetWeaponDrawn(!drawn);
+                }
+            }
+            else if (slot.SlotIndex == 2)
+            {
+                var helmHidden = _config.UseHeadgearOverride && _config.HideHeadgearOverride;
+                if (DrawSlotMiniToggle(dl, "##inlineHideHelm", new Vector2(cursorX, miniY), miniSz, helmHidden,
+                    helmHidden ? Loc.T("Elmo: Oculto (clique para mostrar)") : Loc.T("Elmo: Visível (clique para ocultar)"),
+                    (d, c, s, col) => DrawHelmToggleGlyph(d, c, s, col, helmHidden)))
+                {
+                    var nextHide = !helmHidden;
+                    _config.UseHeadgearOverride = nextHide;
+                    _config.HideHeadgearOverride = nextHide;
+                    _config.Save();
+                    _stageRenderer.SetGearVisibilityLive(nextHide, _config.CloseVisorOverride);
+                }
+
+                var visorClosed = _config.CloseVisorOverride;
+                if (DrawSlotMiniToggle(dl, "##inlineVisor", new Vector2(cursorX - miniSz - miniGap, miniY), miniSz, visorClosed,
+                    visorClosed ? Loc.T("Visor: Alternado (clique para restaurar)") : Loc.T("Visor: Padrão (clique para ajustar visor)"),
+                    (d, c, s, col) => DrawVisorToggleGlyph(d, c, s, col, visorClosed)))
+                {
+                    var nextVisor = !visorClosed;
+                    _config.CloseVisorOverride = nextVisor;
+                    _config.Save();
+                    _stageRenderer.SetGearVisibilityLive(_config.UseHeadgearOverride && _config.HideHeadgearOverride, nextVisor);
+                }
+            }
+            else if (slot.SlotIndex == 3)
+            {
+                // Recommended Gear (game feature): equips the best inventory gear for the job you're currently on.
+                var canRecommend = gearset.IsEquipped && !_gearActions.IsBusy;
+                var tip = !gearset.IsEquipped
+                    ? Loc.T("Disponível só para o gearset/job equipado agora.")
+                    : _gearActions.IsBusy ? _gearActions.BusyStatusText
+                    : Loc.T("Equipamento recomendado: equipa o melhor equipamento do seu inventário para o job atual (como o botão da janela de Personagem).");
+                if (DrawSlotMiniToggle(dl, "##inlineRecommend", new Vector2(cursorX, miniY), miniSz, false, tip,
+                        (d, c, s, col) => DrawStarGlyph(d, c, s * 0.30f, canRecommend ? col : ImGui.ColorConvertFloat4ToU32(ColTextDim)))
+                    && canRecommend)
+                {
+                    _gearActions.StartEquipRecommended((byte)gearset.ClassJobId);
+                }
+
+                // Save gearset: only shows up when the worn gear differs from what the gearset has saved.
+                if (gearset.IsEquipped && _unsavedGearsetSlots > 0)
+                {
+                    var saveTip = Loc.T("Salvar gearset '{0}': {1} peça(s) diferente(s) do que está salvo.", gearset.Name, _unsavedGearsetSlots);
+                    var savePos = new Vector2(cursorX - miniSz - miniGap, miniY);
+                    // soft pulsing halo so the new button catches the eye
+                    var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3.2f);
+                    dl.AddRect(savePos - new Vector2(2f, 2f) * uiScale, savePos + new Vector2(miniSz + 2f * uiScale, miniSz + 2f * uiScale),
+                        ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.25f + 0.45f * pulse }), MathF.Round(miniSz * 0.28f), ImDrawFlags.None, 1.4f * uiScale);
+                    if (DrawSlotMiniToggle(dl, "##inlineSaveGs", savePos, miniSz, true, saveTip, DrawSaveGlyph))
+                    {
+                        if (_gameData.UpdateGearset(gearset.Id))
+                        {
+                            _unsavedGearsetSlots = 0;
+                            RefreshData();
+                        }
+                        else ShowToast(Loc.T("Não foi possível salvar o gearset."));
+                    }
+                }
+            }
+        }
+
+        // 3. Signature FF 8.0 Light Frosted Crystal-Glass Capsule!
+        var isFullBis = bisComp?.Status == BisMatchStatus.ItemAndMeldsBis;
+        var isPartialBis = bisComp?.Status == BisMatchStatus.ItemBisMeldsDiffer;
+        var sbReady = isEquipped && slot.ItemId > 0 && slot.Spiritbond >= 10000;
+
+        var glassFill = hovered
+            ? new Vector4(0.76f, 0.84f, 0.94f, 0.34f)
+            : new Vector4(0.72f, 0.80f, 0.90f, 0.20f);
+        var glassBorder = hovered
+            ? ColGold
+            : isFullBis
+                ? new Vector4(0.96f, 0.80f, 0.30f, 0.92f)
+                : sbReady
+                    ? new Vector4(1.0f, 0.94f, 0.58f, 0.90f)
+                    : new Vector4(0.94f, 0.96f, 1.0f, 0.66f);
+
+        var rounding = MathF.Round(5f * uiScale);
+        dl.AddRectFilled(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassFill), rounding);
+        dl.AddRect(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassBorder), rounding, ImDrawFlags.None, (hovered || isFullBis ? 1.6f : 1.1f) * uiScale);
+
+        // Split capsule: Status Square (left) + Crisp Item Icon (right, square aspect filling capsule height!)
+        var pad = MathF.Round(4f * uiScale);
+        var iconSz = capSize.Y - pad * 2f;
+        var statusMin = capMin + new Vector2(pad, pad);
+        var statusMax = new Vector2(capMax.X - iconSz - pad * 2f, capMax.Y - pad);
+        var iconMin = new Vector2(capMax.X - iconSz - pad, capMin.Y + pad);
+        var iconMax = capMax - new Vector2(pad, pad);
+
+        if (isFullBis)
+        {
+            // Iconic FF 8.0 golden-yellow square with dark crisp ✓!
+            dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.86f, 0.66f, 0.14f, 0.96f)), 3f * uiScale);
+            var cx = (statusMin.X + statusMax.X) * 0.5f;
+            var cy = (statusMin.Y + statusMax.Y) * 0.5f;
+            var chk = ImGui.ColorConvertFloat4ToU32(new Vector4(0.11f, 0.08f, 0.03f, 1f));
+            dl.AddLine(new Vector2(cx - 6.5f * uiScale, cy + 0.5f * uiScale), new Vector2(cx - 1.5f * uiScale, cy + 5.5f * uiScale), chk, 2.5f * uiScale);
+            dl.AddLine(new Vector2(cx - 1.5f * uiScale, cy + 5.5f * uiScale), new Vector2(cx + 7.0f * uiScale, cy - 5.5f * uiScale), chk, 2.5f * uiScale);
+        }
+        else if (isPartialBis)
+        {
+            dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.54f, 0.39f, 0.10f, 0.90f)), 3f * uiScale);
+            var cx = (statusMin.X + statusMax.X) * 0.5f;
+            var cy = (statusMin.Y + statusMax.Y) * 0.5f;
+            StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(cx, cy), 5.5f * uiScale,
+                ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.88f, 0.38f, 1f)));
+        }
+        else
+        {
+            dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.84f, 0.88f, 0.94f, 0.24f)), 3f * uiScale);
+            var txt = slot.ItemLevel > 0 ? slot.ItemLevel.ToString() : "—";
+            var ilvSz = MathF.Round(13f * uiScale);
+            using (_fonts.PickMiedinger(ilvSz).Push())
+            {
+                var ts = StageBackdropRenderer.CalcScaledTextSize(txt, ilvSz);
+                StageBackdropRenderer.AddScaledTextShadow(dl,
+                    new Vector2((statusMin.X + statusMax.X - ts.X) * 0.5f, (statusMin.Y + statusMax.Y - ts.Y) * 0.5f),
+                    ilvSz, ImGui.ColorConvertFloat4ToU32(ColIvory), txt, 0.65f);
+            }
+        }
+
+        // Item Icon
+        dl.AddRectFilled(iconMin, iconMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, 0.85f)), 3f * uiScale);
+        if (slot.IconId > 0)
+        {
+            var wrap = _textureProvider.TryGetIcon(slot.IconId, slot.IsHq, true);
+            if (wrap != null)
+                dl.AddImage(wrap.Handle, iconMin + new Vector2(1, 1), iconMax - new Vector2(1, 1));
+            var rarityCol = GameDataService.GetRarityColor(slot.Rarity);
+            dl.AddRect(iconMin, iconMax, ImGui.ColorConvertFloat4ToU32(new Vector4(rarityCol.X, rarityCol.Y, rarityCol.Z, 0.78f)), 3f * uiScale, ImDrawFlags.None, 1.2f * uiScale);
+        }
+
+        if (sbReady)
+        {
+            var sbPt = new Vector2(iconMax.X - 3f * uiScale, iconMax.Y - 3f * uiScale);
+            dl.AddCircleFilled(sbPt, 4.5f * uiScale, ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.06f, 0.09f, 0.95f)), 10);
+            dl.AddCircleFilled(sbPt, 3.0f * uiScale, ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.94f, 0.58f, 1.0f)), 10);
+        }
+
+        if (hovered && slot.ItemId > 0 && !ImGui.IsPopupOpen($"##radCtx_{slot.SlotIndex}"))
+        {
+            DrawGearSlotTooltip(slot, isEquipped, bisComp);
+        }
+    }
+
+    private void DrawMinimalBottomPoseStrip(ImDrawListPtr dl, Vector2 min, Vector2 max, Vector2 size, GearsetInfo selectedGearset, float uiScale)
+    {
+        DrawTryOnBackIcon(dl, min, size, selectedGearset, uiScale);
+
+        var pScale = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        var stripH = MathF.Round(30f * pScale);
+        var btnH = MathF.Round(22f * pScale);
+        var padX = MathF.Round(10f * pScale);
+        var padY = MathF.Round((stripH - btnH) * 0.5f);
+        var gap = MathF.Round(6f * pScale);
+        var radius = stripH * 0.5f;
+
+        var jobId = selectedGearset.ClassJobId;
+        var poses = _gameData.GetPosesForJob(jobId);
+        var activePose = poses.FirstOrDefault(p => p.RowId == _stageRenderer.ActivePoseId);
+        var activeEmote = _stageRenderer.ActiveEmoteTimelineId != 0 && !_customPose.HasActivePose
+            ? _gameData.EmoteTimelines.FirstOrDefault(e => e.TimelineId == _stageRenderer.ActiveEmoteTimelineId)
+            : null;
+
+        // Size every piece from its text in the (wide) Miedinger font, so nothing gets cut.
+        var pauseLabel = Loc.T("Pausar").ToUpperInvariant();
+        var camLabel = Loc.T("Câmera").ToUpperInvariant();
+        var photoLabel = Loc.T("Foto").ToUpperInvariant();
+        var poseLabel = (activeEmote?.Name ?? activePose?.Name ?? "Battle Stance").ToUpperInvariant();
+        float pauseW, camW, photoW, comboW;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var btnPad = 2f * MathF.Round(12f * pScale);
+            pauseW = MathF.Round(MathF.Max(ImGui.CalcTextSize(pauseLabel).X, ImGui.CalcTextSize("PLAY").X) + btnPad);
+            camW = MathF.Round(ImGui.CalcTextSize(camLabel).X + btnPad);
+            photoW = MathF.Round(ImGui.CalcTextSize(photoLabel).X + btnPad);
+            var poseChrome = btnH + 6f * pScale + 14f * pScale + 14f * pScale; // icon + arrow + padding
+            comboW = MathF.Round(Math.Clamp(ImGui.CalcTextSize(poseLabel).X + poseChrome, 180f * pScale, 300f * pScale));
+        }
+        var stripW = padX * 2f + gap * 3f + pauseW + camW + photoW + comboW;
+
+        var sMin = new Vector2(MathF.Round(min.X + (size.X - stripW) * 0.5f), max.Y - stripH - MathF.Round(14f * Math.Min(uiScale, 1.2f)));
+        var sMax = sMin + new Vector2(stripW, stripH);
+
+        dl.AddRectFilled(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.075f, 0.60f)), radius);
+        dl.AddRect(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.84f, 0.58f, 0.34f)), radius, ImDrawFlags.None, 1.0f);
+
+        using (_fonts.AxisBody.Push())
+        {
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 12f);
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
+            ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(8f * pScale, MathF.Round((btnH - ImGui.GetFontSize()) * 0.5f)));
+            ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.94f, 0.95f, 0.99f, 0.16f));
+            ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.08f, 0.10f, 0.14f, 0.42f));
+            ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, new Vector4(0.16f, 0.18f, 0.24f, 0.58f));
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.10f, 0.12f, 0.17f, 0.36f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.20f, 0.12f, 0.62f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.36f, 0.28f, 0.13f, 0.78f));
+
+            ImGui.SetCursorScreenPos(sMin + new Vector2(padX, padY));
+
+            DrawQuickPosePicker(poses, activePose, activeEmote, comboW, btnH, pScale);
+
+            using (_fonts.MiedingerSmall.Push()) // match the slot labels / HUD typography
+            {
+                ImGui.SameLine(0, gap);
+                var paused = _stageRenderer.IsPaused;
+                if (ImGui.Button((paused ? "PLAY" : pauseLabel) + "##stripPause", new Vector2(pauseW, btnH)))
+                    _stageRenderer.SetPaused(!paused);
+
+                ImGui.SameLine(0, gap);
+                if (ImGui.Button(camLabel + "##stripCam", new Vector2(camW, btnH)))
+                    _stageRenderer.ResetCamera();
+
+                ImGui.SameLine(0, gap);
+                if (ImGui.Button((_photo.Busy ? "..." : photoLabel) + "##stripPhoto", new Vector2(photoW, btnH)))
+                    TakeStagePhoto(selectedGearset);
+                if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) OpenPhotoFolder();
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(Loc.T("Salva uma foto do personagem em alta resolução, sem a interface.\nPasta: Imagens/Gearlight  ·  Clique direito: abrir a pasta"));
+            }
+
+            ImGui.PopStyleColor(6);
+            ImGui.PopStyleVar(3);
+        }
+    }
+
+    private void TakeStagePhoto(GearsetInfo gs)
+    {
+        if (!_stageRenderer.TryGetRenderTexture(out var texId, out var texSize))
+        {
+            ShowToast(Loc.T("O palco 3D ainda não está pronto."));
+            return;
+        }
+        _photo.Capture(texId, texSize, gs.JobAbbreviation, path =>
+            _pendingPhotoToast = path != null
+                ? Loc.T("Foto salva: {0}", Path.GetFileName(path))
+                : Loc.T("Não foi possível salvar a foto."));
+    }
+
+    private static void OpenPhotoFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(StagePhotoService.PhotoFolder);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(StagePhotoService.PhotoFolder) { UseShellExecute = true });
+        }
+        catch
+        {
+            // ignore: no shell / folder access
+        }
+    }
+
+    /// <summary>
+    /// Bottom-left circular Close button (✕) and bottom-right circular Studio/Settings Gear button (⚙),
+    /// directly inspired by the bottom corners of the FFXIV 8.0 concept screen!
+    /// </summary>
+    private void DrawCornerCircleButtons(ImDrawListPtr dl, Vector2 min, Vector2 max, float uiScale = 1f)
+    {
+        var cScale = MathF.Min(uiScale, 1.35f);
+        var r = MathF.Round(17f * cScale);
+
+        // Top-Right: Close Circle (✕) — where players expect it; the identity HUD sits just left of it
+        var closeC = new Vector2(max.X - 30f * cScale, min.Y + 30f * cScale);
+        ImGui.SetCursorScreenPos(closeC - new Vector2(r));
+        var closeClick = ImGui.InvisibleButton("##CornerClose80", new Vector2(r * 2f));
+        var closeHov = ImGui.IsItemHovered();
+        if (closeClick) IsOpen = false;
+        if (closeHov) ImGui.SetTooltip(Loc.T("Fechar Gearlight (ESC)"));
+
+        dl.AddCircleFilled(closeC, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, closeHov ? 0.85f : 0.62f)), 32);
+        dl.AddCircle(closeC, r, ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : new Vector4(0.92f, 0.94f, 0.98f, 0.65f)), 32, 1.3f * cScale);
+        var xCol = ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : ColIvory);
+        dl.AddLine(closeC + new Vector2(-5.5f, -5.5f) * cScale, closeC + new Vector2(5.5f, 5.5f) * cScale, xCol, 1.8f * cScale);
+        dl.AddLine(closeC + new Vector2(5.5f, -5.5f) * cScale, closeC + new Vector2(-5.5f, 5.5f) * cScale, xCol, 1.8f * cScale);
+
+        if (_inspect != null) return; // inspecting someone: only the close button
+
+        // Bottom-Left: background gallery (🖼)
+        DrawBackgroundGalleryCornerButton(dl, min, max, cScale, r);
+        DrawLightingGalleryCornerButton(dl, min, max, cScale, r);
+
+        // Bottom-Right: Studio / Settings Gear Circle (⚙)
+        var gearC = new Vector2(max.X - 32f * cScale, max.Y - 30f * cScale);
+        ImGui.SetCursorScreenPos(gearC - new Vector2(r));
+        var gearClick = ImGui.InvisibleButton("##CornerStudio80", new Vector2(r * 2f));
+        var gearHov = ImGui.IsItemHovered();
+        if (gearClick)
+            _activeDrawer = _activeDrawer == OverlayDrawer.Studio ? OverlayDrawer.None : OverlayDrawer.Studio;
+        if (gearHov) ImGui.SetTooltip(Loc.T("Abrir Estúdio 3D (Mapas, Luzes, Poses, AA)"));
+
+        var studioOpen = _activeDrawer == OverlayDrawer.Studio;
+        dl.AddCircleFilled(gearC, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, gearHov || studioOpen ? 0.88f : 0.62f)), 32);
+        dl.AddCircle(gearC, r, ImGui.ColorConvertFloat4ToU32(gearHov || studioOpen ? ColGold : new Vector4(0.92f, 0.94f, 0.98f, 0.65f)), 32, 1.3f * cScale);
+
+        // Crisp drawn gear cog icon inside circle
+        var gCol = ImGui.ColorConvertFloat4ToU32(gearHov || studioOpen ? ColGold : ColIvory);
+        dl.AddCircle(gearC, 5.5f * cScale, gCol, 16, 1.6f * cScale);
+        for (var i = 0; i < 8; i++)
+        {
+            var a = i * (MathF.PI * 0.25f);
+            var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            dl.AddLine(gearC + dir * (6.0f * cScale), gearC + dir * (9.5f * cScale), gCol, 2.0f * cScale);
+        }
+    }
+
+    private (Vector2 Pos, Vector2 Size, float DScale, bool IsLeft) ComputeDrawerLayout(OverlayDrawer drawer, Vector2 min, Vector2 size, float uiScale)
+    {
+        var dScale = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        var isLeft = drawer == OverlayDrawer.Jobs;
+        var drawerW = isLeft
+            ? Math.Clamp(size.X * 0.24f, MathF.Round(360f * dScale), MathF.Round(440f * dScale)) // job grid + hero card
+            : drawer is OverlayDrawer.Backgrounds or OverlayDrawer.Lighting or OverlayDrawer.Plates
+                ? Math.Clamp(size.X * 0.30f, MathF.Round(420f * dScale), MathF.Round(560f * dScale)) // thumbnail grid
+                : Math.Clamp(size.X * 0.21f, MathF.Round(325f * dScale), MathF.Round(375f * dScale));
+        // Both sides start below the nav menu / close ✕ row, so left and right drawers line up and the right one
+        // doesn't crowd the window's close button.
+        var topOff = MathF.Round(144f * uiScale);
+        var botOff = MathF.Round(124f * MathF.Min(uiScale, 1.25f));
+        var drawerH = Math.Max(240f, size.Y - topOff - botOff);
+
+        var marginX = MathF.Round(26f * dScale);
+        var pos = isLeft
+            ? new Vector2(min.X + marginX, min.Y + topOff)
+            : new Vector2(min.X + size.X - drawerW - marginX, min.Y + topOff);
+
+        return (pos, new Vector2(drawerW, drawerH), dScale, isLeft);
+    }
+
+    /// <summary>
+    /// Sleek FFXIV 8.0 frosted crystal-glass floating overlay drawer on the Left (JOBS) or Right (EQUIPAMENTOS / STATUS / BiS / ESTÚDIO 3D).
+    /// </summary>
+    private void DrawOverlayDrawer(OverlayDrawer drawer, Vector2 min, Vector2 size, GearsetInfo? selectedGearset, float uiScale)
+    {
+        var (pos, dSize, dScale, _) = ComputeDrawerLayout(drawer, min, size, uiScale);
+        _drawingDrawer = drawer;
+        var drawerW = dSize.X;
+        var posMax = pos + dSize;
+
+        // Paint layered FFXIV 8.0 frosted crystal-glass shell behind the transparent child container
+        var parentDl = ImGui.GetWindowDrawList();
+        parentDl.AddRectFilled(pos - new Vector2(3f, 2f), posMax + new Vector2(3f, 4f),
+            ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.28f)), 12f);
+        parentDl.AddRectFilled(pos, posMax, ImGui.ColorConvertFloat4ToU32(ColDrawerBg), 10f);
+        parentDl.AddRectFilled(pos + new Vector2(1f, 1f), new Vector2(posMax.X - 1f, pos.Y + MathF.Round(42f * dScale)),
+            ImGui.ColorConvertFloat4ToU32(new Vector4(0.98f, 0.95f, 0.88f, 0.045f)), 10f, ImDrawFlags.RoundCornersTop);
+        parentDl.AddRect(pos, posMax,
+            ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.85f, 0.66f, 0.34f)), 10f, ImDrawFlags.None, 1.0f);
+
+        var glintL = new Vector2(pos.X + drawerW * 0.16f, pos.Y);
+        var glintR = new Vector2(posMax.X - drawerW * 0.16f, pos.Y);
+        parentDl.AddLine(glintL, glintR, ImGui.ColorConvertFloat4ToU32(new Vector4(0.95f, 0.81f, 0.42f, 0.56f)), 1.2f);
+        StageBackdropRenderer.DrawDiamondFilled(parentDl, glintL, 2.2f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold));
+        StageBackdropRenderer.DrawDiamondFilled(parentDl, glintR, 2.2f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold));
+
+        using (_fonts.AxisBody.Push())
+        {
+            ImGui.SetCursorScreenPos(pos);
+
+            ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(MathF.Round(12f * dScale), MathF.Round(10f * dScale)));
+            ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(MathF.Round(6f * dScale), MathF.Round(5f * dScale)));
+            ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(MathF.Round(7f * dScale), MathF.Round(4f * dScale)));
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 6f);
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
+            ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarSize, MathF.Round(4.5f * dScale));
+            ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarRounding, 4f);
+            ImGui.PushStyleVar(ImGuiStyleVar.GrabRounding, 4f);
+
+            ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0f, 0f, 0f, 0f));
+            ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.94f, 0.95f, 0.99f, 0.16f));
+            ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.045f, 0.058f, 0.085f, 0.46f));
+            ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, new Vector4(0.095f, 0.115f, 0.165f, 0.62f));
+            ImGui.PushStyleColor(ImGuiCol.FrameBgActive, new Vector4(0.17f, 0.145f, 0.095f, 0.72f));
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.10f, 0.12f, 0.17f, 0.38f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.22f, 0.19f, 0.12f, 0.62f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.34f, 0.26f, 0.13f, 0.78f));
+            ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(0.20f, 0.17f, 0.10f, 0.52f));
+            ImGui.PushStyleColor(ImGuiCol.HeaderHovered, new Vector4(0.29f, 0.23f, 0.13f, 0.68f));
+            ImGui.PushStyleColor(ImGuiCol.HeaderActive, new Vector4(0.38f, 0.30f, 0.15f, 0.82f));
+            ImGui.PushStyleColor(ImGuiCol.ScrollbarBg, new Vector4(0f, 0f, 0f, 0f));
+            ImGui.PushStyleColor(ImGuiCol.ScrollbarGrab, new Vector4(0.90f, 0.80f, 0.52f, 0.28f));
+            ImGui.PushStyleColor(ImGuiCol.ScrollbarGrabHovered, new Vector4(0.96f, 0.83f, 0.46f, 0.60f));
+            ImGui.PushStyleColor(ImGuiCol.ScrollbarGrabActive, new Vector4(0.98f, 0.86f, 0.48f, 0.86f));
+            ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.042f, 0.050f, 0.072f, 0.95f));
+
+            if (ImGui.BeginChild(drawer == OverlayDrawer.Jobs ? "##FloatingOverlayDrawerJobs" : "##FloatingOverlayDrawer", dSize, false, ImGuiWindowFlags.AlwaysUseWindowPadding))
+            {
+                switch (drawer)
+                {
+                    case OverlayDrawer.Jobs:
+                        DrawGearsetSidebar(selectedGearset, dScale);
+                        break;
+                    case OverlayDrawer.Stats:
+                        DrawStatsTab(dScale);
+                        break;
+                    case OverlayDrawer.Bis:
+                        DrawBisTab(selectedGearset, dScale);
+                        break;
+                    case OverlayDrawer.Studio:
+                        DrawStudioTab(selectedGearset, dScale);
+                        break;
+                    case OverlayDrawer.Meld:
+                        DrawMeldDrawer(selectedGearset, dScale);
+                        break;
+                    case OverlayDrawer.Extract:
+                        DrawExtractDrawer(dScale);
+                        break;
+                    case OverlayDrawer.Repair:
+                        DrawRepairDrawer(dScale);
+                        break;
+                    case OverlayDrawer.Plates:
+                        DrawPlatesDrawer(selectedGearset, dScale);
+                        break;
+                    case OverlayDrawer.Profile:
+                        DrawProfileDrawer(dScale);
+                        break;
+                    case OverlayDrawer.Backgrounds:
+                        DrawBackgroundGallery(dScale);
+                        break;
+                    case OverlayDrawer.Lighting:
+                        DrawLightingCameraGallery(dScale);
+                        break;
+                }
+            }
+            ImGui.EndChild();
+            ImGui.PopStyleColor(16);
+            ImGui.PopStyleVar(8);
+        }
+    }
+
+    // ==================== FFXIV 8.0 DRAWER PRIMITIVES ====================
+
+    private void DrawFf80DrawerHeader(string title, float dScale, string? actionLabel = null, Action? onAction = null, int count = -1)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var availW = ImGui.GetContentRegionAvail().X;
+        var h = MathF.Round(24f * dScale);
+        var midY = pos.Y + h * 0.5f;
+
+        // Glowing left diamond + crisp 1:1 native Jupiter20 title (supports Portuguese accents, zero bitmap blur)
+        StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(pos.X + 4f * dScale, midY), 2.8f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold));
+        using (_fonts.JupiterHeader.Push())
+        {
+            var titleSz = ImGui.GetFontSize();
+            var titleDim = ImGui.CalcTextSize(title);
+            DrawTitleWithCount(dl, new Vector2(pos.X + 12f * dScale, midY - titleDim.Y * 0.52f),
+                titleSz, ImGui.ColorConvertFloat4ToU32(ColGold), title, count, 0.38f);
+        }
+
+        // Far-right sleek circular close button (✕)
+        var closeR = MathF.Round(10f * dScale);
+        var closeC = new Vector2(pos.X + availW - closeR, midY);
+        ImGui.SetCursorScreenPos(closeC - new Vector2(closeR));
+        var closeClick = ImGui.InvisibleButton("##drawerClose80", new Vector2(closeR * 2f));
+        var closeHov = ImGui.IsItemHovered();
+        if (closeClick)
+        {
+            if (_drawingDrawer == OverlayDrawer.Jobs) _jobsOpen = false;
+            else _activeDrawer = OverlayDrawer.None;
+        }
+
+        dl.AddCircleFilled(closeC, closeR, ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.06f, 0.09f, closeHov ? 0.78f : 0.42f)), 24);
+        dl.AddCircle(closeC, closeR, ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : new Vector4(0.94f, 0.95f, 0.99f, 0.36f)), 24, 1.0f);
+        var xCol = ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : ColIvory);
+        var xHalf = 3.3f * dScale;
+        dl.AddLine(closeC + new Vector2(-xHalf, -xHalf), closeC + new Vector2(xHalf, xHalf), xCol, 1.3f * dScale);
+        dl.AddLine(closeC + new Vector2(xHalf, -xHalf), closeC + new Vector2(-xHalf, xHalf), xCol, 1.3f * dScale);
+
+        // Optional right-aligned frosted action pill ("Atualizar") left of close circle
+        if (!string.IsNullOrEmpty(actionLabel))
+        {
+            using (_fonts.MiedingerSmall.Push())
+            {
+                var actLabel = actionLabel.ToUpperInvariant();
+                var actDim = ImGui.CalcTextSize(actLabel);
+                var pillW = MathF.Round(actDim.X + 18f * dScale);
+                var pillH = MathF.Round(20f * dScale);
+                var pillMin = new Vector2(MathF.Round(closeC.X - closeR - 7f * dScale - pillW), MathF.Round(midY - pillH * 0.5f));
+                ImGui.SetCursorScreenPos(pillMin);
+                if (DrawFf80ActionButton("##drawerAct80", actLabel, new Vector2(pillW, pillH), primaryGold: false, dScale))
+                {
+                    onAction?.Invoke();
+                }
+            }
+        }
+
+        // Tapered champagne-gold underline + diamond + layout advance
+        var lineY = pos.Y + h + 3f * dScale;
+        var midX = pos.X + availW * 0.56f;
+        dl.AddLine(new Vector2(pos.X, lineY), new Vector2(midX, lineY),
+            ImGui.ColorConvertFloat4ToU32(new Vector4(ColGold.X, ColGold.Y, ColGold.Z, 0.68f)), 1.1f);
+        dl.AddLine(new Vector2(midX, lineY), new Vector2(pos.X + availW, lineY),
+            ImGui.ColorConvertFloat4ToU32(new Vector4(0.94f, 0.95f, 0.99f, 0.14f)), 1.0f);
+        StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(pos.X + 2f, lineY), 2.0f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold));
+
+        ImGui.SetCursorScreenPos(new Vector2(pos.X, lineY + 5f * dScale));
+        ImGui.Dummy(new Vector2(availW, 1f));
+    }
+
+    private static void DrawFf80Hairline(float dScale, float alpha = 0.20f)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var availW = ImGui.GetContentRegionAvail().X;
+        var padY = MathF.Round(4f * dScale);
+        var y = pos.Y + padY;
+        dl.AddLine(new Vector2(pos.X, y), new Vector2(pos.X + availW, y),
+            ImGui.ColorConvertFloat4ToU32(new Vector4(0.94f, 0.92f, 0.84f, alpha)), 1.0f);
+        ImGui.Dummy(new Vector2(availW, padY * 2f + 1f));
+    }
+
+    private void DrawFf80SectionDivider(string title, float dScale)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var availW = ImGui.GetContentRegionAvail().X;
+        var lineH = ImGui.GetTextLineHeight();
+        var h = MathF.Round(lineH + 6f * dScale);
+        var midY = pos.Y + h * 0.5f;
+
+        // Section titles in Miedinger, like the HUD / slot labels.
+        StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(pos.X + 3.5f * dScale, midY), 2.4f * dScale, ImGui.ColorConvertFloat4ToU32(ColGoldMuted));
+        var txtX = pos.X + 11f * dScale;
+        var titleStr = title.ToUpperInvariant();
+        Vector2 ts;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            ts = ImGui.CalcTextSize(titleStr);
+            dl.AddText(new Vector2(MathF.Round(txtX), MathF.Round(midY - ts.Y * 0.5f)), ImGui.ColorConvertFloat4ToU32(ColGoldMuted), titleStr);
+        }
+
+        var lineStartX = txtX + ts.X + 8f * dScale;
+        if (lineStartX < pos.X + availW - 8f)
+        {
+            dl.AddLine(new Vector2(lineStartX, midY), new Vector2(pos.X + availW, midY),
+                ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.84f, 0.62f, 0.22f)), 1.0f);
+        }
+
+        ImGui.Dummy(new Vector2(availW, h));
+    }
+
+    /// <summary>Segmented tab / filter button: same frame as <see cref="DrawFf80ActionButton"/>, Miedinger uppercase label.</summary>
+    private bool DrawFf80TabButton(string id, string label, Vector2 size, float dScale, bool highlighted)
+        => DrawFf80MiedingerButton(id, label, size, false, dScale, highlighted);
+
+    /// <summary><see cref="DrawFf80ActionButton"/> with a Miedinger uppercase label (drawer actions, tabs, filters).</summary>
+    private bool DrawFf80MiedingerButton(string id, string label, Vector2 size, bool primaryGold, float dScale, bool highlighted = false)
+    {
+        using (_fonts.MiedingerSmall.Push())
+            return DrawFf80ActionButton(id, label.ToUpperInvariant(), size, primaryGold, dScale, highlighted);
+    }
+
+    private static bool DrawFf80ActionButton(string id, string label, Vector2 size, bool primaryGold, float dScale, bool highlighted = false)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var max = pos + size;
+        var dl = ImGui.GetWindowDrawList();
+
+        var clicked = ImGui.InvisibleButton(id, size);
+        var hovered = ImGui.IsItemHovered();
+        var active = ImGui.IsItemActive();
+
+        var bg = primaryGold
+            ? (active ? new Vector4(0.56f, 0.42f, 0.15f, 0.86f) : hovered ? new Vector4(0.50f, 0.37f, 0.13f, 0.78f) : new Vector4(0.38f, 0.28f, 0.10f, 0.62f))
+            : highlighted
+                ? (hovered ? new Vector4(0.42f, 0.32f, 0.12f, 0.72f) : new Vector4(0.32f, 0.24f, 0.09f, 0.54f))
+                : (active ? new Vector4(0.22f, 0.20f, 0.16f, 0.64f) : hovered ? new Vector4(0.18f, 0.21f, 0.28f, 0.52f) : new Vector4(0.10f, 0.12f, 0.17f, 0.34f));
+
+        var border = primaryGold || highlighted
+            ? new Vector4(ColGold.X, ColGold.Y, ColGold.Z, hovered ? 0.92f : 0.62f)
+            : hovered ? ColGlassHairlineGold : ColBorder;
+
+        var fg = primaryGold || highlighted ? ColGold : (hovered ? ColIvory : new Vector4(0.90f, 0.91f, 0.94f, 0.94f));
+
+        dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(bg), 6f);
+        dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(border), 6f, ImDrawFlags.None, primaryGold && hovered ? 1.3f : 1.0f);
+
+        var maxTextW = Math.Max(16f, size.X - 10f * dScale);
+        var display = TruncateText(label, maxTextW);
+        var ts = ImGui.CalcTextSize(display);
+        dl.AddText(new Vector2(pos.X + (size.X - ts.X) * 0.5f, pos.Y + (size.Y - ts.Y) * 0.5f),
+            ImGui.ColorConvertFloat4ToU32(fg), display);
+
+        return clicked;
+    }
+
+    private static float DrawFf80BadgePill(ImDrawListPtr dl, Vector2 rightTop, string text, Vector4 fg, Vector4 bg, Vector4 border, float dScale)
+    {
+        var ts = ImGui.CalcTextSize(text);
+        var padX = MathF.Round(6f * dScale);
+        var padY = MathF.Round(2f * dScale);
+        var w = ts.X + padX * 2f;
+        var h = ts.Y + padY * 2f;
+        var bMax = new Vector2(rightTop.X, rightTop.Y + h);
+        var bMin = new Vector2(rightTop.X - w, rightTop.Y);
+        dl.AddRectFilled(bMin, bMax, ImGui.ColorConvertFloat4ToU32(bg), 5f);
+        dl.AddRect(bMin, bMax, ImGui.ColorConvertFloat4ToU32(border), 5f, ImDrawFlags.None, 1.0f);
+        dl.AddText(new Vector2(bMin.X + padX, bMin.Y + padY), ImGui.ColorConvertFloat4ToU32(fg), text);
+        return w;
+    }
+
+    // ==================== DRAWER CONTENTS (JOBS / GEAR / BiS / STATS / STUDIO 3D) ====================
+
+    private static string FormatEorzeanNameDay(byte month, byte day)
+    {
+        if (month == 0 || day == 0) return "—";
+        string[] moons =
+        [
+            Loc.T("1ª Lua Astral"), Loc.T("1ª Lua Umbral"),
+            Loc.T("2ª Lua Astral"), Loc.T("2ª Lua Umbral"),
+            Loc.T("3ª Lua Astral"), Loc.T("3ª Lua Umbral"),
+            Loc.T("4ª Lua Astral"), Loc.T("4ª Lua Umbral"),
+            Loc.T("5ª Lua Astral"), Loc.T("5ª Lua Umbral"),
+            Loc.T("6ª Lua Astral"), Loc.T("6ª Lua Umbral"),
+        ];
+        var mName = month <= moons.Length ? moons[month - 1] : Loc.T("Lua {0}", month);
+        return Loc.T("{0}º Sol da {1}", day, mName);
+    }
+
+    // ==================== INLINE RADIAL SLOT MINI TOGGLES ====================
+
+    private static bool DrawSlotMiniToggle(
+        ImDrawListPtr dl,
+        string id,
+        Vector2 pos,
+        float sz,
+        bool isActive,
+        string tooltip,
+        Action<ImDrawListPtr, Vector2, float, uint> drawGlyph)
+    {
+        ImGui.SetCursorScreenPos(pos);
+        var clicked = ImGui.InvisibleButton(id, new Vector2(sz, sz));
+        var hovered = ImGui.IsItemHovered();
+
+        var fill = isActive
+            ? (hovered ? new Vector4(0.42f, 0.32f, 0.12f, 0.82f) : new Vector4(0.30f, 0.23f, 0.09f, 0.66f))
+            : (hovered ? new Vector4(0.24f, 0.28f, 0.36f, 0.64f) : new Vector4(0.08f, 0.10f, 0.14f, 0.46f));
+        var border = isActive
+            ? ColGold
+            : hovered ? ColGlassHairlineGold : new Vector4(0.94f, 0.96f, 1.0f, 0.46f);
+        var glyphCol = isActive ? ColGold : (hovered ? ColIvory : new Vector4(0.86f, 0.88f, 0.92f, 0.86f));
+
+        var rounding = MathF.Round(sz * 0.24f);
+        dl.AddRectFilled(pos, pos + new Vector2(sz, sz), ImGui.ColorConvertFloat4ToU32(fill), rounding);
+        dl.AddRect(pos, pos + new Vector2(sz, sz), ImGui.ColorConvertFloat4ToU32(border), rounding, ImDrawFlags.None, hovered || isActive ? 1.3f : 1.0f);
+
+        drawGlyph(dl, pos + new Vector2(sz * 0.5f, sz * 0.5f), sz, ImGui.ColorConvertFloat4ToU32(glyphCol));
+
+        if (hovered)
+            ImGui.SetTooltip(tooltip);
+
+        return clicked;
+    }
+
+    private static void DrawSwordToggleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var r = sz * 0.28f;
+        var t = MathF.Max(1.3f, sz * 0.085f);
+        // Diagonal blade bottom-left to top-right
+        dl.AddLine(c + new Vector2(-r, r), c + new Vector2(r, -r), col, t);
+        // Crossguard
+        dl.AddLine(c + new Vector2(-r * 0.72f, r * 0.05f), c + new Vector2(-r * 0.05f, r * 0.72f), col, t);
+    }
+
+    /// <summary>Floppy-disk "save" glyph.</summary>
+    private static void DrawSaveGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var r = sz * 0.27f;
+        var t = MathF.Max(1.2f, sz * 0.075f);
+        var tl = c - new Vector2(r, r);
+        var br = c + new Vector2(r, r);
+        // body with a clipped top-right corner
+        var cut = r * 0.45f;
+        Vector2[] body = [tl, new(br.X - cut, tl.Y), new(br.X, tl.Y + cut), br, new(tl.X, br.Y)];
+        for (var i = 0; i < body.Length; i++) dl.AddLine(body[i], body[(i + 1) % body.Length], col, t);
+        // shutter (top) and label (bottom)
+        dl.AddRectFilled(new Vector2(c.X - r * 0.50f, tl.Y + t * 0.5f), new Vector2(c.X + r * 0.30f, tl.Y + r * 0.62f), col);
+        dl.AddRect(new Vector2(c.X - r * 0.58f, c.Y + r * 0.18f), new Vector2(c.X + r * 0.58f, br.Y - t * 0.5f), col, 1f, ImDrawFlags.None, t * 0.85f);
+    }
+
+    private static void DrawHelmToggleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col, bool hidden)
+    {
+        var r = sz * 0.24f;
+        var t = MathF.Max(1.2f, sz * 0.075f);
+        dl.AddCircle(c, r, col, 14, t);
+        dl.AddLine(c + new Vector2(-r * 0.55f, r * 0.1f), c + new Vector2(r * 0.55f, r * 0.1f), col, t);
+        if (hidden)
+            dl.AddLine(c + new Vector2(-r * 1.15f, -r * 1.15f), c + new Vector2(r * 1.15f, r * 1.15f), col, t * 1.15f);
+    }
+
+    private static void DrawVisorToggleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col, bool toggled)
+    {
+        var w = sz * 0.28f;
+        var h = sz * 0.16f;
+        var t = MathF.Max(1.2f, sz * 0.075f);
+        dl.AddRect(c - new Vector2(w, h), c + new Vector2(w, h), col, 2.5f, ImDrawFlags.None, t);
+        var eyeY = toggled ? c.Y : c.Y - h * 0.2f;
+        dl.AddLine(new Vector2(c.X - w * 0.55f, eyeY), new Vector2(c.X + w * 0.55f, eyeY), col, t);
+    }
+
+    private static void DrawFf80BusyBanner(string text, float dScale)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var availW = ImGui.GetContentRegionAvail().X;
+        var pos = ImGui.GetCursorScreenPos();
+        var h = MathF.Round(ImGui.GetTextLineHeight() + 10f * dScale);
+        dl.AddRectFilled(pos, pos + new Vector2(availW, h), ImGui.ColorConvertFloat4ToU32(ColBgCardSelected), 6f);
+        dl.AddRect(pos, pos + new Vector2(availW, h), ImGui.ColorConvertFloat4ToU32(ColGold), 6f);
+        dl.AddText(pos + new Vector2(10f * dScale, 5f * dScale), ImGui.ColorConvertFloat4ToU32(ColGold), text);
+        ImGui.Dummy(new Vector2(availW, h + 2f));
+    }
+
+    private uint _lastClassJobId;
+    private int _unsavedGearsetSlots;
+    private long _lastLiveGearSignature;
+
+    private static unsafe uint GetCurrentClassJobFast()
+    {
+        var ps = FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance();
+        return ps != null ? ps->CurrentClassJobId : 0u;
+    }
+
+    private static unsafe int GetActiveGearsetIndexFast()
+    {
+        var mod = FFXIVClientStructs.FFXIV.Client.UI.Misc.RaptureGearsetModule.Instance();
+        return mod != null ? mod->CurrentGearsetIndex : -1;
+    }
+
+    /// <param name="ellipsis">Use "..." for game fonts without the "…" glyph (Miedinger).</param>
+    private static string TruncateText(string text, float maxWidth, string ellipsis = "…")
+    {
+        if (ImGui.CalcTextSize(text).X <= maxWidth) return text;
+        for (var len = text.Length - 1; len > 1; len--)
+        {
+            var candidate = text[..len].TrimEnd() + ellipsis;
+            if (ImGui.CalcTextSize(candidate).X <= maxWidth)
+                return candidate;
+        }
+        return ellipsis;
+    }
+
+    private static void DrawCenteredMessage(ImDrawListPtr dl, Vector2 min, Vector2 size, string text)
+    {
+        var ts = StageBackdropRenderer.CalcScaledTextSize(text, 15f);
+        var boxMin = min + (size - ts) * 0.5f - new Vector2(18, 12);
+        var boxMax = min + (size + ts) * 0.5f + new Vector2(18, 12);
+        dl.AddRectFilled(boxMin, boxMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, 0.84f)), 8f);
+        dl.AddRect(boxMin, boxMax, ImGui.ColorConvertFloat4ToU32(ColGoldMuted), 8f);
+        StageBackdropRenderer.AddScaledTextShadow(dl, min + (size - ts) * 0.5f, 15f, ImGui.ColorConvertFloat4ToU32(ColGold), text);
+    }
+
+    public void Dispose()
+    {
+        _gearActions.OnActionCompleted -= OnGearActionCompleted;
+        _fxaa.Dispose();
+        _iconCutouts.Dispose();
+        _stageRenderer.Dispose();
+    }
+}

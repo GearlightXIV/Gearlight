@@ -1,0 +1,2092 @@
+using Gearlight.Localization;
+using System.Numerics;
+using Gearlight.Services;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using FFXIVClientStructs.FFXIV.Client.Game.Control;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
+using FFXIVClientStructs.FFXIV.Client.System.Framework;
+using FFXIVClientStructs.FFXIV.Client.System.Memory;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+
+namespace Gearlight.Rendering;
+
+public sealed unsafe class CharacterStageRenderer : IDisposable
+{
+    private readonly IClientState _clientState;
+    private readonly IObjectTable _objectTable;
+    private readonly ICondition _condition;
+    private readonly IPluginLog _log;
+    private readonly GameDataService _gameData;
+    private readonly ProceduralBackgroundTexture _bgTexture;
+    private readonly ModIntegrationService _modIntegration;
+    private readonly CustomPoseService _customPose;
+    private readonly Configuration _config;
+    private readonly CharaViewSupersampler _supersampler;
+
+    private CharaViewPortrait* _charaView;
+    private CharaViewCharacterData* _ownedCharData;
+    private bool _isSetup;
+    private bool _stylePending;
+    private bool _modsSynced;
+    private int _postModReapplyTicks;
+    private int _emotePropRestartTicks;
+    private WeaponModelId _savedMainHand;
+    private WeaponModelId _savedOffHand;
+    private int _loadedSettleFrames;
+    private int _ticksSinceSetup;
+    private bool _loggedDiag;
+    private bool _disposed;
+    private uint _activeSlotIndex;
+
+    private int? _previewingGearsetId;
+    private uint _activeClassJobId;
+    private ushort _activePoseId;
+    private ushort _activeEmoteTimelineId;
+    private float _currentAnimTime;
+    private bool _isPaused;
+    private int _pauseSyncCooldown;
+    private float _hibernatedSeconds;
+    private bool _wasWindowOpen;
+
+    // Scene persistence (survives plugin reloads / game restarts): see SaveSceneSnapshot / StageSceneSnapshot.
+    private StageSceneSnapshot? _userCamera;  // null = camera preset; set as soon as the user orbits/pans/zooms
+    private float _emoteElapsed;              // seconds the body emote has played (to re-reach a paused frame)
+    private float _restoreEmoteRemaining;
+    private int _customizePlusSyncTicks;
+    private uint _backgroundJobId;
+    private (StageTheme, ushort, bool, ushort, ushort, string, int)? _backgroundJobKey;
+    private int _backgroundSaveCountdown;
+    private uint _stageJobId; // job whose stage state is currently loaded into the fields below     // > 0 while replaying an emote up to its saved paused frame
+    private const float HibernateTimeoutSeconds = 15f * 60f;
+    private bool _weaponDrawn;
+    private byte _expressionId;
+    private ushort _facialTimelineId;
+    private int _facialSlot = -1;
+    private int _facialReplayCooldown;
+    private ulong _lastLocalSignature;
+
+    // True 360° unclamped upright spherical orbit camera state (strictly level horizon, zero roll!)
+    private bool _cameraCalibrated;
+    private Vector3 _baseOrigin = Vector3.Zero;
+    private float _charHeight = 1.45f;
+    private float _orbitYaw = 0.22f;
+    private float _frontYaw; // yaw at which the camera looks at the character's face (presets are relative to it)
+    private float _orbitPitch = 0.02f;
+    private float _orbitDistance = 1.45f;
+    private float _cameraZoom = 96f; // 0 = farthest, 200 = closest (FFXIV native CharaViewPortrait zoom!)
+    private float _panX;
+    private float _panY;
+    private float _stageAspect = 0.95f;
+    private bool _hasStageAspect;
+
+    // Width/height of the centered hero column on wide windows. Vanilla CharaView renders 0.6; the supersampler builds
+    // its targets at this aspect (and the camera matches it), so a wider column shows more around the character
+    // (weapons, zoom) without stretching. 0.76 cut wide weapons off; 1.0 = square.
+    public const float HeroColumnAspect = 1.0f;
+    /// <summary>Column width the gear arcs are laid out around (kept at the original size so the layout doesn't spread).</summary>
+    public const float GearLayoutAspect = 0.76f;
+
+    public bool IsReady
+    {
+        get
+        {
+            if (!_isSetup || _charaView == null || _charaView->State != 6)
+                return false;
+            if (_charaView->CharacterLoaded || _charaView->CharaViewPortraitCharacterLoaded)
+                return true;
+            // Some active-job setups reach State == 6 with Character+DrawObject already spawned before CharacterLoaded flips
+            var ch = _charaView->GetCharacter();
+            return ch != null && ch->GameObject.DrawObject != null && _ticksSinceSetup >= 8;
+        }
+    }
+    public bool IsLoading => _isSetup && _charaView != null && !IsReady;
+    public string StatusText { get; private set; } = Loc.T("Inicializando palco 3D...");
+    public uint ActiveClassJobId => _activeClassJobId;
+    public ushort ActivePoseId => _activePoseId;
+    public ushort ActiveEmoteTimelineId => _activeEmoteTimelineId;
+    public string? ActiveCustomPosePath => _customPose.ActivePose?.FilePath;
+    public string? ActiveCustomPoseName => _customPose.ActivePose?.Name;
+    public float CurrentAnimTime => _currentAnimTime;
+    public bool IsPaused => _isPaused;
+    public bool WeaponDrawn => _weaponDrawn;
+    public int? PreviewingGearsetId => _previewingGearsetId;
+
+    /// <summary>True while a CharaView scene exists (also while hibernating with the window closed).</summary>
+    public bool IsSceneAlive => _isSetup && _charaView != null;
+    public bool ExpectsSplitHeroColumn => _config.WidescreenStage && _stageAspect > HeroColumnAspect + 0.05f;
+    public float LayoutHeroAspect => ExpectsSplitHeroColumn ? Math.Min(_stageAspect, HeroColumnAspect) : _stageAspect;
+    public bool UsesSplitHeroColumn => ExpectsSplitHeroColumn && _bgTexture.HasSplitHeroBackground;
+    public float ActiveHeroAspect => LayoutHeroAspect;
+    public IDalamudTextureWrap? FullBackgroundWrap => _bgTexture.FullBackgroundWrap;
+
+    public CharacterStageRenderer(
+        IClientState clientState,
+        IObjectTable objectTable,
+        ICondition condition,
+        IPluginLog log,
+        GameDataService gameData,
+        ProceduralBackgroundTexture bgTexture,
+        ModIntegrationService modIntegration,
+        CustomPoseService customPose,
+        Configuration config)
+    {
+        _clientState = clientState;
+        _objectTable = objectTable;
+        _condition = condition;
+        _log = log;
+        _gameData = gameData;
+        _bgTexture = bgTexture;
+        _modIntegration = modIntegration;
+        _customPose = customPose;
+        _config = config;
+        _supersampler = new CharaViewSupersampler(log);
+
+        _weaponDrawn = config.AutoDrawWeapon;
+        _isPaused = config.PauseAnimation;
+        _expressionId = config.SelectedExpressionId;
+        _facialTimelineId = config.SelectedFacialEmoteTimelineId;
+        if (config.SavedScene is { } scene)
+        {
+            if (scene.OrbitDistanceRatio > 0f) _userCamera = scene;
+            _currentAnimTime = scene.PoseTime;
+            _emoteElapsed = scene.EmoteElapsed;
+        }
+    }
+
+    public bool IsSafeToRender()
+    {
+        if (!_clientState.IsLoggedIn || _objectTable.LocalPlayer == null)
+        {
+            StatusText = Loc.T("Entre com um personagem para visualizar a Armaria 3D.");
+            return false;
+        }
+
+        if (_condition[ConditionFlag.BetweenAreas]
+            || _condition[ConditionFlag.BetweenAreas51]
+            || _condition[ConditionFlag.WatchingCutscene]
+            || _condition[ConditionFlag.WatchingCutscene78]
+            || _condition[ConditionFlag.OccupiedInCutSceneEvent])
+        {
+            StatusText = Loc.T("Palco 3D pausado durante transição ou cutscene.");
+            return false;
+        }
+
+        var bannerParty = AgentBannerParty.Instance();
+        if (bannerParty != null && bannerParty->IsAddonShown())
+        {
+            StatusText = Loc.T("Palco 3D pausado durante retratos de grupo.");
+            return false;
+        }
+
+        // If using Slot 3 (DyePreview), pause safely when the vanilla Dye Preview addon is open
+        if (_config.CharaViewSlotId == 3)
+        {
+            var colorant = AgentColorant.Instance();
+            if (colorant != null && colorant->IsAddonShown())
+            {
+                StatusText = Loc.T("Palco 3D pausado enquanto a janela de Tintura está aberta.");
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private uint ResolveSafeSlotIndex()
+    {
+        // Allowed safe slots: 2 (TryOn), 3 (DyePreview — default, native Penumbra mods, never hits 'C'!), 4 (Portrait), 5-7 (BannerParty).
+        // Slot 0 (Character 'C') and Slot 1 (Examine) are forbidden so pressing C or examining never collides!
+        return Math.Clamp(_config.CharaViewSlotId, 2u, 7u);
+    }
+
+    public void Update(bool windowOpen, float deltaTime)
+    {
+        if (_disposed) return;
+
+        var safe = IsSafeToRender();
+        var safeToRender = windowOpen && safe;
+
+        // Native N× supersampling: swap the CharaView render targets only while our stage is visible.
+        _supersampler.Update(_config.CharaViewSupersampleScale, safeToRender && _hasStageAspect, ExpectsSplitHeroColumn ? HeroColumnAspect : CharaViewSupersampler.BaseAspect);
+
+        if (!safe)
+        {
+            // Cutscenes, zone transitions, group portraits, vanilla Dye window (slot 3): always release cleanly.
+            if (_isSetup) ReleaseView();
+            _hibernatedSeconds = 0f;
+            return;
+        }
+
+        if (!windowOpen)
+        {
+            if (_wasWindowOpen)
+            {
+                _wasWindowOpen = false;
+                if (_isSetup) SaveSceneSnapshot();
+            }
+
+            // Hibernate instead of destroying: closing the window keeps the exact scene (paused emote frame, pose,
+            // facial expression, camera) so reopening shows it unchanged. Released only after a long idle period.
+            if (_isSetup)
+            {
+                _hibernatedSeconds += Math.Max(0f, deltaTime);
+                if (_hibernatedSeconds >= HibernateTimeoutSeconds)
+                {
+                    _log.Information("[Gearlight] Palco 3D hibernado por muito tempo; liberando o CharaView.");
+                    ReleaseView();
+                    _hibernatedSeconds = 0f;
+                }
+            }
+            return;
+        }
+
+        _hibernatedSeconds = 0f;
+        _wasWindowOpen = true;
+
+        try
+        {
+            // If preferred slot became occupied by vanilla Character/TryOn window, switch slot cleanly
+            var desiredSlot = ResolveSafeSlotIndex();
+            if (_isSetup && desiredSlot != _activeSlotIndex)
+            {
+                LoadLocalPlayerInternal();
+            }
+
+            // Auto-detect equipment or job change when showing live player
+            var localSig = ComputeLocalPlayerSignature();
+            if (_isSetup && _previewingGearsetId == null && localSig != 0 && localSig != _lastLocalSignature)
+            {
+                _lastLocalSignature = localSig;
+                LoadLocalPlayerInternal();
+            }
+
+            if (!_isSetup)
+            {
+                _lastLocalSignature = localSig;
+                LoadLocalPlayerInternal();
+            }
+
+            if (_charaView == null || !_isSetup) return;
+
+            SyncJobBackground();
+
+            var fw = Framework.Instance();
+            var frameIndex = fw != null ? (uint)fw->FrameCounter : (uint)++_ticksSinceSetup;
+            _ticksSinceSetup++;
+
+            // Bind our seamless painterly background texture directly into OffscreenRenderingManager
+            ApplyOffscreenBackground();
+
+            _charaView->Render(frameIndex);
+
+            // Enforce strictly level upright camera (Vector_1 = (0,1,0), zero roll!) every frame once calibrated
+            if (_cameraCalibrated)
+            {
+                EnforceUprightSceneCamera();
+            }
+
+            if (IsReady && _charaView->GetCharacter() != null)
+            {
+                if (_stylePending)
+                {
+                    _loadedSettleFrames++;
+                    if (_loadedSettleFrames >= 4)
+                    {
+                        var chara = _charaView->GetCharacter();
+
+                        // 1. Save equipped weapon models so they are ALWAYS preserved even if casual Glamourer outfit hides weapons
+                        if (chara != null)
+                        {
+                            _savedMainHand = chara->DrawData.Weapon(DrawDataContainer.WeaponSlot.MainHand).ModelId;
+                            _savedOffHand = chara->DrawData.Weapon(DrawDataContainer.WeaponSlot.OffHand).ModelId;
+                            if (_savedMainHand.Id == 0 && _objectTable.LocalPlayer != null && _objectTable.LocalPlayer.Address != nint.Zero)
+                            {
+                                var localChara = (Character*)_objectTable.LocalPlayer.Address;
+                                _savedMainHand = localChara->DrawData.Weapon(DrawDataContainer.WeaponSlot.MainHand).ModelId;
+                                _savedOffHand = localChara->DrawData.Weapon(DrawDataContainer.WeaponSlot.OffHand).ModelId;
+                            }
+                        }
+
+                        // 2. Apply camera, pose, weapon, background & lighting cleanly (Glamourer was ALREADY patched into CharaViewCharacterData BEFORE Setup!)
+                        ApplyAllVisualSettings();
+                        _stylePending = false;
+                        StatusText = string.Empty;
+
+                        // 3. Strictly read-only Penumbra check (zero post-Setup actor mutations -> 100% native weapons & zero flicker!)
+                        if (!_modsSynced && chara != null)
+                        {
+                            _modsSynced = true;
+                            _modIntegration.QueryPreviewCollection(chara);
+                            _customizePlusSyncTicks = 0; // apply Customize+ right after the model settles
+                            _postModReapplyTicks = 4;
+                        }
+                    }
+                }
+                else
+                {
+                    if (_postModReapplyTicks > 0)
+                    {
+                        _postModReapplyTicks--;
+                        if (_postModReapplyTicks == 0)
+                        {
+                            ForceWeaponAndPoseState(logDiag: true);
+                            _emotePropRestartTicks = 60;
+                        }
+                    }
+
+                    // Emote props/lights (Cheer pom-poms, glowsticks...) are spawned at the start of the loop; on the
+                    // first loop after opening their resources weren't loaded yet, so they only showed on the next one.
+                    // Restart the emote once, ~1 s after the stage settled.
+                    if (_emotePropRestartTicks > 0 && --_emotePropRestartTicks == 0
+                        && _activeEmoteTimelineId != 0 && _emoteBannerPose != 0 && !_isPaused && !_customPose.HasActivePose)
+                    {
+                        _charaView->SetPose(_emoteBannerPose);
+                    }
+
+                    if (_config.AutoTurntable)
+                    {
+                        _orbitYaw += Math.Clamp(deltaTime, 0f, 0.05f) * 0.45f;
+                        PushSphericalCamera();
+                    }
+
+                    var activeChara = _charaView->GetCharacter();
+                    SyncCustomPoseTargets(activeChara);
+                    if (_activeEmoteTimelineId > 0 && _emoteBannerPose == 0 && !_customPose.HasActivePose && activeChara != null)
+                    {
+                        if (!_emoteViaController) activeChara->Timeline.BaseOverride = _activeEmoteTimelineId;
+                        EnforceBodyEmote(activeChara);
+                    }
+                    if (!_weaponDrawn && activeChara != null)
+                    {
+                        ApplyWeaponVisibilityToCharacter(activeChara, drawn: false);
+                    }
+
+                    if (_modsSynced && --_customizePlusSyncTicks <= 0)
+                    {
+                        // GameObject.ObjectIndex (e.g. 443) — NOT ClientObjectIndex, which is the CharaView slot (3)
+                        // and would point Customize+ at an unrelated actor in the object table.
+                        var stageChara = _charaView->GetCharacter();
+                        if (stageChara != null)
+                            _modIntegration.SyncCustomizePlus(stageChara->GameObject.ObjectIndex, _config.MirrorCustomizePlus && !InspectMode);
+                        _customizePlusSyncTicks = 90; // ~1.5 s: follows live edits made in Customize+
+                    }
+
+                    TrackEmoteTime(deltaTime);
+                    EnforceAnimationPauseState();
+                    EnforceFacialEmote(activeChara);
+                    _currentAnimTime = _charaView->GetAnimationTime();
+                    StatusText = string.Empty;
+                }
+            }
+            else
+            {
+                StatusText = Loc.T("Carregando modelo 3D... (Estado {0}/6)", _charaView->State);
+            }
+
+            if (!_loggedDiag && (_ticksSinceSetup == 45 || (_cameraCalibrated && !_stylePending)))
+            {
+                _loggedDiag = true;
+                var ch = _charaView->GetCharacter();
+                var cam = _charaView->Camera;
+                var nativeFov = cam != null && cam->RenderCamera != null ? cam->RenderCamera->FoV : -1f;
+                var hasCh = ch != null;
+                var hasDraw = ch != null && ch->GameObject.DrawObject != null;
+                _log.Information(
+                    $"[Gearlight] Ready diag: State={_charaView->State}, Loaded={_charaView->CharacterLoaded}/{_charaView->CharaViewPortraitCharacterLoaded}, " +
+                    $"Copied={_charaView->CharacterDataCopied}/{_charaView->CharaViewPortraitCharacterDataCopied}, Vis={_charaView->CharacterVisible}, " +
+                    $"HasCh={hasCh}, HasDraw={hasDraw}, ObjId={_charaView->ClientObjectId}, Race={_charaView->Race}, CharH={_charHeight:F2}, " +
+                    $"NativeFoV={nativeFov:F3}, Pose={_activePoseId}, ImgRot={_charaView->ImageRotation}, " +
+                    $"CamPos={(cam != null ? cam->Position.ToString() : "null")}, " +
+                    $"Mods={_modIntegration.GetModsStatusSummary()}");
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Erro durante atualização do CharaViewPortrait");
+            StatusText = Loc.T("Erro ao renderizar personagem 3D. Clique em Atualizar.");
+            ReleaseView();
+        }
+    }
+
+    private void ApplyOffscreenBackground()
+    {
+        if (_charaView == null || !_isSetup || !_hasStageAspect || _charaView->State < 4) return;
+
+        var idx = (int)_charaView->ClientObjectIndex;
+        var orm = OffscreenRenderingManager.Instance();
+        if (orm == null || idx < 0 || idx >= orm->BackgroundTextures.Length) return;
+
+        if (_config.Theme == StageTheme.InGameBannerBg)
+        {
+            // Handled natively via CharaViewPortrait.SetBackground
+            return;
+        }
+
+        var desiredHeroAspect = ExpectsSplitHeroColumn
+            ? HeroColumnAspect
+            : _stageAspect;
+
+        var kTex = _bgTexture.EnsureForConfig(_config, _stageAspect, desiredHeroAspect, _clientState.TerritoryType);
+        if (kTex != null)
+        {
+            _charaView->BackgroundState = 0;
+            orm->BackgroundTextures[idx] = kTex;
+        }
+    }
+
+    /// <summary>
+    /// Per-job backgrounds: switching job loads that job's saved background (or a thematic default the first time);
+    /// any background change the user makes afterwards is saved for the active job. Detecting changes by comparing
+    /// the config each frame means every Studio control (combo, random, search, custom image) is covered.
+    /// </summary>
+    private void SyncJobBackground()
+    {
+        var job = _activeClassJobId;
+        if (job == 0) return;
+
+        if (job != _backgroundJobId)
+        {
+            _backgroundJobId = job;
+            var choice = _config.BackgroundByJob.TryGetValue(job, out var saved)
+                ? saved
+                : JobBackgroundDefaults.For(job, _gameData);
+            var before = JobBackgroundChoice.Capture(_config).Key;
+            choice.ApplyTo(_config);
+            _backgroundJobKey = choice.Key;
+            if (!_config.BackgroundByJob.ContainsKey(job)) _config.BackgroundByJob[job] = choice;
+            _config.Save();
+            if (before != choice.Key) RefreshBackground();
+            return;
+        }
+
+        var now = JobBackgroundChoice.Capture(_config);
+        if (now.Key != _backgroundJobKey)
+        {
+            _backgroundJobKey = now.Key;
+            _config.BackgroundByJob[job] = now;
+            _backgroundSaveCountdown = 30; // debounce: sliders change every frame while dragged
+            return;
+        }
+
+        if (_backgroundSaveCountdown > 0 && --_backgroundSaveCountdown == 0)
+            _config.Save();
+    }
+
+    public void RefreshBackground()
+    {
+        if (_charaView == null || !_isSetup) return;
+
+        if (_config.Theme == StageTheme.InGameBannerBg)
+        {
+            ClearOffscreenBackgroundSlot();
+            _bgTexture.ReleaseCurrent();
+            if (_config.SelectedBannerBgId > 0)
+                _charaView->SetBackground(_config.SelectedBannerBgId);
+        }
+        else
+        {
+            _charaView->BackgroundState = 0;
+            _charaView->BannerBg = 0;
+            ApplyOffscreenBackground();
+        }
+    }
+
+    /// <summary>True while the stage shows an inspected player (Gearlight Inspect) instead of the local character.</summary>
+    public bool InspectMode { get; private set; }
+
+    /// <summary>
+    /// Shows an inspected player: their appearance (customize data copied from the actor), job and examined gear.
+    /// The local player's Glamourer automation, Customize+ profile and per-job stage state are not applied.
+    /// </summary>
+    private (bool Paused, byte Expression, ushort Facial, float Time, float Elapsed)? _inspectStash;
+
+    /// <summary>Entering Inspect: park the local character's pause / expression / facial emote / frame so the
+    /// inspected player shows neutral, in their job's battle stance.</summary>
+    private void StashForInspect()
+    {
+        _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed);
+        _isPaused = false;
+        _expressionId = 0;
+        _facialTimelineId = 0;
+        _currentAnimTime = 0f;
+        _emoteElapsed = 0f;
+        _restoreEmoteRemaining = 0f;
+    }
+
+    /// <summary>Leaving Inspect: give the local character its stage look back.</summary>
+    private void RestoreFromInspect()
+    {
+        InspectMode = false;
+        if (_inspectStash is not { } st) return;
+        (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed) = st;
+        _inspectStash = null;
+    }
+
+    public void LoadInspectPreview(InspectSnapshot inspect)
+    {
+        if (!IsSafeToRender()) return;
+        StashForInspect();
+        InspectMode = true;
+        _previewingGearsetId = GameDataService.InspectGearsetId; // also stops the "local gear changed" auto-reload
+        try
+        {
+            var gs = inspect.Gearset;
+            var data = BuildCleanCharacterData(gs.ClassJobId, gs.Id, gs.Slots, gs.GlassesId0, gs.GlassesId1,
+                gs.HeadgearVisible, gs.WeaponsVisible, gs.VisorEnabled, applyGlamourerAutomation: false, inspect: true);
+            if (data == null) return;
+            data->CustomizeData = inspect.Customize;
+            data->HideVieraEars = inspect.HideVieraEars;
+            SetupPortraitWithData(data, gs.ClassJobId);
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "[Gearlight] Inspect: falha ao montar o personagem inspecionado.");
+        }
+    }
+
+    public void LoadLocalPlayer()
+    {
+        RestoreFromInspect();
+        _previewingGearsetId = null;
+        if (IsSafeToRender())
+        {
+            _lastLocalSignature = ComputeLocalPlayerSignature();
+            LoadLocalPlayerInternal();
+        }
+    }
+
+    public void LoadGearsetPreview(GearsetInfo gearset)
+    {
+        if (!IsSafeToRender()) return;
+        RestoreFromInspect();
+
+        if (gearset.IsEquipped)
+        {
+            LoadLocalPlayer();
+            return;
+        }
+
+        _previewingGearsetId = gearset.Id;
+        try
+        {
+            // A gearset linked to a Glamour Plate gets that plate applied when equipped, so preview it that way too
+            // (the gearset's own glamour ids are usually empty then). Needs the plates loaded this session.
+            if (gearset.GlamourPlateLink > 0)
+            {
+                var (loaded, _, plates) = _gameData.GetGlamourPlatesInfo();
+                var linked = loaded ? plates.FirstOrDefault(pl => pl.PlateNumber == gearset.GlamourPlateLink) : null;
+                if (linked != null)
+                    gearset = gearset with { Slots = OverlayPlateOnSlots(gearset, linked) };
+                else
+                    _log.Information($"[Gearlight] Gearset {gearset.Id} vinculado à Plate {gearset.GlamourPlateLink}, mas as plates ainda não foram carregadas nesta sessão; prévia sem a plate.");
+            }
+
+            var data = BuildCharacterDataForGearset(gearset);
+            if (data == null)
+            {
+                StatusText = Loc.T("Não foi possível montar os dados do Gearset.");
+                return;
+            }
+
+            SetupPortraitWithData(data, gearset.ClassJobId);
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, $"Erro ao pré-visualizar gearset {gearset.Id}");
+            StatusText = Loc.T("Falha ao pré-visualizar Gearset.");
+        }
+    }
+
+    /// <summary>
+    /// Gearset slots with a Glamour Plate's pieces applied on top (as the game does when the plate is applied):
+    /// empty plate slots keep the gearset piece; only weapons are checked against the job.
+    /// </summary>
+    private List<GearSlotInfo> OverlayPlateOnSlots(GearsetInfo gearset, GlamourPlateInfo plate)
+    {
+        var previewSlots = new List<GearSlotInfo>(gearset.Slots);
+        foreach (var pItem in plate.Items)
+        {
+            var equipSlot = pItem.SlotIdx < 5 ? pItem.SlotIdx : pItem.SlotIdx + 1;
+            if (equipSlot < 0 || equipSlot >= 13) continue;
+            // Plates are job-agnostic. Only weapons must match the job (another job's weapon breaks the
+            // stance/animation); armor and accessories always show, so the preview matches the plate.
+            if (equipSlot <= 1 && !_gameData.IsItemEquippableByJob(pItem.ItemId, gearset.ClassJobId))
+            {
+                _log.Debug($"[Gearlight] Plate {plate.PlateNumber}: arma {pItem.ItemId} ({pItem.ItemName}) não serve no job {gearset.ClassJobId}; mantendo a do gearset.");
+                continue;
+            }
+
+            var existingIdx = previewSlots.FindIndex(s => s.SlotIndex == equipSlot);
+            if (existingIdx >= 0)
+            {
+                var cur = previewSlots[existingIdx];
+                previewSlots[existingIdx] = cur with
+                {
+                    ItemId = cur.ItemId != 0 ? cur.ItemId : pItem.ItemId, // empty slots are skipped by the builder
+                    GlamourId = pItem.ItemId,
+                    Stain0Id = pItem.Stain0Id,
+                    Stain1Id = pItem.Stain1Id,
+                };
+            }
+            else
+            {
+                previewSlots.Add(new GearSlotInfo(
+                    SlotIndex: equipSlot,
+                    SlotName: equipSlot < GameDataService.SlotNames.Length ? GameDataService.SlotNames[equipSlot] : $"Slot {equipSlot}",
+                    ItemId: pItem.ItemId,
+                    IsHq: false,
+                    ItemName: pItem.ItemName,
+                    IconId: pItem.IconId,
+                    ItemLevel: 1,
+                    Rarity: 1,
+                    GlamourId: pItem.ItemId,
+                    GlamourName: pItem.ItemName,
+                    Stain0Id: pItem.Stain0Id,
+                    Stain0Name: null,
+                    Stain0Color: pItem.Stain0Color,
+                    Stain1Id: pItem.Stain1Id,
+                    Stain1Name: null,
+                    Stain1Color: pItem.Stain1Color,
+                    Materias: new List<MateriaInfo>(),
+                    BaseStats: new List<StatLine>(),
+                    Condition: 0,
+                    Spiritbond: 0,
+                    IsMissing: false));
+            }
+        }
+        return previewSlots;
+    }
+
+    public void LoadGlamourPlatePreview(GearsetInfo gearset, GlamourPlateInfo plate)
+    {
+        if (!IsSafeToRender()) return;
+        RestoreFromInspect();
+
+        _previewingGearsetId = gearset.Id;
+        try
+        {
+            var previewSlots = OverlayPlateOnSlots(gearset, plate);
+
+            var data = BuildCleanCharacterData(
+                gearset.ClassJobId,
+                gearset.Id,
+                previewSlots,
+                gearset.GlassesId0,
+                gearset.GlassesId1,
+                gearset.HeadgearVisible,
+                gearset.WeaponsVisible,
+                gearset.VisorEnabled,
+                glamourerAppearanceOnly: true); // plate gear wins; Glamourer face/hair/makeup designs still apply
+
+            if (data == null)
+            {
+                StatusText = Loc.T("Não foi possível montar a prévia da Glamour Plate.");
+                return;
+            }
+
+            SetupPortraitWithData(data, gearset.ClassJobId);
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, $"Erro ao pré-visualizar Glamour Plate {plate.PlateNumber}");
+            StatusText = Loc.T("Falha ao pré-visualizar Glamour Plate.");
+        }
+    }
+
+    private void LoadLocalPlayerInternal()
+    {
+        try
+        {
+            var local = _objectTable.LocalPlayer;
+            if (local == null)
+            {
+                StatusText = Loc.T("Aguardando dados do personagem...");
+                return;
+            }
+
+            var jobId = (byte)local.ClassJob.RowId;
+            var gsMod = RaptureGearsetModule.Instance();
+            var activeGsId = gsMod != null ? gsMod->CurrentGearsetIndex : -1;
+            ushort glasses0 = 0, glasses1 = 0;
+            bool headgearVisible = true, weaponsVisible = true, visorEnabled = false;
+
+            if (gsMod != null && activeGsId >= 0 && gsMod->IsValidGearset(activeGsId))
+            {
+                var entry = gsMod->GetGearset(activeGsId);
+                if (entry != null)
+                {
+                    if (entry->GlassesIds.Length > 0) glasses0 = entry->GlassesIds[0];
+                    if (entry->GlassesIds.Length > 1) glasses1 = entry->GlassesIds[1];
+                    headgearVisible = (entry->Flags & RaptureGearsetModule.GearsetFlag.HeadgearVisible) != 0;
+                    weaponsVisible = (entry->Flags & RaptureGearsetModule.GearsetFlag.WeaponsVisible) != 0;
+                    visorEnabled = (entry->Flags & RaptureGearsetModule.GearsetFlag.VisorEnabled) != 0;
+                }
+            }
+
+            var liveSlots = _gameData.ReadLiveEquippedSlots();
+            var data = BuildCleanCharacterData(
+                jobId, activeGsId, liveSlots,
+                glasses0, glasses1,
+                headgearVisible, weaponsVisible, visorEnabled);
+
+            if (data == null)
+            {
+                StatusText = Loc.T("Aguardando dados do personagem...");
+                return;
+            }
+
+            SetupPortraitWithData(data, jobId);
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Erro ao inicializar CharaViewPortrait do jogador local");
+            StatusText = Loc.T("Não foi possível carregar o personagem 3D.");
+        }
+    }
+
+    private CharaViewCharacterData* BuildCharacterDataForGearset(GearsetInfo gearset)
+    {
+        return BuildCleanCharacterData(
+            gearset.ClassJobId,
+            gearset.Id,
+            gearset.Slots,
+            gearset.GlassesId0,
+            gearset.GlassesId1,
+            gearset.HeadgearVisible,
+            gearset.WeaponsVisible,
+            gearset.VisorEnabled);
+    }
+
+    /// <summary>
+    /// Single unified, proven CharaViewCharacterData builder used for BOTH the currently active job
+    /// and all previewed gearsets — cleanly resets ItemIds/Stains/Glasses from base IDs (stripping HQ offsets)
+    /// and patches active Glamourer Automation designs BEFORE Setup()!
+    /// </summary>
+    private CharaViewCharacterData* BuildCleanCharacterData(
+        byte classJobId,
+        int gearsetId,
+        List<GearSlotInfo> slots,
+        ushort glasses0,
+        ushort glasses1,
+        bool headgearVisible,
+        bool weaponsVisible,
+        bool visorEnabled,
+        bool applyGlamourerAutomation = true,
+        bool glamourerAppearanceOnly = false,
+        bool inspect = false)
+    {
+        if (!inspect) SwitchJobStage(classJobId); // must run before headgear/visor overrides are read below
+        _tryOnSlots.Clear();
+        var data = CharaViewCharacterData.CreateFromLocalPlayer();
+        if (data == null) return null;
+
+        data->ClassJobId = classJobId;
+        data->HeadgearHidden = _config.UseHeadgearOverride && !inspect
+            ? _config.HideHeadgearOverride
+            : !headgearVisible;
+        data->WeaponHidden = !_weaponDrawn && !weaponsVisible;
+        data->VisorClosed = _config.CloseVisorOverride || visorEnabled;
+
+        var itemIds = data->ItemIds;
+        var stain0 = data->ItemStain0Ids;
+        var stain1 = data->ItemStain1Ids;
+
+        for (var i = 0; i < itemIds.Length; i++)
+        {
+            itemIds[i] = 0;
+            stain0[i] = 0;
+            stain1[i] = 0;
+        }
+
+        foreach (var slot in slots)
+        {
+            if (slot.SlotIndex < 0 || slot.SlotIndex >= itemIds.Length) continue;
+            if (slot.ItemId == 0) continue;
+
+            itemIds[slot.SlotIndex] = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
+            stain0[slot.SlotIndex] = slot.Stain0Id;
+            stain1[slot.SlotIndex] = slot.Stain1Id;
+        }
+
+        if (data->GlassesIds.Length > 0) data->GlassesIds[0] = glasses0;
+        if (data->GlassesIds.Length > 1) data->GlassesIds[1] = glasses1;
+
+        if (applyGlamourerAutomation && _config.MirrorGlamourerOutfit && _objectTable.LocalPlayer != null)
+        {
+            _modIntegration.PatchCharacterDataFromGlamourerAutomation(
+                data,
+                _objectTable.LocalPlayer.Name.TextValue,
+                _objectTable.LocalPlayer.HomeWorld.RowId,
+                gearsetId,
+                classJobId,
+                _config.UseHeadgearOverride,
+                _config.HideHeadgearOverride,
+                _config.CloseVisorOverride,
+                _weaponDrawn,
+                appearanceOnly: glamourerAppearanceOnly);
+        }
+
+        var itemsDiag = string.Join(",", itemIds.ToArray());
+        _log.Information($"[Gearlight] BuildCleanCharacterData(Job={classJobId}, GS={gearsetId}, active={_previewingGearsetId == null}): Items=[{itemsDiag}] Gl=[{glasses0},{glasses1}]");
+
+        return data;
+    }
+
+    private void SetupPortraitWithData(CharaViewCharacterData* charData, uint classJobId)
+    {
+        ReleaseView();
+
+        var uiSpace = IMemorySpace.GetUISpace();
+        if (uiSpace == null)
+        {
+            IMemorySpace.Free(charData, (ulong)sizeof(CharaViewCharacterData));
+            return;
+        }
+
+        var ptr = (CharaViewPortrait*)uiSpace->Malloc((ulong)sizeof(CharaViewPortrait), 8);
+        if (ptr == null)
+        {
+            IMemorySpace.Free(charData, (ulong)sizeof(CharaViewCharacterData));
+            return;
+        }
+
+        IMemorySpace.Memset(ptr, 0, (ulong)sizeof(CharaViewPortrait));
+        ptr->Ctor();
+
+        _charaView = ptr;
+        _ownedCharData = charData;
+        _activeClassJobId = classJobId;
+
+        _activeSlotIndex = ResolveSafeSlotIndex();
+        _charaView->Setup(_activeSlotIndex, _ownedCharData, null, 0, 0);
+        _log.Information($"[Gearlight] Setup(slot={_activeSlotIndex}): State={_charaView->State}, ObjId={_charaView->ClientObjectId}, ObjIdx={_charaView->ClientObjectIndex}");
+
+        if (InspectMode)
+        {
+            _activePoseId = _gameData.GetDefaultBattlePose(classJobId);
+        }
+        else if (_config.PreferredPoseByJob.TryGetValue(classJobId, out var savedPose) && savedPose > 0)
+        {
+            _activePoseId = savedPose;
+        }
+        else if (_config.AutoBattleStance)
+        {
+            _activePoseId = _gameData.GetDefaultBattlePose(classJobId);
+        }
+        else
+        {
+            _activePoseId = 1;
+        }
+
+        _isSetup = true;
+        _stylePending = true;
+        _modsSynced = false;
+        _cameraCalibrated = false;
+        _loadedSettleFrames = 0;
+        _ticksSinceSetup = 0;
+        _loggedDiag = false;
+        StatusText = Loc.T("Carregando modelo 3D...");
+    }
+
+    private void ApplyAllVisualSettings()
+    {
+        if (_charaView == null || !_isSetup) return;
+
+        try
+        {
+            _charaView->ToggleCharacterVisibility(true);
+            _charaView->ToggleGearVisibility(
+                _config.UseHeadgearOverride && _config.HideHeadgearOverride,
+                false,
+                _config.CloseVisorOverride,
+                false);
+            _charaView->ToggleDrawWeapon(_weaponDrawn);
+
+            if (_activePoseId > 0)
+            {
+                _charaView->SetPose(_activePoseId);
+            }
+
+            if (_expressionId > 0)
+            {
+                _charaView->SetExpression(_expressionId);
+            }
+
+            _charaView->ToggleAnimationPlayback(_isPaused);
+
+            if (!InspectMode && _activeClassJobId > 0
+                && _config.PreferredCustomPosePathByJob.TryGetValue(_activeClassJobId, out var savedPosePath)
+                && !string.IsNullOrWhiteSpace(savedPosePath)
+                && File.Exists(savedPosePath)
+                && _customPose.LoadPoseFile(savedPosePath))
+            {
+                _activeEmoteTimelineId = 0;
+                _charaView->ToggleAnimationPlayback(true);
+                SyncCustomPoseTargets(_charaView->GetCharacter());
+            }
+            else if (!InspectMode && _activeClassJobId > 0
+                && _config.PreferredEmoteTimelineByJob.TryGetValue(_activeClassJobId, out var savedEmote)
+                && savedEmote > 0)
+            {
+                _customPose.ClearActivePose();
+                _activeEmoteTimelineId = savedEmote;
+                var ch = _charaView->GetCharacter();
+                if (ch != null) BeginBodyEmote(ch, savedEmote);
+            }
+            else
+            {
+                _customPose.ClearActivePose();
+                _activeEmoteTimelineId = 0;
+            }
+
+            RefreshBackground();
+            ApplyLighting();
+            CalibrateCameraAndApplyPreset(_config.CameraPreset);
+            RestorePausedFrame();
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "Aviso ao aplicar estilo inicial ao CharaViewPortrait");
+        }
+    }
+
+    private void CalibrateCameraAndApplyPreset(CameraPreset preset)
+    {
+        if (_charaView == null || !_isSetup) return;
+
+        var keepCamera = _userCamera; // ApplyCameraPreset below clears it
+
+        _charaView->ResetCamera();
+        _charaView->ImageRotation = 0;
+
+        var chara = _charaView->GetCharacter();
+        var defTarget = _charaView->CameraTarget;
+        var baseX = chara != null ? chara->GameObject.Position.X : defTarget.X;
+        var baseY = chara != null ? chara->GameObject.Position.Y : 0f;
+        var baseZ = chara != null ? chara->GameObject.Position.Z : defTarget.Z;
+
+        _baseOrigin = new Vector3(baseX, baseY, baseZ);
+
+        // Camera yaw is world-absolute, but the stage actor isn't always facing the same way (depends on pose/actor
+        // placement) — a fixed yaw could frame its back. The game's default CharaView camera (just reset above)
+        // always frames the face, so its direction defines "front"; fall back to the actor's own rotation.
+        var defCam = _charaView->CameraPosition;
+        var dx = defCam.X - defTarget.X;
+        var dz = defCam.Z - defTarget.Z;
+        var rotYaw = chara != null ? chara->GameObject.Rotation : 0f;
+        _frontYaw = dx * dx + dz * dz > 0.01f ? MathF.Atan2(dx, dz) : rotYaw;
+        _log.Information($"[Gearlight] Câmera: frente={_frontYaw:F2} rad (câmera padrão), rotação do ator={rotYaw:F2} rad.");
+
+        // Estimate exact character standing height from Race (Lalafell ~0.95m .. Roegadyn/Hrothgar ~2.10m)
+        _charHeight = _charaView->Race switch
+        {
+            3 => 0.96f, // Lalafell
+            4 => 1.56f, // Miqo'te
+            6 => 1.56f, // Au Ra
+            1 => 1.70f, // Hyur
+            2 => 1.92f, // Elezen
+            8 => 1.92f, // Viera
+            5 => 2.12f, // Roegadyn
+            7 => 2.10f, // Hrothgar
+            _ => 1.65f,
+        };
+
+        _cameraCalibrated = true;
+        ApplyCameraPreset(preset);
+
+        if (keepCamera != null)
+        {
+            ApplyCameraSnapshot(keepCamera);
+            _userCamera = keepCamera;
+        }
+    }
+
+    public void ApplyCameraPreset(CameraPreset preset)
+    {
+        _config.CameraPreset = preset;
+        _userCamera = null;
+        if (_charaView == null || !_isSetup) return;
+
+        if (!_cameraCalibrated)
+        {
+            CalibrateCameraAndApplyPreset(preset);
+            return;
+        }
+
+        _charaView->ImageRotation = 0;
+        _panX = 0f;
+
+        // Center character cleanly right in the middle of the stage (horizontally & vertically)
+        var centerOffset = 0.56f;
+        switch (preset)
+        {
+            case CameraPreset.HeroicFullBody:
+                _orbitYaw = _frontYaw + 0.22f;
+                _orbitPitch = 0.02f;
+                _cameraZoom = 96f;
+                _orbitDistance = _charHeight * 1.44f;
+                _panY = _charHeight * centerOffset;
+                break;
+
+            case CameraPreset.LowAngleEpic:
+                _orbitYaw = _frontYaw + 0.30f;
+                _orbitPitch = -0.10f;
+                _cameraZoom = 104f;
+                _orbitDistance = _charHeight * 1.38f;
+                _panY = _charHeight * centerOffset;
+                break;
+
+            case CameraPreset.UpperBody:
+                _orbitYaw = _frontYaw + 0.14f;
+                _orbitPitch = 0.03f;
+                _cameraZoom = 152f;
+                _orbitDistance = _charHeight * 1.05f;
+                _panY = _charHeight * 0.78f;
+                break;
+
+            case CameraPreset.WeaponShowcase:
+                _orbitYaw = _frontYaw + -0.48f;
+                _orbitPitch = -0.02f;
+                _cameraZoom = 90f;
+                _orbitDistance = _charHeight * 1.48f;
+                _panY = _charHeight * centerOffset;
+                break;
+        }
+
+        _charaView->SetCameraZoom((byte)Math.Clamp((int)_cameraZoom, 0, 200));
+        PushSphericalCamera();
+    }
+
+    private (Vector3 CamPos, Vector3 TargetPos) ComputeCameraVectors()
+    {
+        var cosPitch = MathF.Cos(_orbitPitch);
+        var sinPitch = MathF.Sin(_orbitPitch);
+        var sinYaw = MathF.Sin(_orbitYaw);
+        var cosYaw = MathF.Cos(_orbitYaw);
+
+        var rightX = cosYaw;
+        var rightZ = -sinYaw;
+
+        var target = new Vector3(
+            _baseOrigin.X + rightX * _panX,
+            _baseOrigin.Y + _panY,
+            _baseOrigin.Z + rightZ * _panX);
+
+        var cam = new Vector3(
+            target.X + sinYaw * cosPitch * _orbitDistance,
+            target.Y + sinPitch * _orbitDistance,
+            target.Z + cosYaw * cosPitch * _orbitDistance);
+
+        return (cam, target);
+    }
+
+    private void PushSphericalCamera()
+    {
+        if (_charaView == null || !_isSetup) return;
+
+        var (cam, target) = ComputeCameraVectors();
+        _charaView->ImageRotation = 0;
+        _charaView->CameraTarget = new Vector4(target.X, target.Y, target.Z, 0f);
+        _charaView->CameraPosition = new Vector4(cam.X, cam.Y, cam.Z, 0f);
+        EnforceUprightSceneCamera();
+    }
+
+    public void SetStageAspectRatio(float aspect)
+    {
+        if (aspect > 0.35f && aspect < 4.0f)
+        {
+            _stageAspect = Math.Clamp(aspect, 0.4f, 3.6f);
+            _hasStageAspect = true;
+        }
+    }
+
+    private void ApplyWeaponVisibilityToCharacter(Character* ch, bool drawn)
+    {
+        if (ch == null) return;
+        ref var mh = ref ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.MainHand);
+        ref var oh = ref ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.OffHand);
+
+        ch->DrawData.IsWeaponHidden = !drawn;
+        ch->DrawData.HideWeapons(!drawn);
+        mh.IsHidden = !drawn;
+        if (mh.DrawData.DrawObject != null)
+            mh.DrawData.DrawObject->IsVisible = drawn;
+
+        if (oh.ModelId.Id != 0)
+        {
+            oh.IsHidden = !drawn;
+            if (oh.DrawData.DrawObject != null)
+                oh.DrawData.DrawObject->IsVisible = drawn;
+        }
+    }
+
+    private void ForceWeaponAndPoseState(bool logDiag = false, bool reapplyPose = true)
+    {
+        if (_charaView == null || !_isSetup) return;
+
+        var ch = _charaView->GetCharacter();
+
+        // SetPose must run BEFORE weapon draw/visibility overrides because battle stances auto-draw weapons.
+        if (reapplyPose && CurrentPortraitPose > 0 && !_customPose.HasActivePose)
+        {
+            _charaView->SetPose(CurrentPortraitPose);
+        }
+
+        _charaView->ToggleGearVisibility(
+            _config.UseHeadgearOverride && _config.HideHeadgearOverride,
+            hideWeapon: !_weaponDrawn,
+            _config.CloseVisorOverride,
+            false);
+
+        if (_weaponDrawn)
+        {
+            // Toggle false -> true so CharaViewPortrait cleanly draws & attaches the weapon into hands!
+            _charaView->ToggleDrawWeapon(false);
+            _charaView->ToggleDrawWeapon(true);
+            ApplyWeaponVisibilityToCharacter(ch, drawn: true);
+        }
+        else
+        {
+            _charaView->ToggleDrawWeapon(false);
+            ApplyWeaponVisibilityToCharacter(ch, drawn: false);
+        }
+
+        _charaView->ToggleAnimationPlayback(_isPaused);
+
+        if (logDiag && ch != null)
+        {
+            ref var mh = ref ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.MainHand);
+            var mhDraw = mh.DrawData.DrawObject;
+            var charaDrawObj = ch->GameObject.DrawObject;
+            var charaFlags = charaDrawObj != null ? charaDrawObj->Object.ObjectFlags : 0UL;
+            _log.Information(
+                $"[Gearlight] Weapon diag (post-apply): SavedMH={_savedMainHand.Id}/{_savedMainHand.Type}/{_savedMainHand.Variant}, " +
+                $"CurrMH={mh.ModelId.Id}/{mh.ModelId.Type}/{mh.ModelId.Variant}, " +
+                $"CharaFlags=0x{charaFlags:X}, MH.Flags=0x{(mhDraw != null ? mhDraw->Object.ObjectFlags : 0):X}, " +
+                $"MH.Vis={(mhDraw != null ? mhDraw->IsVisible : false)}, MH.State={mh.State}, IsWepHidden={ch->DrawData.IsWeaponHidden}");
+
+            // Which timeline drives each animation slot (0 = body, 2 = face/expression): helps diagnose poses whose face
+            // (e.g. a battle stance shout) doesn't show on the stage.
+            var seq = &ch->Timeline.TimelineSequencer;
+            var slots = new List<string>();
+            for (uint s = 0; s < 14; s++)
+            {
+                var tl = seq->GetSlotTimeline(s);
+                if (tl != 0) slots.Add($"{s}:{tl}({_gameData.GetActionTimelineKey(tl)})");
+            }
+            _log.Information($"[Gearlight] Timeline slots: pose={_activePoseId}, expr={_expressionId}, facial={_facialTimelineId} -> [{string.Join(", ", slots)}]");
+        }
+    }
+
+    /// <summary>
+    /// Directly writes Position, LookAtVector, strictly vertical Up vector (0,1,0), and widescreen AspectRatio
+    /// onto the native Scene/Render Camera so the 3D showcase fills 100% of the wide center panel with zero distortion or clipping!
+    /// </summary>
+    private void EnforceUprightSceneCamera()
+    {
+        if (_charaView == null || !_isSetup) return;
+
+        _charaView->ImageRotation = 0;
+        var sceneCam = _charaView->Camera;
+        if (sceneCam == null) return;
+
+        var (cam, target) = ComputeCameraVectors();
+        sceneCam->Position = cam;
+        sceneCam->LookAtVector = target;
+        sceneCam->Vector_1 = new Vector3(0f, 1f, 0f);
+
+        var rc = sceneCam->RenderCamera;
+        var renderAspect = UsesSplitHeroColumn ? ActiveHeroAspect : _stageAspect;
+        if (_config.WidescreenStage && rc != null && renderAspect > 0.55f && renderAspect < 2.4f)
+        {
+            rc->AspectRatio = renderAspect;
+            if (MathF.Abs(rc->ProjectionMatrix.M22) > 0.001f)
+                rc->ProjectionMatrix.M11 = rc->ProjectionMatrix.M22 / renderAspect;
+            if (MathF.Abs(rc->ProjectionMatrix2.M22) > 0.001f)
+                rc->ProjectionMatrix2.M11 = rc->ProjectionMatrix2.M22 / renderAspect;
+        }
+    }
+
+    public void Orbit(float deltaYaw, float deltaPitch)
+    {
+        if (_charaView == null || !IsReady) return;
+        _orbitYaw -= deltaYaw;
+        _orbitPitch = Math.Clamp(_orbitPitch + deltaPitch, -0.78f, 0.88f);
+        PushSphericalCamera();
+        _userCamera = CaptureCamera();
+    }
+
+    public void Pan(float deltaX, float deltaY)
+    {
+        if (_charaView == null || !IsReady) return;
+        var scale = Math.Max(0.4f, _orbitDistance * 0.45f);
+        _panX = Math.Clamp(_panX + deltaX * scale, -1.2f, 1.2f);
+        _panY = Math.Clamp(_panY + deltaY * scale, 0.05f, _charHeight * 1.35f);
+        PushSphericalCamera();
+        _userCamera = CaptureCamera();
+    }
+
+    public void Zoom(float deltaDistance)
+    {
+        if (_charaView == null || !IsReady) return;
+        // Adjust both native CameraZoom (0..200) and orbit distance smoothly on mouse wheel!
+        _cameraZoom = Math.Clamp(_cameraZoom - deltaDistance * 36f, 0f, 195f);
+        _charaView->SetCameraZoom((byte)Math.Clamp((int)_cameraZoom, 0, 200));
+
+        var minDist = Math.Max(0.45f, _charHeight * 0.65f);
+        var maxDist = Math.Max(2.8f, _charHeight * 3.0f);
+        _orbitDistance = Math.Clamp(_orbitDistance + deltaDistance * (_charHeight * 0.35f), minDist, maxDist);
+        PushSphericalCamera();
+        _userCamera = CaptureCamera();
+    }
+
+    public void ResetCamera()
+    {
+        ApplyCameraPreset(_config.CameraPreset);
+    }
+
+    public void SetPose(ushort bannerTimelineId, bool saveAsPreferred = true)
+    {
+        if (_activeEmoteTimelineId != 0 && _charaView != null && IsReady)
+            StopBodyEmote(_charaView->GetCharacter(), _activeEmoteTimelineId);
+        _activePoseId = bannerTimelineId;
+        _activeEmoteTimelineId = 0;
+        _customPose.ClearActivePose();
+
+        if (saveAsPreferred && _activeClassJobId > 0)
+        {
+            _config.PreferredPoseByJob[_activeClassJobId] = bannerTimelineId;
+            _config.PreferredCustomPosePathByJob.Remove(_activeClassJobId);
+            _config.PreferredEmoteTimelineByJob.Remove(_activeClassJobId);
+            _config.Save();
+        }
+
+        if (_charaView != null && IsReady)
+        {
+            var ch = _charaView->GetCharacter();
+            if (ch != null) ch->Timeline.BaseOverride = 0;
+            ForceWeaponAndPoseState(reapplyPose: true);
+        }
+    }
+
+    public void SetEmoteTimeline(ushort actionTimelineId, bool saveAsPreferred = true)
+    {
+        _customPose.ClearActivePose();
+        _activeEmoteTimelineId = actionTimelineId;
+        _isPaused = false;
+        _config.PauseAnimation = false;
+        _emoteElapsed = 0f;
+        _restoreEmoteRemaining = 0f;
+
+        if (saveAsPreferred && _activeClassJobId > 0)
+        {
+            _config.PreferredEmoteTimelineByJob[_activeClassJobId] = actionTimelineId;
+            _config.PreferredCustomPosePathByJob.Remove(_activeClassJobId);
+            _config.Save();
+        }
+
+        if (_charaView != null && IsReady)
+        {
+            _charaView->ToggleAnimationPlayback(false);
+            var ch = _charaView->GetCharacter();
+            if (ch != null)
+            {
+                if (_emoteViaController || _emoteBannerPose == 0) StopBodyEmote(ch, _activeEmoteTimelineId);
+                BeginBodyEmote(ch, actionTimelineId);
+            }
+        }
+    }
+
+    private bool _emoteViaController;
+
+    /// <summary>
+    /// Plays a body emote the way /emote does: EmoteController.PlayEmote (intro + loop + face/upper-body layers), built
+    /// with the game's own PlayEmoteOption vtable, no target and DisableLogMessage (no "You dance." in chat). Falls back
+    /// to BaseOverride + raw timeline playback if the controller refuses.
+    /// </summary>
+    private ushort _emoteBannerPose; // portrait pose playing the active emote (0 = emote controller path)
+
+    /// <summary>Portrait pose currently driving the body: the emote's own pose while one is active, else the chosen pose.</summary>
+    private ushort CurrentPortraitPose => _activeEmoteTimelineId != 0 ? _emoteBannerPose : _activePoseId;
+
+    /// <summary>
+    /// Starts a body emote. Emotes that exist as portrait poses (most of them, e.g. /blowkiss = pose 36) are played
+    /// with SetPose: the portrait system loops them natively. Driving them through EmoteController on the stage actor
+    /// fought the portrait pose (one-shots were cancelled on the next frame). The rest use the emote controller.
+    /// </summary>
+    private void BeginBodyEmote(Character* ch, ushort timelineId)
+    {
+        var emoteId = _gameData.GetEmoteIdForTimeline(timelineId);
+        _emoteBannerPose = emoteId != 0 ? _gameData.GetBannerPoseForEmote(emoteId) : (ushort)0;
+        _emoteSlot = -1;
+        _emoteReplayCooldown = 0;
+        if (_emoteBannerPose != 0)
+        {
+            _emoteViaController = false;
+            ch->Timeline.BaseOverride = 0;
+            _charaView->SetPose(_emoteBannerPose);
+            return;
+        }
+        StartBodyEmote(ch, timelineId);
+    }
+
+    /// <summary>EmoteController.PlayEmote with the game's own option vtable, no target, no chat log line.</summary>
+    private bool PlayEmoteById(Character* ch, ushort emoteId)
+    {
+        try
+        {
+            var options = new EmoteController.PlayEmoteOption
+            {
+                VirtualTable = EmoteController.PlayEmoteOption.StaticVirtualTablePointer,
+                TargetId = 0xE0000000,
+                DisableLogMessage = true,
+            };
+            if (options.VirtualTable != null && ch->EmoteController.PlayEmote(emoteId, &options))
+                return true;
+            _log.Information($"[Gearlight] PlayEmote({emoteId}) recusado pelo jogo (vtable={(nint)options.VirtualTable:X}).");
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, $"[Gearlight] PlayEmote({emoteId}) falhou.");
+        }
+        return false;
+    }
+
+    private void StartBodyEmote(Character* ch, ushort timelineId)
+    {
+        _emoteViaController = false;
+        var emoteId = _gameData.GetEmoteIdForTimeline(timelineId);
+        if (emoteId != 0 && PlayEmoteById(ch, (ushort)emoteId))
+        {
+            ch->Timeline.BaseOverride = 0;
+            _emoteViaController = true;
+            return;
+        }
+
+        ch->Timeline.BaseOverride = timelineId;
+        ch->Timeline.TimelineSequencer.PlayTimeline(timelineId, null);
+    }
+
+    private int _emoteSlot = -1;
+    private int _emoteReplayCooldown;
+    private int _emotePlayedFrames;
+
+
+    /// <summary>
+    /// Keeps the body emote playing on the stage actor. The portrait pose drives the base slot, so BaseOverride alone
+    /// isn't enough: the timeline is played through the sequencer, its slot discovered at runtime, and one-shot emotes
+    /// are replayed when they end (paused stages are left alone so the frozen frame stays).
+    /// </summary>
+    private void EnforceBodyEmote(Character* ch)
+    {
+        var id = _activeEmoteTimelineId;
+        if (id == 0 || (_isPaused && _restoreEmoteRemaining <= 0f)) return;
+
+        if (_emoteViaController)
+        {
+            // One-shot emotes (/wave, /blowkiss) end; looping ones (/dance) keep IsEmoting() true. A finished emote
+            // is replayed on the very next frame (waiting showed the portrait pose in between); the cooldown only
+            // throttles retries when the game refuses to start it.
+            // "Playing" = the body slot runs one of THIS emote's timelines. When a one-shot emote ends the game falls
+            // back to the last looping emote (e.g. a dance tried earlier) or the portrait pose; IsEmoting() alone
+            // can't tell those apart, which let an old dance take over.
+            var body = (ushort)ch->Timeline.TimelineSequencer.GetSlotTimeline(0);
+            var ours = _gameData.GetEmoteTimelineSet(id).Contains(body);
+            if (ch->EmoteController.IsEmoting() && ours)
+            {
+                _emotePlayedFrames++;
+                _emoteReplayCooldown = 0;
+                return;
+            }
+            // Ended after really playing: replay at once (no pose flash). Cut off right away / refused: wait a bit.
+            var endedNaturally = _emotePlayedFrames > 10;
+            _emotePlayedFrames = 0;
+            if (!endedNaturally && _emoteReplayCooldown > 0) { _emoteReplayCooldown--; return; }
+
+            StartBodyEmote(ch, id);
+            _emoteReplayCooldown = 20;
+            return;
+        }
+
+        var seq = &ch->Timeline.TimelineSequencer;
+        if (_emoteSlot >= 0 && seq->GetSlotTimeline((uint)_emoteSlot) == id) return;
+
+        for (uint s = 0; s < 14; s++)
+        {
+            if (seq->GetSlotTimeline(s) != id) continue;
+            _emoteSlot = (int)s;
+            return;
+        }
+
+        if (_emoteReplayCooldown > 0)
+        {
+            _emoteReplayCooldown--;
+            return;
+        }
+
+        seq->PlayTimeline(id, null);
+        _emoteReplayCooldown = 15;
+    }
+
+    private void StopBodyEmote(Character* ch, ushort timelineId)
+    {
+        if (ch == null || timelineId == 0) return;
+        _emoteViaController = false;
+        ch->Timeline.BaseOverride = 0;
+        var seq = &ch->Timeline.TimelineSequencer;
+        for (uint s = 0; s < 14; s++)
+            if (seq->GetSlotTimeline(s) == timelineId)
+                seq->SetSlotTimeline(s, 0);
+        _emoteSlot = -1;
+    }
+
+    public bool ApplyCustomPoseFile(string filePath, bool saveAsPreferred = true)
+    {
+        if (!_customPose.LoadPoseFile(filePath)) return false;
+
+
+        _activeEmoteTimelineId = 0;
+        if (saveAsPreferred && _activeClassJobId > 0)
+        {
+            _config.PreferredCustomPosePathByJob[_activeClassJobId] = filePath;
+            _config.PreferredEmoteTimelineByJob.Remove(_activeClassJobId);
+            _config.Save();
+        }
+
+        if (_charaView != null && IsReady)
+        {
+            var ch = _charaView->GetCharacter();
+            if (ch != null) ch->Timeline.BaseOverride = 0;
+            _charaView->ToggleAnimationPlayback(true);
+            SyncCustomPoseTargets(ch);
+        }
+
+        return true;
+    }
+
+    public void ClearCustomPose()
+    {
+        _customPose.ClearActivePose();
+        if (_activeClassJobId > 0)
+        {
+            _config.PreferredCustomPosePathByJob.Remove(_activeClassJobId);
+            _config.Save();
+        }
+
+        if (_charaView != null && IsReady)
+        {
+            ForceWeaponAndPoseState(reapplyPose: true);
+        }
+    }
+
+    private void SyncCustomPoseTargets(Character* ch)
+    {
+        if (ch == null || ch->GameObject.DrawObject == null)
+        {
+            _customPose.ClearTargetCharacterBase();
+            return;
+        }
+
+        var body = (CharacterBase*)ch->GameObject.DrawObject;
+        var mhDraw = ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.MainHand).DrawData.DrawObject;
+        var ohDraw = ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.OffHand).DrawData.DrawObject;
+        _customPose.SetTargetCharacterBase(
+            body,
+            mhDraw != null ? (CharacterBase*)mhDraw : null,
+            ohDraw != null ? (CharacterBase*)ohDraw : null,
+            _config.CustomPoseApplyPosition,
+            _config.CustomPoseApplyScale);
+    }
+
+    public void SetPoseTime(float seconds)
+    {
+        if (_charaView == null || !IsReady) return;
+        _isPaused = true;
+        _config.PauseAnimation = true;
+        _charaView->SetPoseTimed(CurrentPortraitPose, Math.Max(0f, seconds));
+        _charaView->ToggleAnimationPlayback(true);
+        _currentAnimTime = seconds;
+    }
+
+    /// <summary>
+    /// CharaViewPortrait::ToggleAnimationPlayback only applies immediately when the character timeline is ready; otherwise it just
+    /// stores a pending request (+0x407/+0x408) that only the vanilla agent update consumes — so a click could be silently lost.
+    /// Re-sync every frame until the real state (IsAnimationPaused) matches what we want.
+    /// </summary>
+    private void EnforceAnimationPauseState()
+    {
+        if (_charaView == null) return;
+
+        var wantPaused = (_isPaused && _restoreEmoteRemaining <= 0f) || _customPose.HasActivePose;
+        // "Resume" on the portrait restarts its pose timeline, which cancels a running emote (one-shots like
+        // /blowkiss were cut on the next frame). While an emote is active and we want playback, leave it alone —
+        // SetPaused(false) already resumes explicitly.
+        if (!wantPaused && _activeEmoteTimelineId != 0) { _pauseSyncCooldown = 0; return; }
+        if (_charaView->IsAnimationPaused() == wantPaused)
+        {
+            _pauseSyncCooldown = 0;
+            return;
+        }
+
+        if (_pauseSyncCooldown > 0)
+        {
+            _pauseSyncCooldown--;
+            return;
+        }
+
+        _charaView->ToggleAnimationPlayback(wantPaused);
+        _pauseSyncCooldown = 3;
+    }
+
+    private StageSceneSnapshot CaptureCamera() => new()
+    {
+        OrbitYaw = _orbitYaw - _frontYaw,
+        OrbitPitch = _orbitPitch,
+        OrbitDistanceRatio = _orbitDistance / Math.Max(0.3f, _charHeight),
+        CameraZoom = _cameraZoom,
+        PanX = _panX,
+        PanYRatio = _panY / Math.Max(0.3f, _charHeight),
+    };
+
+    private void ApplyCameraSnapshot(StageSceneSnapshot c)
+    {
+        if (_charaView == null) return;
+        _orbitYaw = _frontYaw + c.OrbitYaw;
+        _orbitPitch = Math.Clamp(c.OrbitPitch, -0.78f, 0.88f);
+        _orbitDistance = Math.Clamp(c.OrbitDistanceRatio * _charHeight, Math.Max(0.45f, _charHeight * 0.65f), Math.Max(2.8f, _charHeight * 3.0f));
+        _cameraZoom = Math.Clamp(c.CameraZoom, 0f, 195f);
+        _panX = Math.Clamp(c.PanX, -1.2f, 1.2f);
+        _panY = Math.Clamp(c.PanYRatio * _charHeight, 0.05f, _charHeight * 1.35f);
+        _charaView->SetCameraZoom((byte)Math.Clamp((int)_cameraZoom, 0, 200));
+        PushSphericalCamera();
+    }
+
+    /// <summary>Persists camera + exact paused frame so the scene survives plugin reloads and game restarts.</summary>
+    private void SaveSceneSnapshot()
+    {
+        if (InspectMode) return; // the scene on stage is someone else's
+        var snap = _userCamera != null ? CaptureCamera() : new StageSceneSnapshot();
+        snap.PoseTime = _currentAnimTime;
+        snap.EmoteElapsed = _emoteElapsed;
+        _config.SavedScene = snap;
+        StoreJobStage(_stageJobId);
+        _config.Save();
+    }
+
+    /// <summary>
+    /// Saves the outgoing job's stage look and loads the incoming one. A job seen for the first time inherits the
+    /// current look (lighting, camera, weapon, expression...) but starts unpaused, since its pose is different.
+    /// </summary>
+    private void SwitchJobStage(uint job)
+    {
+        if (job == 0 || job == _stageJobId) return;
+
+        if (_stageJobId != 0) StoreJobStage(_stageJobId);
+
+        if (_config.StageByJob.TryGetValue(job, out var s))
+        {
+            _expressionId = s.ExpressionId;
+            _facialTimelineId = s.FacialEmoteTimelineId;
+            _isPaused = s.Paused;
+            _currentAnimTime = s.PoseTime;
+            _emoteElapsed = s.EmoteElapsed;
+            _weaponDrawn = s.WeaponDrawn;
+            _userCamera = s.Camera;
+            _config.Lighting = s.Lighting;
+            _config.UseHeadgearOverride = s.UseHeadgearOverride;
+            _config.HideHeadgearOverride = s.HideHeadgearOverride;
+            _config.CloseVisorOverride = s.CloseVisorOverride;
+        }
+        else if (_stageJobId != 0)
+        {
+            _isPaused = false;
+            _currentAnimTime = 0f;
+            _emoteElapsed = 0f;
+        }
+        // else: very first job of the session keeps the legacy global state restored from SavedScene.
+
+        _restoreEmoteRemaining = 0f;
+        _facialSlot = -1;
+        _config.SelectedExpressionId = _expressionId;
+        _config.SelectedFacialEmoteTimelineId = _facialTimelineId;
+        _config.PauseAnimation = _isPaused;
+        _config.AutoDrawWeapon = _weaponDrawn;
+        _stageJobId = job;
+        StoreJobStage(job);
+        _config.Save();
+    }
+
+    /// <summary>Snapshot of the current stage (active job) as a named scene.</summary>
+    public SavedStageScene? CaptureScene(string name)
+    {
+        var job = _activeClassJobId;
+        if (job == 0) return null;
+        StoreJobStage(job);
+        var st = _config.StageByJob[job];
+        return new SavedStageScene
+        {
+            Name = name,
+            ClassJobId = job,
+            PoseId = _config.PreferredPoseByJob.GetValueOrDefault(job),
+            EmoteTimelineId = _config.PreferredEmoteTimelineByJob.GetValueOrDefault(job),
+            CustomPosePath = _config.PreferredCustomPosePathByJob.GetValueOrDefault(job),
+            CameraPreset = _config.CameraPreset,
+            State = Clone(st),
+            Background = JobBackgroundChoice.Capture(_config),
+        };
+    }
+
+    /// <summary>
+    /// Writes a saved scene into the active job's stage settings; the caller then reloads the preview, and the normal
+    /// rebuild path (SwitchJobStage + preferred pose/emote + paused-frame restore) brings it back exactly.
+    /// </summary>
+    public bool PrepareScene(SavedStageScene scene)
+    {
+        var job = _activeClassJobId;
+        if (job == 0 || scene.ClassJobId != job) return false;
+
+        _config.StageByJob[job] = Clone(scene.State);
+        if (scene.PoseId > 0) _config.PreferredPoseByJob[job] = scene.PoseId;
+        else _config.PreferredPoseByJob.Remove(job);
+        if (scene.EmoteTimelineId > 0) _config.PreferredEmoteTimelineByJob[job] = scene.EmoteTimelineId;
+        else _config.PreferredEmoteTimelineByJob.Remove(job);
+        if (!string.IsNullOrWhiteSpace(scene.CustomPosePath)) _config.PreferredCustomPosePathByJob[job] = scene.CustomPosePath;
+        else _config.PreferredCustomPosePathByJob.Remove(job);
+        _config.CameraPreset = scene.CameraPreset;
+        scene.Background.ApplyTo(_config);
+        _config.BackgroundByJob[job] = scene.Background;
+
+        _stageJobId = 0; // next build loads StageByJob[job] without first overwriting it with the current look
+        _config.Save();
+        return true;
+    }
+
+    private static JobStageState Clone(JobStageState s) => new()
+    {
+        ExpressionId = s.ExpressionId,
+        FacialEmoteTimelineId = s.FacialEmoteTimelineId,
+        Paused = s.Paused,
+        PoseTime = s.PoseTime,
+        EmoteElapsed = s.EmoteElapsed,
+        WeaponDrawn = s.WeaponDrawn,
+        Camera = s.Camera,
+        Lighting = s.Lighting,
+        UseHeadgearOverride = s.UseHeadgearOverride,
+        HideHeadgearOverride = s.HideHeadgearOverride,
+        CloseVisorOverride = s.CloseVisorOverride,
+    };
+
+    private void StoreJobStage(uint job)
+    {
+        if (job == 0) return;
+        _config.StageByJob[job] = new JobStageState
+        {
+            ExpressionId = _expressionId,
+            FacialEmoteTimelineId = _facialTimelineId,
+            Paused = _isPaused,
+            PoseTime = _currentAnimTime,
+            EmoteElapsed = _emoteElapsed,
+            WeaponDrawn = _weaponDrawn,
+            Camera = _userCamera != null && _isSetup && _cameraCalibrated ? CaptureCamera() : _userCamera,
+            Lighting = _config.Lighting,
+            UseHeadgearOverride = _config.UseHeadgearOverride,
+            HideHeadgearOverride = _config.HideHeadgearOverride,
+            CloseVisorOverride = _config.CloseVisorOverride,
+        };
+    }
+
+    private void TrackEmoteTime(float deltaTime)
+    {
+        var dt = Math.Clamp(deltaTime, 0f, 0.1f);
+        if (_restoreEmoteRemaining > 0f)
+        {
+            _restoreEmoteRemaining -= dt;
+            return;
+        }
+
+        if (_activeEmoteTimelineId > 0 && !_customPose.HasActivePose && !_isPaused)
+            _emoteElapsed += dt;
+    }
+
+    /// <summary>
+    /// After a reload, re-reaches the frame the user paused on: banner poses jump straight to the saved time; body emotes
+    /// (no seek API) are replayed for the seconds they had played, then the pause re-engages automatically.
+    /// </summary>
+    private void RestorePausedFrame()
+    {
+        if (_charaView == null || !_isPaused || _customPose.HasActivePose) return;
+
+        if (_activeEmoteTimelineId > 0 && _emoteBannerPose == 0)
+        {
+            if (_emoteElapsed > 0.05f)
+            {
+                _restoreEmoteRemaining = _emoteElapsed;
+                _charaView->ToggleAnimationPlayback(false);
+            }
+            return;
+        }
+
+        if (CurrentPortraitPose > 0 && _currentAnimTime > 0.01f)
+        {
+            var t = _currentAnimTime;
+            _charaView->SetPoseTimed(CurrentPortraitPose, t);
+            _charaView->ToggleAnimationPlayback(true);
+            _currentAnimTime = t;
+        }
+    }
+
+    /// <summary>
+    /// Live dye preview on one equipment slot (CharaViewCharacterData index 0..13): swaps the item's stains in place
+    /// with <c>SetItemSlotData</c>, no rebuild. Only a preview: the next reload shows the real dyes again.
+    /// </summary>
+    private readonly HashSet<int> _tryOnSlots = new();
+
+    /// <summary>Slots currently showing a "try on" item instead of the loaded look (cleared by any reload).</summary>
+    public int TryOnCount => _tryOnSlots.Count;
+
+    /// <summary>Puts an item on the stage character (live, no reload) — our own Try On instead of the game's window.</summary>
+    public bool TryOnStage(uint itemId, int slot)
+    {
+        if (_charaView == null || !IsReady || slot is < 0 or > 12 || itemId == 0) return false;
+        _charaView->SetItemSlotData((byte)slot, itemId % 1_000_000, 0, 0, 0, false);
+        _tryOnSlots.Add(slot);
+        return true;
+    }
+
+    public void PreviewDye(int slot, uint displayItemId, byte stain0, byte stain1)
+    {
+        if (_charaView == null || !IsReady || slot < 0 || slot > 13 || displayItemId == 0) return;
+        _charaView->SetItemSlotData((byte)slot, displayItemId % 1_000_000, stain0, stain1, 0, false);
+    }
+
+    public void SetPaused(bool paused)
+    {
+        _isPaused = paused;
+        _config.PauseAnimation = paused;
+        _restoreEmoteRemaining = 0f;
+        SaveSceneSnapshot(); // also saves the config
+        if (_charaView != null && IsReady)
+        {
+            _charaView->ToggleAnimationPlayback(paused);
+        }
+    }
+
+    public void SetWeaponDrawn(bool drawn)
+    {
+        _weaponDrawn = drawn;
+        _config.AutoDrawWeapon = drawn;
+        _config.Save();
+        if (_charaView != null && IsReady)
+        {
+            ForceWeaponAndPoseState(reapplyPose: false);
+        }
+    }
+
+    public void SetExpression(byte expressionId)
+    {
+        // Portrait (BannerFacial) expressions and facial emotes drive the same face: picking one clears the other.
+        if (_facialTimelineId != 0) StopFacialEmote();
+
+        _expressionId = expressionId;
+        _config.SelectedExpressionId = expressionId;
+        _config.Save();
+        if (_charaView != null && IsReady)
+        {
+            _charaView->SetExpression(expressionId);
+            // The portrait only picks the expression up when its pose (re)starts — with a looping pose/emote it showed
+            // only on the next loop. Re-apply the pose at the current animation time so it takes effect right away
+            // without a visible restart (and keep the paused state).
+            var pose = CurrentPortraitPose;
+            if (pose > 0 && !_customPose.HasActivePose)
+            {
+                var t = _charaView->GetAnimationTime();
+                _charaView->SetPoseTimed(pose, Math.Max(0f, t));
+                _charaView->ToggleAnimationPlayback(_isPaused);
+            }
+        }
+    }
+
+    public ushort ActiveFacialTimelineId => _facialTimelineId;
+
+    /// <summary>Layers a facial expression emote (/smile, /grin...) over the current pose/emote; 0 clears it.</summary>
+    public void SetFacialEmote(ushort timelineId)
+    {
+        if (timelineId == 0)
+        {
+            StopFacialEmote();
+            _config.Save();
+            if (_charaView != null && IsReady) _charaView->SetExpression(_expressionId);
+            return;
+        }
+
+        if (_facialTimelineId != 0 && _facialTimelineId != timelineId) StopFacialEmote();
+
+        if (_expressionId != 0)
+        {
+            _expressionId = 0;
+            _config.SelectedExpressionId = 0;
+            if (_charaView != null && IsReady) _charaView->SetExpression(0);
+        }
+
+        _facialTimelineId = timelineId;
+        _facialSlot = -1;
+        _facialReplayCooldown = 0;
+        _config.SelectedFacialEmoteTimelineId = timelineId;
+        _config.Save();
+
+        // A facial emote should be visible even when the body is paused on a perfect frame: play it once right away.
+        var ch = _charaView != null && IsReady ? _charaView->GetCharacter() : null;
+        if (ch != null) ch->Timeline.TimelineSequencer.PlayTimeline(timelineId, null);
+    }
+
+    private void StopFacialEmote()
+    {
+        var ch = _charaView != null && IsReady ? _charaView->GetCharacter() : null;
+        if (ch != null && _facialTimelineId != 0)
+        {
+            var seq = &ch->Timeline.TimelineSequencer;
+            for (uint s = 0; s < 14; s++)
+                if (seq->GetSlotTimeline(s) == _facialTimelineId)
+                    seq->SetSlotTimeline(s, 0);
+        }
+
+        _facialTimelineId = 0;
+        _facialSlot = -1;
+        _config.SelectedFacialEmoteTimelineId = 0;
+    }
+
+    /// <summary>
+    /// Keeps the facial emote on the face. The sequencer slot is discovered at runtime (wherever the timeline landed), so
+    /// we don't depend on ActionTimeline.Slot matching the sequencer index; when the one-shot animation ends it is replayed.
+    /// </summary>
+    private void EnforceFacialEmote(Character* ch)
+    {
+        if (_facialTimelineId == 0 || ch == null || _isPaused) return;
+
+        var seq = &ch->Timeline.TimelineSequencer;
+        if (_facialSlot >= 0 && seq->GetSlotTimeline((uint)_facialSlot) == _facialTimelineId) return;
+
+        for (uint s = 0; s < 14; s++)
+        {
+            if (seq->GetSlotTimeline(s) != _facialTimelineId) continue;
+            _facialSlot = (int)s;
+            return;
+        }
+
+        if (_facialReplayCooldown > 0)
+        {
+            _facialReplayCooldown--;
+            return;
+        }
+
+        seq->PlayTimeline(_facialTimelineId, null);
+        _facialReplayCooldown = 20;
+    }
+
+    public void SetGearVisibilityLive(bool hideHeadgear, bool closeVisor)
+    {
+        if (_charaView == null || !IsReady) return;
+        _charaView->ToggleGearVisibility(hideHeadgear, !_weaponDrawn, closeVisor, false);
+    }
+
+    /// <summary>Directional + ambient lighting values for a preset (Custom reads the user's saved values).</summary>
+    public (Vector3 DirColor, float DirBrightness, short DirVertical, short DirHorizontal, Vector3 AmbColor, float AmbBrightness)
+        GetLightingValues(LightingPreset preset)
+    {
+        return preset switch
+        {
+            LightingPreset.ForestHeroic => (
+                new Vector3(1.00f, 0.87f, 0.66f), 0.96f, (short)22, (short)-36,
+                new Vector3(0.32f, 0.62f, 0.58f), 0.78f),
+            LightingPreset.GoldenRegal => (
+                new Vector3(1.00f, 0.91f, 0.72f), 1.00f, (short)28, (short)30,
+                new Vector3(0.48f, 0.38f, 0.30f), 0.72f),
+            LightingPreset.DramaticRim => (
+                new Vector3(0.84f, 0.76f, 1.00f), 1.00f, (short)12, (short)-135,
+                new Vector3(0.28f, 0.25f, 0.42f), 0.62f),
+            LightingPreset.NaturalStudio => (
+                new Vector3(1.00f, 0.98f, 0.96f), 0.90f, (short)25, (short)20,
+                new Vector3(0.90f, 0.92f, 0.96f), 0.90f),
+            LightingPreset.MoltenFlame => (
+                new Vector3(1.00f, 0.58f, 0.25f), 1.00f, (short)-15, (short)-42,
+                new Vector3(0.48f, 0.18f, 0.16f), 0.66f),
+            _ => (
+                _config.CustomDirLightColor,
+                _config.CustomDirLightBrightness,
+                (short)Math.Clamp(_config.CustomDirLightVerticalAngle, -180, 180),
+                (short)Math.Clamp(_config.CustomDirLightHorizontalAngle, -180, 180),
+                _config.CustomAmbLightColor,
+                _config.CustomAmbLightBrightness),
+        };
+    }
+
+    public void ApplyLighting()
+    {
+        if (_charaView == null || !_isSetup) return;
+
+        var (dirColor, dirBright, dirVert, dirHoriz, ambColor, ambBright) = GetLightingValues(_config.Lighting);
+
+        _charaView->SetDirectionalLightingColor(
+            (uint)Math.Clamp((int)(dirColor.X * 255f), 0, 255),
+            (uint)Math.Clamp((int)(dirColor.Y * 255f), 0, 255),
+            (uint)Math.Clamp((int)(dirColor.Z * 255f), 0, 255));
+        _charaView->SetDirectionalLightingBrightness((byte)Math.Clamp((int)(dirBright * 100f), 0, 100));
+        _charaView->SetDirectionalLightingAngle(dirVert, dirHoriz);
+
+        _charaView->SetAmbientLightingColor(
+            (uint)Math.Clamp((int)(ambColor.X * 255f), 0, 255),
+            (uint)Math.Clamp((int)(ambColor.Y * 255f), 0, 255),
+            (uint)Math.Clamp((int)(ambColor.Z * 255f), 0, 255));
+        _charaView->SetAmbientLightingBrightness((byte)Math.Clamp((int)(ambBright * 100f), 0, 100));
+    }
+
+    public bool TryGetRenderTexture(out ImTextureID textureId, out Vector2 textureSize)
+    {
+        textureId = ImTextureID.Null;
+        textureSize = Vector2.Zero;
+
+        if (_charaView == null || !_isSetup || _charaView->State < 6 || !_cameraCalibrated || _stylePending)
+            return false;
+
+        var rtm = RenderTargetManager.Instance();
+        if (rtm == null) return false;
+
+        var idx = _charaView->ClientObjectIndex;
+        var tex = rtm->GetCharaViewTexture(idx);
+        if (tex == null && idx < (uint)rtm->CharaViewTextures.Length)
+            tex = rtm->CharaViewTextures[(int)idx].Value;
+
+        if (tex == null || tex->D3D11ShaderResourceView == null)
+            return false;
+
+        if (tex->ActualWidth == 0 || tex->ActualHeight == 0)
+            return false;
+
+        textureId = new ImTextureID(tex->D3D11ShaderResourceView);
+        textureSize = new Vector2(tex->ActualWidth, tex->ActualHeight);
+        return true;
+    }
+
+    public string SupersamplingStatus => _supersampler.IsActive
+        ? $"{_supersampler.ActiveScale:0.#}x"
+        : _supersampler.DisabledReason != null ? Loc.T("indisponível") : Loc.T("desligado");
+
+    public string? SupersamplingDisabledReason => _supersampler.DisabledReason;
+    public string? GlamourerWarning => _modIntegration.GlamourerWarning;
+
+    /// <summary>True when the user orbited/panned/zoomed away from the camera preset.</summary>
+    public bool HasUserCamera => _userCamera != null;
+
+    public string GetRenderDebugInfo()
+    {
+        if (_charaView == null || !_isSetup) return Loc.T("Inativo");
+        if (TryGetRenderTexture(out _, out var size))
+            return $"Slot {_charaView->ClientObjectIndex} (Obj {_charaView->ClientObjectId}) • {(int)size.X}x{(int)size.Y} ({(UsesSplitHeroColumn ? "HeroCol" : "Full")}) • SSAA: {SupersamplingStatus} • Mods: {_modIntegration.GetModsStatusSummary()}";
+        return Loc.T("Estado {0}/6 • Slot {1} (Obj {2})", _charaView->State, _charaView->ClientObjectIndex, _charaView->ClientObjectId);
+    }
+
+    private ulong ComputeLocalPlayerSignature()
+    {
+        var local = _objectTable.LocalPlayer;
+        if (local == null) return 0;
+
+        ulong hash = 14695981039346656037UL;
+        void Mix(ulong v) { hash ^= v; hash *= 1099511628211UL; }
+
+        Mix(local.ClassJob.RowId);
+        var invMgr = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance();
+        var eq = invMgr != null ? invMgr->GetInventoryContainer(FFXIVClientStructs.FFXIV.Client.Game.InventoryType.EquippedItems) : null;
+        if (eq != null)
+        {
+            for (var i = 0; i < 14 && i < eq->Size; i++)
+            {
+                var item = eq->GetInventorySlot(i);
+                if (item == null) continue;
+                Mix(item->ItemId);
+                Mix(item->GlamourId);
+                Mix(item->GetStain(0));
+                Mix(item->GetStain(1));
+            }
+        }
+
+        return hash;
+    }
+
+    private void ClearOffscreenBackgroundSlot()
+    {
+        if (_charaView == null) return;
+        var idx = (int)_charaView->ClientObjectIndex;
+        var orm = OffscreenRenderingManager.Instance();
+        if (orm != null && idx >= 0 && idx < orm->BackgroundTextures.Length)
+        {
+            var cur = orm->BackgroundTextures[idx].Value;
+            if (cur != null && (cur == _bgTexture.KernelTexture || cur == _bgTexture.HeroSliceKernelTexture))
+            {
+                orm->BackgroundTextures[idx] = null;
+            }
+        }
+    }
+
+    public void ReleaseView()
+    {
+        _modIntegration.ClearCustomizePlus();
+        _customPose.ClearTargetCharacterBase();
+        ClearOffscreenBackgroundSlot();
+        _isSetup = false;
+        _stylePending = false;
+        _modsSynced = false;
+        _cameraCalibrated = false;
+        _loadedSettleFrames = 0;
+
+        if (_charaView != null)
+        {
+            try
+            {
+                _charaView->Release();
+                _charaView->Dtor(0);
+                IMemorySpace.Free(_charaView, (ulong)sizeof(CharaViewPortrait));
+            }
+            catch (Exception ex)
+            {
+                _log.Error(ex, "Erro ao liberar CharaViewPortrait");
+            }
+            finally
+            {
+                _charaView = null;
+            }
+        }
+
+        if (_ownedCharData != null)
+        {
+            try
+            {
+                IMemorySpace.Free(_ownedCharData, (ulong)sizeof(CharaViewCharacterData));
+            }
+            catch (Exception ex)
+            {
+                _log.Error(ex, "Erro ao liberar CharaViewCharacterData");
+            }
+            finally
+            {
+                _ownedCharData = null;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_isSetup) SaveSceneSnapshot();
+        ReleaseView();
+        _supersampler.Dispose();
+        _modIntegration.Dispose();
+        _bgTexture.Dispose();
+    }
+}

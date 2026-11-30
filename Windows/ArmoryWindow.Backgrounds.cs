@@ -1,0 +1,412 @@
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Textures.TextureWraps;
+using Gearlight.Localization;
+using Gearlight.Rendering;
+
+namespace Gearlight.Windows;
+
+/// <summary>
+/// Background gallery (main screen, bottom-left button): category tabs + thumbnail grid with live previews.
+/// Thumbnails are requested only while visible, so the big game textures are loaded lazily and released by Dalamud
+/// once scrolled away. Picking a card applies it immediately (and is saved per job by CharacterStageRenderer).
+/// </summary>
+public sealed partial class ArmoryWindow
+{
+    private enum BgCategory { Regions, Plates, Portraits, Gradients, Custom }
+
+    private BgCategory _bgCategory = BgCategory.Regions;
+    private bool _bgCategorySynced;
+
+    private static readonly (StageTheme Theme, string Name, Vector3 Top, Vector3 Mid, Vector3 Glow)[] GradientThemes =
+    [
+        (StageTheme.DarkForest, "Gradiente: Floresta Sombria", new(0.03f, 0.08f, 0.11f), new(0.11f, 0.34f, 0.30f), new(0.24f, 0.68f, 0.58f)),
+        (StageTheme.AetherGold, "Gradiente: Aether Dourado", new(0.06f, 0.05f, 0.10f), new(0.28f, 0.21f, 0.12f), new(0.98f, 0.78f, 0.36f)),
+        (StageTheme.VoidAbyss, "Gradiente: Abismo do Void", new(0.05f, 0.02f, 0.10f), new(0.28f, 0.08f, 0.32f), new(0.72f, 0.28f, 0.96f)),
+        (StageTheme.IshgardFrost, "Gradiente: Gelo de Ishgard", new(0.03f, 0.06f, 0.13f), new(0.18f, 0.34f, 0.48f), new(0.46f, 0.80f, 1.00f)),
+        (StageTheme.InfernoEmber, "Gradiente: Fogo de Ifrit", new(0.08f, 0.02f, 0.02f), new(0.36f, 0.10f, 0.04f), new(1.00f, 0.52f, 0.18f)),
+    ];
+
+    private static BgCategory CategoryOf(StageTheme t) => t switch
+    {
+        StageTheme.FfxivRegion => BgCategory.Regions,
+        StageTheme.FfxivCharaCard => BgCategory.Plates,
+        StageTheme.InGameBannerBg => BgCategory.Portraits,
+        StageTheme.CustomImage => BgCategory.Custom,
+        _ => BgCategory.Gradients,
+    };
+
+    private void DrawBackgroundGallery(float dScale)
+    {
+        DrawFf80DrawerHeader(Loc.T("CENÁRIO DE FUNDO"), dScale);
+
+        if (!_bgCategorySynced)
+        {
+            _bgCategory = CategoryOf(_config.Theme); // open on the tab of the current background
+            _bgCategorySynced = true;
+        }
+
+        DrawBgCategoryTabs(dScale);
+
+        var gap = MathF.Round(5f * dScale);
+        var btnH = MathF.Round(ImGui.GetFrameHeight());
+        var randW = MathF.Round(78f * dScale);
+
+        if (_bgCategory is BgCategory.Regions or BgCategory.Plates or BgCategory.Portraits)
+        {
+            ImGui.SetNextItemWidth(-(randW + gap));
+            ImGui.InputTextWithHint("##BgGallerySearch", Loc.T("Buscar fundo..."), ref _bgSearch, 48);
+            ImGui.SameLine(0, gap);
+            if (DrawFf80ActionButton("##BgGalleryRandom", Loc.T("Aleatório"), new Vector2(randW, btnH), primaryGold: false, dScale))
+                PickRandomBackground();
+        }
+
+        if (_bgCategory == BgCategory.Regions)
+        {
+            var followZone = _config.FollowCurrentZoneBg;
+            if (ImGui.Checkbox(Loc.T("Seguir mapa onde estou agora"), ref followZone))
+                ApplyBackground(() => { _config.Theme = StageTheme.FfxivRegion; _config.FollowCurrentZoneBg = followZone; });
+        }
+
+        // Sliders live under the grid; reserve their height so the grid scrolls on its own.
+        var sliderRows = _config.Theme == StageTheme.FfxivRegion ? 3 : 2;
+        var footerH = sliderRows * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.Y) + MathF.Round(6f * dScale);
+
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
+        if (ImGui.BeginChild("##BgGalleryGrid", new Vector2(0, -footerH), false))
+        {
+            switch (_bgCategory)
+            {
+                case BgCategory.Regions: DrawRegionCards(dScale); break;
+                case BgCategory.Plates: DrawIconCards(_gameData.CharaCardBackgrounds.Select(c => (c.RowId, c.Name, c.ImageIconId)), StageTheme.FfxivCharaCard, dScale); break;
+                case BgCategory.Portraits: DrawIconCards(_gameData.BannerBackgrounds.Select(b => (b.RowId, b.Name, b.ImageIconId)), StageTheme.InGameBannerBg, dScale); break;
+                case BgCategory.Gradients: DrawGradientCards(dScale); break;
+                case BgCategory.Custom: DrawCustomImageCard(dScale); break;
+            }
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleColor();
+
+        DrawBackgroundSliders();
+    }
+
+    private void DrawBgCategoryTabs(float dScale)
+    {
+        string[] names = [Loc.T("Regiões"), Loc.T("Placas"), Loc.T("Retratos"), Loc.T("Gradientes"), Loc.T("Imagem")];
+        var idx = (int)_bgCategory;
+        if (DrawUnderlineTabs("bgTab", names, ref idx, dScale))
+        {
+            _bgCategory = (BgCategory)idx;
+            _bgSearch = string.Empty;
+        }
+    }
+
+    /// <summary>Gold underline tab strip shared by the gallery drawers; returns true when the tab changed.</summary>
+    private bool DrawUnderlineTabs(string id, string[] names, ref int active, float dScale)
+    {
+        var changed = false;
+        var dl = ImGui.GetWindowDrawList();
+        var availW = ImGui.GetContentRegionAvail().X;
+        var tabW = MathF.Floor(availW / names.Length);
+        var tabH = MathF.Round(ImGui.GetTextLineHeight() + 8f * dScale);
+        for (var i = 0; i < names.Length; i++)
+        {
+            if (i > 0) ImGui.SameLine(0, 0);
+            var pos = ImGui.GetCursorScreenPos();
+            var w = i == names.Length - 1 ? availW - tabW * (names.Length - 1) : tabW;
+            if (ImGui.InvisibleButton($"##{id}_{i}", new Vector2(w, tabH)) && active != i)
+            {
+                active = i;
+                changed = true;
+            }
+            var hov = ImGui.IsItemHovered();
+            var act = active == i;
+            if (act || hov)
+                dl.AddRectFilled(pos, pos + new Vector2(w, tabH), ImGui.ColorConvertFloat4ToU32(new Vector4(ColGold.X, ColGold.Y, ColGold.Z, act ? 0.14f : 0.08f)), 4f);
+            var ts = ImGui.CalcTextSize(names[i]);
+            dl.AddText(new Vector2(MathF.Round(pos.X + (w - ts.X) * 0.5f), MathF.Round(pos.Y + (tabH - ts.Y) * 0.5f - 1f)),
+                ImGui.ColorConvertFloat4ToU32(act ? ColGold : hov ? ColIvory : ColTextDim), names[i]);
+            if (act)
+                dl.AddLine(new Vector2(pos.X + 4f, pos.Y + tabH - 1.5f), new Vector2(pos.X + w - 4f, pos.Y + tabH - 1.5f), ImGui.ColorConvertFloat4ToU32(ColGold), 2f);
+        }
+        return changed;
+    }
+
+    private bool MatchesBgSearch(string name) =>
+        string.IsNullOrWhiteSpace(_bgSearch) || name.Contains(_bgSearch, StringComparison.OrdinalIgnoreCase);
+
+    private void ApplyBackground(Action change)
+    {
+        change();
+        _config.Save();
+        _stageRenderer.RefreshBackground();
+    }
+
+    private void PickRandomBackground()
+    {
+        switch (_bgCategory)
+        {
+            case BgCategory.Regions when _gameData.RegionBackgrounds.Count > 0:
+                var reg = _gameData.RegionBackgrounds[Random.Shared.Next(_gameData.RegionBackgrounds.Count)];
+                ApplyBackground(() => { _config.Theme = StageTheme.FfxivRegion; _config.FollowCurrentZoneBg = false; _config.SelectedRegionBgId = reg.RowId; });
+                break;
+            case BgCategory.Plates when _gameData.CharaCardBackgrounds.Count > 0:
+                var card = _gameData.CharaCardBackgrounds[Random.Shared.Next(_gameData.CharaCardBackgrounds.Count)];
+                ApplyBackground(() => { _config.Theme = StageTheme.FfxivCharaCard; _config.SelectedCharaCardBgId = card.RowId; });
+                break;
+            case BgCategory.Portraits when _gameData.BannerBackgrounds.Count > 0:
+                var ban = _gameData.BannerBackgrounds[Random.Shared.Next(_gameData.BannerBackgrounds.Count)];
+                ApplyBackground(() => { _config.Theme = StageTheme.InGameBannerBg; _config.SelectedBannerBgId = ban.RowId; });
+                break;
+        }
+    }
+
+    // ---------- grid ----------
+
+    /// <summary>Lays out cards in a 2-column grid; returns true when the card was clicked.</summary>
+    private bool DrawGalleryCard(string id, string label, bool selected, float aspect, Action<ImDrawListPtr, Vector2, Vector2> drawThumb, float dScale)
+    {
+        var gap = MathF.Round(6f * dScale);
+        var colW = MathF.Floor((ImGui.GetContentRegionAvail().X - gap) * 0.5f);
+        var cardH = MathF.Round(colW / aspect);
+
+        var pos = ImGui.GetCursorScreenPos();
+        var clicked = ImGui.InvisibleButton(id, new Vector2(colW, cardH));
+        var hov = ImGui.IsItemHovered();
+        var max = pos + new Vector2(colW, cardH);
+        var dl = ImGui.GetWindowDrawList();
+        const float round = 6f;
+
+        if (ImGui.IsRectVisible(pos, max))
+        {
+            dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(new Vector4(0.06f, 0.07f, 0.10f, 0.9f)), round);
+            drawThumb(dl, pos, max);
+
+            // name strip
+            var stripH = MathF.Round(ImGui.GetTextLineHeight() + 6f * dScale);
+            var clear = ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0f));
+            var dark = ImGui.ColorConvertFloat4ToU32(new Vector4(0.01f, 0.015f, 0.03f, 0.82f));
+            dl.AddRectFilledMultiColor(new Vector2(pos.X, max.Y - stripH * 1.6f), new Vector2(max.X, max.Y - stripH), clear, clear, dark, dark);
+            dl.AddRectFilled(new Vector2(pos.X, max.Y - stripH), max, dark, round, ImDrawFlags.RoundCornersBottom);
+            var text = TruncateText(label, colW - 10f * dScale);
+            dl.AddText(new Vector2(pos.X + 5f * dScale, max.Y - stripH + 3f * dScale), ImGui.ColorConvertFloat4ToU32(selected ? ColGold : ColIvory), text);
+
+            var borderCol = selected ? ColGold : hov ? new Vector4(0.97f, 0.97f, 0.95f, 0.75f) : new Vector4(0.92f, 0.85f, 0.66f, 0.22f);
+            dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(borderCol), round, ImDrawFlags.None, selected ? 2.2f : 1f);
+            if (selected)
+            {
+                var c = new Vector2(max.X - 11f * dScale, pos.Y + 11f * dScale);
+                dl.AddCircleFilled(c, 8f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold), 16);
+                dl.AddPolyline(ref (new[] { c + new Vector2(-4f, 0f) * dScale, c + new Vector2(-1f, 3f) * dScale, c + new Vector2(4f, -3f) * dScale })[0], 3,
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.05f, 0.07f, 1f)), ImDrawFlags.None, 1.8f * dScale);
+            }
+        }
+
+        if (hov) ImGui.SetTooltip(label);
+
+        // 2-column flow
+        _galleryColumn ^= 1;
+        if (_galleryColumn == 1) ImGui.SameLine(0, gap);
+        else ImGui.Dummy(new Vector2(0, gap * 0.25f));
+        return clicked;
+    }
+
+    private int _galleryColumn;
+
+    private static void DrawCoverImage(ImDrawListPtr dl, IDalamudTextureWrap wrap, Vector2 min, Vector2 max, float rounding)
+    {
+        // "object-fit: cover": crop the texture to the card's aspect, centered.
+        var boxAspect = (max.X - min.X) / Math.Max(1f, max.Y - min.Y);
+        var texAspect = wrap.Width / (float)Math.Max(1, wrap.Height);
+        Vector2 uv0 = Vector2.Zero, uv1 = Vector2.One;
+        if (texAspect > boxAspect)
+        {
+            var w = boxAspect / texAspect;
+            uv0.X = (1f - w) * 0.5f; uv1.X = uv0.X + w;
+        }
+        else
+        {
+            var h = texAspect / boxAspect;
+            uv0.Y = (1f - h) * 0.5f; uv1.Y = uv0.Y + h;
+        }
+        dl.AddImageRounded(wrap.Handle, min, max, uv0, uv1, 0xFFFFFFFF, rounding, ImDrawFlags.RoundCornersAll);
+    }
+
+    private void DrawLoadingShimmer(ImDrawListPtr dl, Vector2 min, Vector2 max)
+    {
+        var t = (float)(ImGui.GetTime() % 1.6) / 1.6f;
+        var x = min.X + (max.X - min.X) * t;
+        var a = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0f));
+        var b = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.06f));
+        dl.AddRectFilledMultiColor(new Vector2(Math.Max(min.X, x - 30f), min.Y), new Vector2(x, max.Y), a, b, b, a);
+    }
+
+    private void BeginGrid() => _galleryColumn = 0;
+
+    private void EndGrid()
+    {
+        if (_galleryColumn == 1) ImGui.NewLine();
+    }
+
+    private void DrawRegionCards(float dScale)
+    {
+        var autoId = _config.FollowCurrentZoneBg ? _gameData.GetLoadingImageIdForTerritory(_clientState.TerritoryType) : (ushort)0;
+        var activeId = _config.Theme == StageTheme.FfxivRegion ? (autoId > 0 ? autoId : _config.SelectedRegionBgId) : (ushort)0;
+
+        BeginGrid();
+        foreach (var reg in _gameData.RegionBackgrounds)
+        {
+            if (!MatchesBgSearch(reg.Name)) continue;
+            var path = reg.TexPath;
+            if (DrawGalleryCard($"##bgreg_{reg.RowId}", reg.Name, reg.RowId == activeId, 16f / 9f, (dl, a, b) =>
+                {
+                    var wrap = _textureProvider.GetFromGame(path).GetWrapOrDefault();
+                    if (wrap != null) DrawCoverImage(dl, wrap, a, b, 6f);
+                    else DrawLoadingShimmer(dl, a, b);
+                }, dScale))
+            {
+                var id = reg.RowId;
+                ApplyBackground(() => { _config.Theme = StageTheme.FfxivRegion; _config.FollowCurrentZoneBg = false; _config.SelectedRegionBgId = id; });
+            }
+        }
+        EndGrid();
+    }
+
+    private void DrawIconCards(IEnumerable<(ushort RowId, string Name, uint IconId)> items, StageTheme theme, float dScale)
+    {
+        var activeId = _config.Theme != theme ? (ushort)0
+            : theme == StageTheme.FfxivCharaCard ? _config.SelectedCharaCardBgId : _config.SelectedBannerBgId;
+
+        BeginGrid();
+        foreach (var (rowId, name, iconId) in items)
+        {
+            if (!MatchesBgSearch(name)) continue;
+            if (DrawGalleryCard($"##bgicon_{theme}_{rowId}", name, rowId == activeId, 16f / 10f, (dl, a, b) =>
+                {
+                    var wrap = _textureProvider.TryGetIcon(iconId, false, true);
+                    if (wrap != null) DrawCoverImage(dl, wrap, a, b, 6f);
+                    else DrawLoadingShimmer(dl, a, b);
+                }, dScale))
+            {
+                ApplyBackground(() =>
+                {
+                    _config.Theme = theme;
+                    if (theme == StageTheme.FfxivCharaCard) _config.SelectedCharaCardBgId = rowId;
+                    else _config.SelectedBannerBgId = rowId;
+                });
+            }
+        }
+        EndGrid();
+    }
+
+    private void DrawGradientCards(float dScale)
+    {
+        BeginGrid();
+        foreach (var (theme, name, top, mid, glow) in GradientThemes)
+        {
+            var label = Loc.T(name);
+            if (DrawGalleryCard($"##bggrad_{theme}", label, _config.Theme == theme, 16f / 9f, (dl, a, b) =>
+                {
+                    var midY = a.Y + (b.Y - a.Y) * 0.62f;
+                    var cTop = ImGui.ColorConvertFloat4ToU32(new Vector4(top, 1f));
+                    var cMid = ImGui.ColorConvertFloat4ToU32(new Vector4(mid, 1f));
+                    dl.AddRectFilledMultiColor(a, new Vector2(b.X, midY), cTop, cTop, cMid, cMid);
+                    dl.AddRectFilled(new Vector2(a.X, midY), b, ImGui.ColorConvertFloat4ToU32(new Vector4(top * 0.6f, 1f)), 6f, ImDrawFlags.RoundCornersBottom);
+                    var c = new Vector2((a.X + b.X) * 0.5f, a.Y + (b.Y - a.Y) * 0.45f);
+                    for (var i = 4; i >= 1; i--)
+                        dl.AddCircleFilled(c, (b.Y - a.Y) * 0.12f * i, ImGui.ColorConvertFloat4ToU32(new Vector4(glow, 0.07f)), 32);
+                }, dScale))
+            {
+                ApplyBackground(() => _config.Theme = theme);
+            }
+        }
+        EndGrid();
+    }
+
+    private void DrawCustomImageCard(float dScale)
+    {
+        var path = _config.CustomBackgroundPath;
+        var hasImage = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+        BeginGrid();
+        if (hasImage)
+        {
+            if (DrawGalleryCard("##bgcustom_current", Path.GetFileName(path), _config.Theme == StageTheme.CustomImage, 16f / 9f, (dl, a, b) =>
+                {
+                    var wrap = _textureProvider.GetFromFile(path).GetWrapOrDefault();
+                    if (wrap != null) DrawCoverImage(dl, wrap, a, b, 6f);
+                    else DrawLoadingShimmer(dl, a, b);
+                }, dScale))
+            {
+                ApplyBackground(() => _config.Theme = StageTheme.CustomImage);
+            }
+        }
+
+        if (DrawGalleryCard("##bgcustom_pick", Loc.T("Escolher imagem..."), false, 16f / 9f, (dl, a, b) =>
+            {
+                var c = (a + b) * 0.5f;
+                var col = ImGui.ColorConvertFloat4ToU32(ColGoldMuted);
+                dl.AddCircle(c - new Vector2(0, 6f * dScale), 13f * dScale, col, 24, 1.5f);
+                dl.AddLine(c + new Vector2(-6f, -6f) * dScale, c + new Vector2(6f, -6f) * dScale, col, 2f);
+                dl.AddLine(c + new Vector2(0f, -12f) * dScale, c + new Vector2(0f, 0f) * dScale, col, 2f);
+            }, dScale))
+        {
+            OpenCustomBackgroundDialog();
+        }
+        EndGrid();
+    }
+
+    private void DrawBackgroundSliders()
+    {
+        if (_config.Theme == StageTheme.FfxivRegion)
+        {
+            var panPct = _config.BackgroundPanX * 100f;
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.SliderFloat("##BgPanX", ref panPct, -100f, 100f, Loc.T("Enquadrar Paisagem: %.0f%%")))
+                ApplyBackground(() => _config.BackgroundPanX = Math.Clamp(panPct / 100f, -1f, 1f));
+        }
+
+        var brightPct = _config.BackgroundBrightness * 100f;
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.SliderFloat("##BgBright", ref brightPct, 40f, 115f, Loc.T("Brilho do Fundo: %.0f%%")))
+            ApplyBackground(() => _config.BackgroundBrightness = Math.Clamp(brightPct / 100f, 0.40f, 1.15f));
+
+        var blurRad = _config.BackgroundBlurRadius;
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.SliderInt("##BgBlur", ref blurRad, 0, 14, Loc.T("Desfoque do Fundo (Blur): %d")))
+            ApplyBackground(() => _config.BackgroundBlurRadius = Math.Clamp(blurRad, 0, 14));
+    }
+
+    // ---------- main-screen entry point (bottom-left corner) ----------
+
+    private void DrawBackgroundGalleryCornerButton(ImDrawListPtr dl, Vector2 min, Vector2 max, float cScale, float r)
+    {
+        var c = new Vector2(min.X + 32f * cScale, max.Y - 30f * cScale);
+        ImGui.SetCursorScreenPos(c - new Vector2(r));
+        var click = ImGui.InvisibleButton("##CornerBackgrounds", new Vector2(r * 2f));
+        var hov = ImGui.IsItemHovered();
+        var open = _activeDrawer == OverlayDrawer.Backgrounds;
+        if (click)
+        {
+            _activeDrawer = open ? OverlayDrawer.None : OverlayDrawer.Backgrounds;
+            _bgCategorySynced = false;
+        }
+        if (hov) ImGui.SetTooltip(Loc.T("Galeria de fundos"));
+
+        dl.AddCircleFilled(c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, hov || open ? 0.88f : 0.62f)), 32);
+        dl.AddCircle(c, r, ImGui.ColorConvertFloat4ToU32(hov || open ? ColGold : new Vector4(0.92f, 0.94f, 0.98f, 0.65f)), 32, 1.3f * cScale);
+
+        // landscape glyph: frame + mountains + sun
+        var col = ImGui.ColorConvertFloat4ToU32(hov || open ? ColGold : ColIvory);
+        var fMin = c + new Vector2(-8f, -6f) * cScale;
+        var fMax = c + new Vector2(8f, 6f) * cScale;
+        dl.AddRect(fMin, fMax, col, 2f, ImDrawFlags.None, 1.4f * cScale);
+        var pts = new[]
+        {
+            new Vector2(fMin.X + 1f, fMax.Y - 1f), c + new Vector2(-3f, -1f) * cScale, c + new Vector2(0f, 2f) * cScale,
+            c + new Vector2(3f, -2f) * cScale, new Vector2(fMax.X - 1f, fMax.Y - 1f),
+        };
+        dl.AddPolyline(ref pts[0], pts.Length, col, ImDrawFlags.None, 1.4f * cScale);
+        dl.AddCircleFilled(c + new Vector2(4f, -3f) * cScale, 1.6f * cScale, col, 8);
+    }
+}

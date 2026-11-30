@@ -1,0 +1,234 @@
+using System.Numerics;
+using System.Text.Json;
+using Dalamud.Bindings.ImGui;
+using Gearlight.Localization;
+using Gearlight.Rendering;
+using Gearlight.Services;
+
+namespace Gearlight.Windows;
+
+/// <summary>
+/// Small conveniences: open on a job from the command line, gear-care chips on the HUD (repair / materia ready) and
+/// stage undo (Ctrl+Z).
+/// </summary>
+public sealed partial class ArmoryWindow
+{
+    // ---------- /gearlight <job | gearset> ----------
+
+    /// <summary>Opens the window on the gearset matching a job abbreviation/name or gearset name. False = not found.</summary>
+    public bool OpenForQuery(string query)
+    {
+        query = query.Trim();
+        if (_gearsets.Count == 0) RefreshData();
+        var gs = _gearsets.FirstOrDefault(g => g.JobAbbreviation.Equals(query, StringComparison.OrdinalIgnoreCase) && g.IsEquipped)
+                 ?? _gearsets.FirstOrDefault(g => g.JobAbbreviation.Equals(query, StringComparison.OrdinalIgnoreCase))
+                 ?? _gearsets.FirstOrDefault(g => g.JobName.Equals(query, StringComparison.OrdinalIgnoreCase))
+                 ?? _gearsets.FirstOrDefault(g => g.Name.Equals(query, StringComparison.OrdinalIgnoreCase))
+                 ?? _gearsets.FirstOrDefault(g => g.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                                                  || g.JobName.StartsWith(query, StringComparison.OrdinalIgnoreCase));
+        IsOpen = true;
+        if (gs == null)
+        {
+            ShowToast(Loc.T("Nenhum gearset encontrado para '{0}'.", query));
+            return false;
+        }
+
+        _selectedGearsetId = gs.Id;
+        if (gs.IsEquipped) _stageRenderer.LoadLocalPlayer();
+        else _stageRenderer.LoadGearsetPreview(gs);
+        return true;
+    }
+
+    // ---------- gear care chips (live equipped gear) ----------
+
+    private List<GearSlotInfo>? _careSlots;
+    private DateTime _careReadAt = DateTime.MinValue;
+    private const int RepairWarnPercent = 20;
+
+    /// <summary>
+    /// Right-aligned on the HUD job row (where the EQUIP pill sits when previewing): "REPAIR 12%" when the equipped gear
+    /// is worn down, "MATERIA ×3" when pieces are at 100% spiritbond. Click opens the matching drawer.
+    /// </summary>
+    private void DrawGearCareChips(ImDrawListPtr dl, float uiScale)
+    {
+        if (DateTime.UtcNow - _careReadAt > TimeSpan.FromSeconds(2))
+        {
+            _careReadAt = DateTime.UtcNow;
+            _careSlots = _gameData.ReadLiveEquippedSlots();
+        }
+        if (_careSlots == null) return;
+
+        var worn = _careSlots.Where(s => s.ItemId > 0 && s.Condition < 30000).ToList();
+        var minCond = worn.Count > 0 ? worn.Min(s => s.Condition / 300) : 100;
+        var ready = _careSlots.Count(s => s.ItemId > 0 && s.Spiritbond >= 10000);
+
+        var chips = new List<(string Id, string Label, Vector4 Col, string Tip, OverlayDrawer Drawer)>();
+        if (minCond <= RepairWarnPercent)
+            chips.Add(("##careRepair", Loc.T("REPARO {0}%", minCond),
+                minCond <= 10 ? new Vector4(1f, 0.45f, 0.40f, 1f) : new Vector4(1f, 0.74f, 0.36f, 1f),
+                Loc.T("Uma peça equipada está com {0}% de durabilidade.\nClique para reparar.", minCond), OverlayDrawer.Repair));
+        if (ready > 0)
+            chips.Add(("##careMateria", Loc.T("MATÉRIA ×{0}", ready), new Vector4(0.48f, 0.92f, 0.70f, 1f),
+                Loc.T("{0} peça(s) com 100% de spiritbond: dá para extrair matéria.\nClique para abrir.", ready), OverlayDrawer.Extract));
+        if (chips.Count == 0) return;
+
+        var (rowLeft, rowY, rowH) = _backdropRenderer.LastJobRow;
+        var right = rowLeft - 14f * uiScale;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            foreach (var (id, label, col, tip, drawer) in chips)
+            {
+                var ts = ImGui.CalcTextSize(label);
+                var h = MathF.Round(MathF.Max(ts.Y + 6f * uiScale, rowH));
+                var w = MathF.Round(ts.X + 18f * uiScale);
+                var pMin = new Vector2(MathF.Round(right - w), MathF.Round(rowY + (rowH - h) * 0.5f));
+                var pMax = pMin + new Vector2(w, h);
+                ImGui.SetCursorScreenPos(pMin);
+                var clicked = ImGui.InvisibleButton(id, pMax - pMin);
+                var hov = ImGui.IsItemHovered();
+                dl.AddRectFilled(pMin, pMax, ImGui.ColorConvertFloat4ToU32(new Vector4(col.X * 0.25f, col.Y * 0.25f, col.Z * 0.25f, hov ? 0.92f : 0.75f)), h * 0.5f);
+                dl.AddRect(pMin, pMax, ImGui.ColorConvertFloat4ToU32(col with { W = hov ? 1f : 0.7f }), h * 0.5f, ImDrawFlags.None, 1.1f * uiScale);
+                dl.AddText(new Vector2(MathF.Round(pMin.X + (w - ts.X) * 0.5f), MathF.Round(pMin.Y + (h - ts.Y) * 0.5f)),
+                    ImGui.ColorConvertFloat4ToU32(col), label);
+                if (hov)
+                {
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    ImGui.SetTooltip(tip);
+                }
+                if (clicked) _activeDrawer = _activeDrawer == drawer ? OverlayDrawer.None : drawer;
+                right = pMin.X - 6f * uiScale;
+            }
+        }
+    }
+
+    // ---------- try-on "back" icon ----------
+
+    /// <summary>
+    /// While pieces are tried on, a round "undo" icon floats at the top centre of the stage (above the character);
+    /// clicking it reloads the gearset's real look.
+    /// </summary>
+    private void DrawTryOnBackIcon(ImDrawListPtr dl, Vector2 min, Vector2 size, GearsetInfo gs, float uiScale)
+    {
+        if (_stageRenderer.TryOnCount == 0) return;
+
+        var s = MathF.Min(uiScale, 1.35f);
+        // Small and white, centred above the character on the left menu's GLAMOUR row.
+        var r = MathF.Round(14.5f * s);
+        var cy = _navGlamourCenterY > min.Y ? _navGlamourCenterY : min.Y + 52f * s; // same row as the left menu's GLAMOUR
+        var c = new Vector2(MathF.Round(min.X + size.X * 0.5f), MathF.Round(cy));
+        ImGui.SetCursorScreenPos(c - new Vector2(r + 4f));
+        var clicked = ImGui.InvisibleButton("##TryOnBack", new Vector2((r + 4f) * 2f));
+        var hov = ImGui.IsItemHovered();
+
+        var white = new Vector4(0.97f, 0.97f, 0.95f, 1f);
+        var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3.2f);
+        dl.AddCircleFilled(c, r + 2.5f * s + pulse * 2f * s, ImGui.ColorConvertFloat4ToU32(white with { W = 0.05f + pulse * 0.07f }), 32);
+        dl.AddCircleFilled(c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, hov ? 0.85f : 0.60f)), 32);
+        dl.AddCircle(c, r, ImGui.ColorConvertFloat4ToU32(white with { W = hov ? 0.95f : 0.55f }), 32, 1.2f * s);
+
+        // curved "undo" arrow: ~260° arc with an arrow head at its start
+        var col = ImGui.ColorConvertFloat4ToU32(white with { W = hov ? 1f : 0.88f });
+        var ar = r * 0.48f;
+        const float a0 = MathF.PI * 1.15f, a1 = MathF.PI * 2.6f;
+        dl.PathArcTo(c, ar, a0, a1, 24);
+        dl.PathStroke(col, ImDrawFlags.None, 1.8f * s);
+        var tip = c + new Vector2(MathF.Cos(a0), MathF.Sin(a0)) * ar;
+        var tangent = Vector2.Normalize(new Vector2(MathF.Sin(a0), -MathF.Cos(a0)));
+        var normal = new Vector2(-tangent.Y, tangent.X);
+        var head = 3.8f * s;
+        dl.AddTriangleFilled(tip + tangent * head, tip - normal * head * 0.9f, tip + normal * head * 0.9f, col);
+
+        if (hov)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            ImGui.SetTooltip(Loc.T("Tira as peças experimentadas e volta ao visual do gearset."));
+        }
+        if (clicked)
+        {
+            if (_inspect != null) _stageRenderer.LoadInspectPreview(_inspect);
+            else if (gs.IsEquipped) _stageRenderer.LoadLocalPlayer();
+            else _stageRenderer.LoadGearsetPreview(gs);
+        }
+    }
+
+    // ---------- stage undo (Ctrl+Z) ----------
+
+    private readonly List<SavedStageScene> _undoStack = new();
+    private SavedStageScene? _undoCurrent;
+    private string? _undoCurrentKey;
+    private DateTime _undoPollAt = DateTime.MinValue;
+    private DateTime _undoQuietUntil = DateTime.MinValue;
+    private const int UndoDepth = 25;
+
+    /// <summary>
+    /// Every half second, snapshots the stage (same data as a saved scene); when it differs from the last snapshot the
+    /// previous one goes on the undo stack. Ctrl+Z re-applies it through the scene path (reload of the preview).
+    /// </summary>
+    private void TickStageUndo(GearsetInfo? selectedGearset)
+    {
+        if (_inspect != null) return;
+        var io = ImGui.GetIO();
+        if (io.KeyCtrl && !io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Z, false)
+            && ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
+            UndoStage(selectedGearset);
+
+        if (!_stageRenderer.IsReady || DateTime.UtcNow < _undoPollAt || DateTime.UtcNow < _undoQuietUntil) return;
+        if (ImGui.IsMouseDown(ImGuiMouseButton.Left) || ImGui.IsMouseDown(ImGuiMouseButton.Right)) return; // mid-drag
+        _undoPollAt = DateTime.UtcNow.AddSeconds(0.5);
+
+        if (_stageRenderer.CaptureScene("undo") is not { } now) return;
+        if (_undoCurrent != null && _undoCurrent.ClassJobId != now.ClassJobId)
+        {
+            _undoStack.Clear(); // undo is per job: switching job starts over
+            _undoCurrent = null;
+        }
+
+        var key = UndoKey(now);
+        if (_undoCurrent == null)
+        {
+            _undoCurrent = now;
+            _undoCurrentKey = key;
+            return;
+        }
+        if (key == _undoCurrentKey) return;
+
+        _undoStack.Add(_undoCurrent);
+        if (_undoStack.Count > UndoDepth) _undoStack.RemoveAt(0);
+        _undoCurrent = now;
+        _undoCurrentKey = key;
+    }
+
+    private void UndoStage(GearsetInfo? selectedGearset)
+    {
+        if (_undoStack.Count == 0)
+        {
+            ShowToast(Loc.T("Nada para desfazer."));
+            return;
+        }
+        var previous = _undoStack[^1];
+        _undoStack.RemoveAt(_undoStack.Count - 1);
+        if (!_stageRenderer.PrepareScene(previous)) return;
+
+        if (selectedGearset != null && !selectedGearset.IsEquipped) _stageRenderer.LoadGearsetPreview(selectedGearset);
+        else _stageRenderer.LoadLocalPlayer();
+        _undoCurrent = previous;
+        _undoCurrentKey = UndoKey(previous);
+        _undoQuietUntil = DateTime.UtcNow.AddSeconds(2); // let the reload settle before watching for changes again
+    }
+
+    /// <summary>What counts as a change: everything in the scene except timestamps, playback time while playing
+    /// and (with the auto turntable on) the camera.</summary>
+    private string UndoKey(SavedStageScene s)
+    {
+        var st = s.State;
+        return JsonSerializer.Serialize(new
+        {
+            s.PoseId, s.EmoteTimelineId, s.CustomPosePath, s.CameraPreset,
+            st.ExpressionId, st.FacialEmoteTimelineId, st.Paused,
+            Time = st.Paused ? MathF.Round(st.PoseTime, 2) : 0f,
+            st.WeaponDrawn, st.Lighting, st.UseHeadgearOverride, st.HideHeadgearOverride, st.CloseVisorOverride,
+            Camera = _config.AutoTurntable || st.Camera == null ? null : JsonSerializer.Serialize(st.Camera),
+            Bg = s.Background.Key.ToString(),
+        });
+    }
+}

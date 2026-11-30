@@ -1,0 +1,29 @@
+[
+  {
+    "Author": "SyntheticG",
+    "Name": "Gearlight",
+    "InternalName": "Gearlight",
+    "AssemblyVersion": "0.1.0.0",
+    "Punchline": "Cinematic 3D armory: pose, light and photograph your character, preview gearsets, glamours, dyes and BiS.",
+    "Description": "A 3D character and armory viewer inspired by modern RPG showcases.\n\n- Preview and equip gearsets in real time, with linked Glamour Plates.\n- Pose your character: portrait poses, emotes, facial expressions and custom .pose files (Brio / Ktisis / Anamnesis).\n- Lighting and camera presets, region artwork backdrops, saved scenes per job and stage undo (Ctrl+Z).\n- PHOTO button: saves a high-resolution PNG of the character without the UI.\n- Dye preview on the 3D stage, try items on the stage, and open the game's dye window for the real thing.\n- BiS tracking (The Balance / XivGear / Etro): stat comparison with what you wear and where you already own each piece.\n- Materia, extraction and repair panels, gear-care warnings, profile and allied society reputation.\n- Native supersampling for jaggy-free characters. Works with Penumbra, Glamourer, Customize+ and Honorific.\n\nOpen with /gearlight (or /armory); /gearlight <job> opens straight on a job. Optional Ctrl+C shortcut in Settings. UI in English and Brazilian Portuguese.",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/GearlightXIV/Gearlight",
+    "Tags": [
+      "gearset",
+      "glamour",
+      "character",
+      "3d",
+      "armory",
+      "photo",
+      "pose",
+      "bis",
+      "ui"
+    ],
+    "DalamudApiLevel": 15,
+    "IconUrl": "https://raw.githubusercontent.com/GearlightXIV/Gearlight/main/images/icon.png",
+    "DownloadLinkInstall": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
+    "DownloadLinkTesting": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
+    "IsTestingExclusive": false
+  }
+]

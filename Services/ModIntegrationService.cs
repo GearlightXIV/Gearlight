@@ -1,0 +1,442 @@
+using Gearlight.Localization;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+using Newtonsoft.Json.Linq;
+
+namespace Gearlight.Services;
+
+/// <summary>
+/// 100% Safe, Zero-Mutation mod integration for CharaViewPortrait (Slot 3 / ObjectIndex 443):
+/// - Penumbra: strictly READ-ONLY query (Slot 3 natively uses the player's Penumbra collection during Setup!).
+/// - Glamourer: strictly READ-ONLY! Reads either live Glamourer.GetState(0) (for current job) OR Glamourer's
+///   automation.json + designs/{guid}.json (for any clicked gearset preview) and patches CharaViewCharacterData
+///   BEFORE CharaViewPortrait.Setup() runs!
+/// Because we NEVER mutate the CharaView actor after Setup():
+///   1. Every single weapon (Bow, Sword, Spear, Greatsword, Book, Nouliths, Brush, etc.) renders 100% natively in-hand!
+///   2. Every Penumbra + Glamourer outfit/hair/face/dye renders immediately on frame 1!
+///   3. Zero crashes and zero flickering on the player's real in-world character!
+/// </summary>
+public sealed unsafe class ModIntegrationService : IDisposable
+{
+    private sealed record AutomationRule(Guid DesignId, int TypeFlags, int GearsetId, uint JobGroupId);
+    private sealed record AutomationSetEntry(string Name, string PlayerName, uint HomeWorld, bool Enabled, int Priority, List<AutomationRule> Rules);
+
+    private readonly IDalamudPluginInterface _pi;
+    private readonly GameDataService _gameData;
+    private readonly IPluginLog _log;
+
+    // Strictly READ-ONLY Penumbra V5 query (never calls ApplyState/ApplyDesign/Redraw!)
+    private readonly ICallGateSubscriber<int, (bool, bool, (Guid, string))> _penumbraGetCollectionForObject;
+
+    private DateTime _automationLastWriteUtc;
+    private List<AutomationSetEntry> _automationCache = new();
+    private readonly Dictionary<Guid, (DateTime LastWriteUtc, JObject Json)> _designFileCache = new();
+
+    public string PenumbraCollectionName { get; private set; } = string.Empty;
+    public bool GlamourerApplied { get; private set; }
+    public int AppliedDesignCount { get; private set; }
+
+    /// <summary>Non-null when Glamourer automation.json exists but could not be understood (format changed by a Glamourer update).</summary>
+    public string? GlamourerWarning { get; private set; }
+
+    private static readonly (string Key, int SlotIdx, int RequiredTypeBit)[] EquipmentSlotMap =
+    [
+        ("MainHand", 0, 4),
+        ("OffHand",  1, 4),
+        ("Head",     2, 1),
+        ("Body",     3, 1),
+        ("Hands",    4, 1),
+        ("Legs",     6, 1),
+        ("Feet",     7, 1),
+        ("Ears",     8, 8),
+        ("Neck",     9, 8),
+        ("Wrists",   10, 8),
+        ("RFinger",  11, 8),
+        ("LFinger",  12, 8),
+    ];
+
+    public ModIntegrationService(IDalamudPluginInterface pluginInterface, GameDataService gameData, IPluginLog log)
+    {
+        _pi = pluginInterface;
+        _gameData = gameData;
+        _log = log;
+        _penumbraGetCollectionForObject = _pi.GetIpcSubscriber<int, (bool, bool, (Guid, string))>("Penumbra.GetCollectionForObject.V5");
+        _customizePlus = new CustomizePlusBridge(pluginInterface, log);
+    }
+
+    private readonly CustomizePlusBridge _customizePlus;
+
+    /// <summary>Mirrors the player's active Customize+ profile onto the stage actor (temporary, removed on release).</summary>
+    public void SyncCustomizePlus(ushort stageObjectIndex, bool enabled)
+    {
+        if (enabled) _customizePlus.Sync(stageObjectIndex);
+        else _customizePlus.Clear();
+    }
+
+    public void ClearCustomizePlus() => _customizePlus.Clear();
+
+    public void QueryPreviewCollection(Character* previewChara)
+    {
+        PenumbraCollectionName = string.Empty;
+        if (previewChara == null) return;
+
+        var actualIdx = (int)previewChara->GameObject.ObjectIndex;
+        if (actualIdx < 200) return;
+
+        try
+        {
+            var col = _penumbraGetCollectionForObject.InvokeFunc(actualIdx);
+            PenumbraCollectionName = col.Item3.Item2 ?? string.Empty;
+            _log.Information($"[Gearlight] Penumbra (read-only) Preview({actualIdx})={PenumbraCollectionName}");
+        }
+        catch
+        {
+            // Penumbra not installed or not ready
+        }
+    }
+
+    /// <summary>
+    /// Patches CharaViewCharacterData BEFORE Setup() using Glamourer's automation.json + design files (read-only)
+    /// for ANY previewed gearset (SGE, PCT, DRG, SMN, PLD, WAR, etc.) — preserving the gearset's real weapon whenever
+    /// a preset doesn't override MainHand/OffHand!
+    /// </summary>
+    public bool PatchCharacterDataFromGlamourerAutomation(
+        CharaViewCharacterData* data,
+        string playerName,
+        uint homeWorldId,
+        int gearsetId,
+        uint classJobId,
+        bool useHeadgearOverride,
+        bool hideHeadgearOverride,
+        bool closeVisorOverride,
+        bool weaponDrawn,
+        bool appearanceOnly = false)
+    {
+        GlamourerApplied = false;
+        AppliedDesignCount = 0;
+        if (data == null || string.IsNullOrWhiteSpace(playerName)) return false;
+
+        try
+        {
+            EnsureAutomationCacheLoaded();
+
+            var matchingSets = _automationCache
+                .Where(s => s.Enabled
+                            && string.Equals(s.PlayerName, playerName, StringComparison.OrdinalIgnoreCase)
+                            && (s.HomeWorld == 0 || homeWorldId == 0 || s.HomeWorld == homeWorldId))
+                .OrderByDescending(s => s.Priority)
+                .ToList();
+
+            if (matchingSets.Count == 0)
+                return false;
+
+            var matchedRules = new List<AutomationRule>();
+            foreach (var set in matchingSets)
+            {
+                foreach (var rule in set.Rules)
+                {
+                    if (rule.TypeFlags <= 0) continue;
+                    if (rule.GearsetId >= 0 && rule.GearsetId != gearsetId) continue;
+                    if (!_gameData.IsJobInCategoryRow(rule.JobGroupId, classJobId)) continue;
+                    matchedRules.Add(rule);
+                }
+            }
+
+            if (matchedRules.Count == 0)
+                return false;
+
+            var appliedNames = new List<string>();
+            // Apply bottom-to-top so topmost rules in Glamourer Automation have highest precedence!
+            for (var i = matchedRules.Count - 1; i >= 0; i--)
+            {
+                var rule = matchedRules[i];
+                var design = LoadDesignJson(rule.DesignId);
+                if (design == null) continue;
+
+                // appearanceOnly (Glamour Plate previews): keep only Customizations (bit 2) so face/hair/makeup
+                // designs still show, while the plate's gear is never overridden by a design's equipment.
+                var flags = appearanceOnly ? rule.TypeFlags & 2 : rule.TypeFlags;
+                if (flags == 0) continue;
+                ApplyDesignJsonToCharacterData(data, design, flags, useHeadgearOverride, closeVisorOverride);
+                appliedNames.Add(design["Name"]?.ToString() ?? rule.DesignId.ToString()[..8]);
+            }
+
+            if (appearanceOnly)
+            {
+                AppliedDesignCount = appliedNames.Count;
+                GlamourerApplied = appliedNames.Count > 0;
+                _log.Information($"[Gearlight] Glamourer Pre-Setup Patch (só aparência, Job={classJobId}, GS={gearsetId}): [{string.Join(", ", appliedNames)}]");
+                return GlamourerApplied;
+            }
+
+            if (useHeadgearOverride)
+                data->HeadgearHidden = hideHeadgearOverride;
+            if (closeVisorOverride)
+                data->VisorClosed = true;
+            data->WeaponHidden = !weaponDrawn;
+
+            AppliedDesignCount = appliedNames.Count;
+            GlamourerApplied = appliedNames.Count > 0;
+            _log.Information($"[Gearlight] Glamourer Pre-Setup Patch(Job={classJobId}, GS={gearsetId}): [{string.Join(", ", appliedNames)}] -> MH={data->ItemIds[0]}, Body={data->ItemIds[3]}");
+            return GlamourerApplied;
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, $"[Gearlight] Aviso ao aplicar Glamourer Automation pre-setup para Job={classJobId}");
+            return false;
+        }
+    }
+
+    private static void ApplyDesignJsonToCharacterData(
+        CharaViewCharacterData* data,
+        JObject design,
+        int typeFlags,
+        bool useHeadgearOverride,
+        bool closeVisorOverride)
+    {
+        var itemIds = data->ItemIds;
+        var stain0 = data->ItemStain0Ids;
+        var stain1 = data->ItemStain1Ids;
+
+        // Glamourer ApplicationType bitmask: Armor=1, Customizations=2, Weapons=4, Accessories=8, Meta=16
+        if (design["Equipment"] is JObject eq)
+        {
+            foreach (var (key, slotIdx, reqBit) in EquipmentSlotMap)
+            {
+                if ((typeFlags & reqBit) == 0) continue;
+                if (slotIdx < 0 || slotIdx >= itemIds.Length) continue;
+                if (eq[key] is not JObject slotObj) continue;
+
+                var applyItem = slotObj["Apply"]?.Value<bool>() ?? false;
+                var applyStain = slotObj["ApplyStain"]?.Value<bool>() ?? false;
+
+                if (applyItem)
+                {
+                    var itemId = slotObj["ItemId"]?.Value<ulong>() ?? 0UL;
+                    // For weapons, ONLY override if it's a valid real weapon item ID (skip 0 / Glamourer sentinel 4294966911 so gearset weapon stays as fallback!)
+                    if (slotIdx is 0 or 1)
+                    {
+                        if (itemId > 0 && itemId < 1_000_000)
+                            itemIds[slotIdx] = (uint)itemId;
+                    }
+                    else
+                    {
+                        itemIds[slotIdx] = itemId < 1_000_000 ? (uint)itemId : 0u;
+                    }
+                }
+
+                if (applyStain)
+                {
+                    stain0[slotIdx] = slotObj["Stain"]?.Value<byte>() ?? 0;
+                    stain1[slotIdx] = slotObj["Stain2"]?.Value<byte>() ?? 0;
+                }
+            }
+
+            if ((typeFlags & 16) != 0)
+            {
+                if (!useHeadgearOverride && eq["Hat"] is JObject hatObj && (hatObj["Apply"]?.Value<bool>() ?? false))
+                    data->HeadgearHidden = !(hatObj["Show"]?.Value<bool>() ?? true);
+
+                if (!closeVisorOverride && eq["Visor"] is JObject visorObj && (visorObj["Apply"]?.Value<bool>() ?? false))
+                    data->VisorClosed = visorObj["IsToggled"]?.Value<bool>() ?? false;
+            }
+        }
+
+        // Glasses / Facewear (Bonus)
+        if ((typeFlags & 1) != 0 && design["Bonus"] is JObject bonus && bonus["Glasses"] is JObject glObj)
+        {
+            if (glObj["Apply"]?.Value<bool>() ?? false)
+            {
+                var bonusId = glObj["BonusId"]?.Value<ulong>() ?? 0UL;
+                if (data->GlassesIds.Length > 0 && bonusId < 65535)
+                    data->GlassesIds[0] = (ushort)bonusId;
+            }
+        }
+
+        // CustomizeData (26 bytes)
+        if ((typeFlags & 2) != 0 && design["Customize"] is JObject cust)
+        {
+            var c = (byte*)&data->CustomizeData;
+
+            static void ApplyByte(JObject root, string key, byte* target)
+            {
+                if (root[key] is JObject o && (o["Apply"]?.Value<bool>() ?? false))
+                    *target = o["Value"]?.Value<byte>() ?? *target;
+            }
+
+            static void ApplyBit(JObject root, string key, byte* target, byte mask)
+            {
+                if (root[key] is JObject o && (o["Apply"]?.Value<bool>() ?? false))
+                {
+                    var v = o["Value"]?.Value<int>() ?? 0;
+                    if (v != 0) *target |= mask;
+                    else *target &= (byte)~mask;
+                }
+            }
+
+            static void ApplyLow7(JObject root, string key, byte* target)
+            {
+                if (root[key] is JObject o && (o["Apply"]?.Value<bool>() ?? false))
+                {
+                    var v = (byte)((o["Value"]?.Value<byte>() ?? 0) & 0x7F);
+                    *target = (byte)((*target & 0x80) | v);
+                }
+            }
+
+            ApplyByte(cust, "Race", &c[0]);
+            ApplyByte(cust, "Gender", &c[1]);
+            ApplyByte(cust, "BodyType", &c[2]);
+            ApplyByte(cust, "Height", &c[3]);
+            ApplyByte(cust, "Clan", &c[4]);
+            ApplyByte(cust, "Face", &c[5]);
+            ApplyByte(cust, "Hairstyle", &c[6]);
+            ApplyBit(cust, "Highlights", &c[7], 0x80);
+            ApplyByte(cust, "SkinColor", &c[8]);
+            ApplyByte(cust, "EyeColorRight", &c[9]);
+            ApplyByte(cust, "HairColor", &c[10]);
+            ApplyByte(cust, "HighlightsColor", &c[11]);
+            ApplyBit(cust, "FacialFeature1", &c[12], 0x01);
+            ApplyBit(cust, "FacialFeature2", &c[12], 0x02);
+            ApplyBit(cust, "FacialFeature3", &c[12], 0x04);
+            ApplyBit(cust, "FacialFeature4", &c[12], 0x08);
+            ApplyBit(cust, "FacialFeature5", &c[12], 0x10);
+            ApplyBit(cust, "FacialFeature6", &c[12], 0x20);
+            ApplyBit(cust, "FacialFeature7", &c[12], 0x40);
+            ApplyBit(cust, "LegacyTattoo", &c[12], 0x80);
+            ApplyByte(cust, "TattooColor", &c[13]);
+            ApplyByte(cust, "Eyebrows", &c[14]);
+            ApplyByte(cust, "EyeColorLeft", &c[15]);
+            ApplyLow7(cust, "EyeShape", &c[16]);
+            ApplyBit(cust, "SmallIris", &c[16], 0x80);
+            ApplyByte(cust, "Nose", &c[17]);
+            ApplyByte(cust, "Jaw", &c[18]);
+            ApplyLow7(cust, "Mouth", &c[19]);
+            ApplyBit(cust, "Lipstick", &c[19], 0x80);
+            ApplyByte(cust, "LipColor", &c[20]);
+            ApplyByte(cust, "MuscleMass", &c[21]);
+            ApplyByte(cust, "TailShape", &c[22]);
+            ApplyByte(cust, "BustSize", &c[23]);
+            ApplyLow7(cust, "FacePaint", &c[24]);
+            ApplyBit(cust, "FacePaintReversed", &c[24], 0x80);
+            ApplyByte(cust, "FacePaintColor", &c[25]);
+        }
+    }
+
+    private JObject? LoadDesignJson(Guid designId)
+    {
+        try
+        {
+            var configRoot = _pi.ConfigDirectory.Parent?.FullName;
+            if (string.IsNullOrEmpty(configRoot)) return null;
+
+            var path = Path.Combine(configRoot, "Glamourer", "designs", $"{designId}.json");
+            if (!File.Exists(path)) return null;
+
+            var writeUtc = File.GetLastWriteTimeUtc(path);
+            if (_designFileCache.TryGetValue(designId, out var cached) && cached.LastWriteUtc == writeUtc)
+                return cached.Json;
+
+            var parsed = JObject.Parse(File.ReadAllText(path));
+            _designFileCache[designId] = (writeUtc, parsed);
+            return parsed;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void EnsureAutomationCacheLoaded()
+    {
+        try
+        {
+            var configRoot = _pi.ConfigDirectory.Parent?.FullName;
+            if (string.IsNullOrEmpty(configRoot)) return;
+
+            var autoPath = Path.Combine(configRoot, "Glamourer", "automation.json");
+            if (!File.Exists(autoPath)) return;
+
+            var writeUtc = File.GetLastWriteTimeUtc(autoPath);
+            if (_automationLastWriteUtc != default && writeUtc == _automationLastWriteUtc)
+                return;
+
+            var json = File.ReadAllText(autoPath);
+            var root = JObject.Parse(json);
+            var dataArr = root["Data"] as JArray;
+            if (dataArr == null)
+            {
+                GlamourerWarning = Loc.T("formato do automation.json do Glamourer não reconhecido (atualização do Glamourer?)");
+                _automationLastWriteUtc = writeUtc;
+                _automationCache = new List<AutomationSetEntry>();
+                _log.Warning($"[Gearlight] {GlamourerWarning}");
+                return;
+            }
+            var parsed = new List<AutomationSetEntry>();
+
+            if (dataArr != null)
+            {
+                foreach (var token in dataArr)
+                {
+                    if (token is not JObject setObj) continue;
+                    var ident = setObj["Identifier"] as JObject;
+                    var playerName = ident?["PlayerName"]?.ToString() ?? string.Empty;
+                    var homeWorld = ident?["HomeWorld"]?.Value<uint>() ?? 0u;
+                    var enabled = setObj["Enabled"]?.Value<bool>() ?? false;
+                    var priority = setObj["Priority"]?.Value<int>() ?? 0;
+                    var name = setObj["Name"]?.ToString() ?? string.Empty;
+
+                    var rules = new List<AutomationRule>();
+                    if (setObj["Designs"] is JArray designsArr)
+                    {
+                        foreach (var dt in designsArr)
+                        {
+                            if (dt is not JObject dObj) continue;
+                            var guidStr = dObj["Design"]?.ToString();
+                            if (string.IsNullOrWhiteSpace(guidStr) || !Guid.TryParse(guidStr, out var guid))
+                                continue;
+
+                            var typeFlags = dObj["Type"]?.Value<int>() ?? 0;
+                            var cond = dObj["Conditions"] as JObject;
+                            var gsId = cond?["Gearset"]?.Value<int>() ?? -1;
+                            var jobGroup = cond?["JobGroup"]?.Value<uint>() ?? 1u;
+
+                            rules.Add(new AutomationRule(guid, typeFlags, gsId, jobGroup));
+                        }
+                    }
+
+                    parsed.Add(new AutomationSetEntry(name, playerName, homeWorld, enabled, priority, rules));
+                }
+            }
+
+            _automationCache = parsed;
+            _automationLastWriteUtc = writeUtc;
+            GlamourerWarning = null;
+            _log.Information($"[Gearlight] Glamourer automation.json carregado ({parsed.Count} sets, {parsed.Sum(s => s.Rules.Count)} regras).");
+        }
+        catch (Exception ex)
+        {
+            GlamourerWarning = Loc.T("não foi possível ler o automation.json do Glamourer");
+            _log.Warning(ex, "[Gearlight] Falha ao ler Glamourer automation.json");
+        }
+    }
+
+    public string GetModsStatusSummary()
+    {
+        var parts = new List<string>(2);
+        if (!string.IsNullOrEmpty(PenumbraCollectionName))
+            parts.Add($"Penumbra({PenumbraCollectionName})");
+        if (GlamourerApplied)
+            parts.Add(AppliedDesignCount > 1 ? $"Glamourer({AppliedDesignCount})" : "Glamourer");
+        if (_customizePlus.Applied)
+            parts.Add("Customize+");
+        return parts.Count == 0 ? "Nativo" : string.Join(" + ", parts);
+    }
+
+    public void Dispose()
+    {
+        _customizePlus.Clear();
+    }
+}

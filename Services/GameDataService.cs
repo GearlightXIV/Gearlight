@@ -1,0 +1,2115 @@
+using Gearlight.Localization;
+using System.Numerics;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+using Lumina.Excel;
+using Lumina.Excel.Sheets;
+
+namespace Gearlight.Services;
+
+public enum JobRoleCategory
+{
+    All = 0,
+    Tank = 1,
+    Healer = 2,
+    Dps = 3,
+    CrafterGatherer = 4,
+}
+
+public sealed record GearsetInfo(
+    int Id,
+    string Name,
+    byte ClassJobId,
+    string JobAbbreviation,
+    string JobName,
+    int JobLevel,
+    short ItemLevel,
+    uint JobIconId,
+    JobRoleCategory Role,
+    byte GlamourPlateLink,
+    bool IsEquipped,
+    bool HeadgearVisible,
+    bool WeaponsVisible,
+    bool VisorEnabled,
+    List<GearSlotInfo> Slots,
+    ushort GlassesId0,
+    ushort GlassesId1);
+
+public sealed record GearSlotInfo(
+    int SlotIndex,
+    string SlotName,
+    uint ItemId,
+    bool IsHq,
+    string ItemName,
+    uint IconId,
+    uint ItemLevel,
+    byte Rarity,
+    uint GlamourId,
+    string? GlamourName,
+    byte Stain0Id,
+    string? Stain0Name,
+    Vector4? Stain0Color,
+    byte Stain1Id,
+    string? Stain1Name,
+    Vector4? Stain1Color,
+    List<MateriaInfo> Materias,
+    List<StatLine> BaseStats,
+    ushort Condition,
+    ushort Spiritbond,
+    bool IsMissing);
+
+public sealed record MateriaInfo(string Name, string StatName, int Value, bool IsOvermeld, uint ItemId = 0);
+public sealed record StatLine(string Name, int Value);
+
+public sealed record StainOption(byte Id, string Name, Vector4 Color, byte Shade, byte SubOrder);
+public sealed record PoseOption(ushort RowId, string Name, byte Category, bool IsBattleRelated, uint IconId = 0);
+public sealed record ExpressionOption(byte RowId, string Name, uint IconId = 0);
+public sealed record BannerBgOption(ushort RowId, string Name, uint ImageIconId);
+public sealed record RegionBgOption(ushort RowId, string Name, string TexPath);
+public sealed record CharaCardBgOption(ushort RowId, string Name, uint ImageIconId);
+public sealed record JobExpInfo(int Level, int MaxLevel, bool CanGainExp, int CurrentExp, int ExpToNext, uint RestedExp);
+
+public sealed record RepairSlotStatus(
+    int SlotIndex,
+    string SlotName,
+    uint ItemId,
+    string ItemName,
+    uint IconId,
+    byte Rarity,
+    int ConditionPct,
+    bool NeedsRepair,
+    uint DarkMatterItemId,
+    string DarkMatterName,
+    int DarkMatterOwned,
+    string RepairJobAbbr,
+    int RequiredJobLevel,
+    int PlayerJobLevel,
+    bool CanSelfRepair);
+
+public sealed record InventoryMateriaOption(
+    uint ItemId,
+    string Name,
+    uint IconId,
+    ushort MateriaId,
+    byte Grade,
+    string StatName,
+    int StatValue,
+    uint RequiredItemLevel,
+    int Quantity,
+    bool IsOvermeldRestricted);
+
+public sealed record SlotMeldCapabilities(
+    int SafeSlots,
+    int MaxSlots,
+    bool AllowsOvermeld,
+    uint ItemLevel,
+    int CurrentMateriaCount,
+    bool CanMeldMore);
+
+public sealed record GlamourPlateSlotPreview(
+    int SlotIdx,
+    uint ItemId,
+    string ItemName,
+    uint IconId,
+    byte Stain0Id,
+    Vector4? Stain0Color,
+    byte Stain1Id,
+    Vector4? Stain1Color);
+
+public sealed record GlamourPlateInfo(
+    byte PlateNumber,
+    bool ItemsLoaded,
+    List<GlamourPlateSlotPreview> Items);
+
+public sealed record EmoteTimelineOption(
+    ushort TimelineId,
+    string Name,
+    string Command,
+    uint IconId = 0,
+    uint EmoteId = 0);
+
+/// <summary>Facial expression emote (/smile, /grin...): played on its own ActionTimeline slot so it layers over any body pose.</summary>
+public sealed record FacialEmoteOption(
+    ushort TimelineId,
+    byte Slot,
+    string Name,
+    string Command,
+    uint IconId = 0);
+
+public sealed record PlayerProfileInfo(
+    string Name,
+    string HomeWorld,
+    ushort TitleId,
+    string Title,
+    bool TitleIsPrefix,
+    string FreeCompanyTag,
+    string RaceName,
+    string TribeName,
+    string GuardianName,
+    uint GuardianIconId,
+    byte BirthMonth,
+    byte BirthDay,
+    string StartTownName,
+    uint StartTownIconId,
+    byte GrandCompanyId,
+    string GrandCompanyName,
+    byte GrandCompanyRank,
+    string GrandCompanyRankName,
+    uint GrandCompanyRankIconId,
+    short PlayerCommendations,
+    bool IsMentor,
+    bool IsBattleMentor,
+    bool IsTradeMentor);
+
+public sealed record TribeReputationInfo(
+    byte TribeId,
+    string Name,
+    uint IconId,
+    byte Rank,
+    byte MaxRank,
+    string RankName,
+    ushort CurrentReputation,
+    ushort NeededReputation,
+    string ExpansionName,
+    byte ExpansionId,
+    byte DisplayOrder,
+    bool IsUnlocked);
+
+public sealed record CharacterStatsSnapshot(
+    string Name,
+    string WorldName,
+    uint ClassJobId,
+    string JobName,
+    string JobAbbreviation,
+    int Level,
+    int AverageItemLevel,
+    int Hp,
+    int Mp,
+    int Strength,
+    int Dexterity,
+    int Vitality,
+    int Intelligence,
+    int Mind,
+    int CriticalHit,
+    int DirectHit,
+    int Determination,
+    int SkillSpeed,
+    int SpellSpeed,
+    int Tenacity,
+    int Piety,
+    int Defense,
+    int MagicDefense,
+    int Craftsmanship,
+    int Control,
+    int Gathering,
+    int Perception);
+
+public sealed class GameDataService
+{
+    private readonly IDataManager _dataManager;
+    private readonly IPlayerState _playerState;
+    private readonly IObjectTable _objectTable;
+    private readonly IPluginLog _log;
+
+    private readonly ExcelSheet<Item>? _items;
+    private readonly ExcelSheet<ClassJob>? _classJobs;
+    private readonly ExcelSheet<ClassJobCategory>? _classJobCategories;
+    private readonly ExcelSheet<Stain>? _stains;
+    private readonly ExcelSheet<BaseParam>? _baseParams;
+    private readonly ExcelSheet<Materia>? _materias;
+    private readonly ExcelSheet<BannerTimeline>? _bannerTimelines;
+    private readonly ExcelSheet<BannerBg>? _bannerBgs;
+    private readonly ExcelSheet<BannerFacial>? _bannerFacials;
+    private readonly ExcelSheet<LoadingImage>? _loadingImages;
+    private readonly ExcelSheet<TerritoryType>? _territories;
+    private readonly ExcelSheet<CharaCardBase>? _charaCardBases;
+    private readonly ExcelSheet<ParamGrow>? _paramGrow;
+    private readonly ExcelSheet<Lumina.Excel.Sheets.Action>? _actions;
+    private readonly ExcelSheet<Emote>? _emotes;
+    private readonly ExcelSheet<ActionTimeline>? _actionTimelines;
+    private readonly ExcelSheet<Title>? _titles;
+    private readonly ExcelSheet<BeastTribe>? _beastTribes;
+    private readonly ExcelSheet<BeastReputationRank>? _beastRanks;
+    private readonly ExcelSheet<GrandCompanyRank>? _gcRanks;
+
+    public List<ExpressionOption> Expressions { get; } = new();
+    public List<BannerBgOption> BannerBackgrounds { get; } = new();
+    public List<RegionBgOption> RegionBackgrounds { get; } = new();
+    public List<CharaCardBgOption> CharaCardBackgrounds { get; } = new();
+    public List<EmoteTimelineOption> EmoteTimelines { get; } = new();
+    public List<FacialEmoteOption> FacialEmotes { get; } = new();
+    private readonly Dictionary<ushort, uint> _emoteIdByTimeline = new();
+
+    /// <summary>Emote row for a body emote's loop ActionTimeline (saved preferences store the timeline id).</summary>
+    public uint GetEmoteIdForTimeline(ushort timelineId) => _emoteIdByTimeline.TryGetValue(timelineId, out var id) ? id : 0u;
+    private const uint ExpressionsEmoteCategory = 3;
+
+    private readonly Dictionary<uint, List<PoseOption>> _poseCache = new();
+    private readonly Dictionary<uint, ushort> _defaultBattlePoseCache = new();
+    private readonly Dictionary<uint, (ushort MateriaId, byte Grade, string StatName, int Value, uint IconId, uint RequiredIlvl)> _materiaByItemId = new();
+
+    public static readonly string[] SlotNames =
+    [
+        "Arma Principal",
+        "Arma Secundária",
+        "Cabeça",
+        "Peito",
+        "Mãos",
+        "Cinto",
+        "Pernas",
+        "Pés",
+        "Brincos",
+        "Colar",
+        "Pulseira",
+        "Anel Dir.",
+        "Anel Esq.",
+        "Pedra de Alma",
+    ];
+
+    // Display order skipping Belt (index 5)
+    public static readonly int[] VisibleSlotIndices = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13];
+
+    public GameDataService(IDataManager dataManager, IPlayerState playerState, IObjectTable objectTable, IPluginLog log)
+    {
+        _dataManager = dataManager;
+        _playerState = playerState;
+        _objectTable = objectTable;
+        _log = log;
+
+        _items = _dataManager.GetExcelSheet<Item>();
+        _classJobs = _dataManager.GetExcelSheet<ClassJob>();
+        _classJobCategories = _dataManager.GetExcelSheet<ClassJobCategory>();
+        _stains = _dataManager.GetExcelSheet<Stain>();
+        _baseParams = _dataManager.GetExcelSheet<BaseParam>();
+        _materias = _dataManager.GetExcelSheet<Materia>();
+        _bannerTimelines = _dataManager.GetExcelSheet<BannerTimeline>();
+        _bannerBgs = _dataManager.GetExcelSheet<BannerBg>();
+        _bannerFacials = _dataManager.GetExcelSheet<BannerFacial>();
+        _loadingImages = _dataManager.GetExcelSheet<LoadingImage>();
+        _territories = _dataManager.GetExcelSheet<TerritoryType>();
+        _charaCardBases = _dataManager.GetExcelSheet<CharaCardBase>();
+        _paramGrow = _dataManager.GetExcelSheet<ParamGrow>();
+        _actions = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>();
+        _emotes = _dataManager.GetExcelSheet<Emote>();
+        _actionTimelines = _dataManager.GetExcelSheet<ActionTimeline>();
+        _titles = _dataManager.GetExcelSheet<Title>();
+        _beastTribes = _dataManager.GetExcelSheet<BeastTribe>();
+        _beastRanks = _dataManager.GetExcelSheet<BeastReputationRank>();
+        _gcRanks = _dataManager.GetExcelSheet<GrandCompanyRank>();
+
+        LoadStaticOptions();
+    }
+
+    private static readonly Dictionary<uint, string> CuratedRegionNames = new()
+    {
+        [3] = "Gridania & Black Shroud",
+        [2] = "Limsa Lominsa & La Noscea",
+        [4] = "Ul'dah & Thanalan",
+        [5] = "Coerthas & Ishgard",
+        [6] = "Mor Dhona & Crystal Tower",
+        [7] = "The Sea of Clouds & Azys Lla",
+        [8] = "Dravania & Churning Mists",
+        [9] = "Gyr Abania & Rhalgr's Reach",
+        [10] = "The Ruby Sea & Yanxia",
+        [11] = "Kugane",
+        [12] = "Ala Mhigo & The Lochs",
+        [13] = "Lakeland & Grand Cosmos",
+        [14] = "Kholusia & Mt. Gulg",
+        [15] = "Amh Araeng",
+        [16] = "Il Mheg",
+        [17] = "The Rak'tika Greatwood",
+        [18] = "The Tempest & Amaurot",
+        [19] = "The Crystarium",
+        [20] = "Eulmore",
+        [21] = "Garlemald",
+        [22] = "Old Sharlayan",
+        [23] = "Thavnair",
+        [24] = "Radz-at-Han",
+        [25] = "Labyrinthos & Mothercrystal",
+        [26] = "Mare Lamentorum (Lua)",
+        [27] = "Elpis",
+        [28] = "Ultima Thule",
+        [29] = "Urqopacha",
+        [30] = "Kozama'uka",
+        [31] = "Yak T'el",
+        [32] = "Shaaloani",
+        [33] = "Heritage Found",
+        [34] = "Living Memory & Alexandria",
+        [35] = "Tuliyollal",
+        [36] = "Solution Nine",
+        [37] = "Jeuno & Occult Crescent",
+        [1] = "Eorzea Clássica",
+    };
+
+    private void LoadStaticOptions()
+    {
+        Expressions.Add(new ExpressionOption(0, "Padrão (Neutra)")); // pt-BR key, translated at display time
+        if (_bannerFacials != null)
+        {
+            foreach (var row in _bannerFacials)
+            {
+                if (row.RowId == 0) continue;
+                var emoteName = row.Emote.ValueNullable?.Name.ExtractText();
+                if (string.IsNullOrWhiteSpace(emoteName)) continue;
+                if (row.RowId <= byte.MaxValue)
+                {
+                    Expressions.Add(new ExpressionOption((byte)row.RowId, emoteName, row.Emote.ValueNullable?.Icon ?? 0u));
+                }
+            }
+        }
+
+        if (_bannerBgs != null)
+        {
+            foreach (var row in _bannerBgs)
+            {
+                if (row.RowId == 0 || row.Image <= 0) continue;
+                var name = row.Name.ExtractText();
+                if (string.IsNullOrWhiteSpace(name))
+                    name = Loc.T("Cenário #{0}", row.RowId);
+                BannerBackgrounds.Add(new BannerBgOption((ushort)row.RowId, name, (uint)row.Image));
+            }
+        }
+
+        if (_loadingImages != null)
+        {
+            // Fallback zone names from TerritoryType for any future patch LoadingImages
+            var fallbackNames = new Dictionary<uint, string>();
+            if (_territories != null)
+            {
+                foreach (var tt in _territories)
+                {
+                    var liId = tt.LoadingImage.RowId;
+                    if (liId == 0 || fallbackNames.ContainsKey(liId)) continue;
+                    var place = tt.PlaceName.ValueNullable?.Name.ExtractText();
+                    var region = tt.PlaceNameRegion.ValueNullable?.Name.ExtractText();
+                    var best = !string.IsNullOrWhiteSpace(place) ? place : region;
+                    if (!string.IsNullOrWhiteSpace(best))
+                        fallbackNames[liId] = best;
+                }
+            }
+
+            foreach (var row in _loadingImages)
+            {
+                var fn = row.FileName.ExtractText();
+                if (string.IsNullOrWhiteSpace(fn)) continue;
+
+                var stdPath = $"ui/loadingimage/{fn}.tex";
+                var hrPath = $"ui/loadingimage/{fn}_hr1.tex";
+                // Prefer standard 1920x1080 .tex first (4x faster decode than 4K _hr1, identically sharp at 896x960!)
+                var texPath = _dataManager.FileExists(stdPath) ? stdPath
+                            : _dataManager.FileExists(hrPath) ? hrPath
+                            : string.Empty;
+                if (string.IsNullOrEmpty(texPath)) continue;
+
+                var label = CuratedRegionNames.TryGetValue(row.RowId, out var curated)
+                    ? Loc.T(curated)
+                    : fallbackNames.TryGetValue(row.RowId, out var fb) ? fb : Loc.T("Região #{0}", row.RowId);
+
+                RegionBackgrounds.Add(new RegionBgOption((ushort)row.RowId, label, texPath));
+            }
+
+            // Order nicely from iconic regions (Gridania/Limsa/Ul'dah/Ishgard -> Expansions)
+            RegionBackgrounds.Sort((a, b) => a.RowId.CompareTo(b.RowId));
+        }
+
+        if (_charaCardBases != null)
+        {
+            foreach (var row in _charaCardBases)
+            {
+                if (row.RowId == 0 || row.Image <= 0) continue;
+                var name = row.Name.ExtractText();
+                if (string.IsNullOrWhiteSpace(name))
+                    name = Loc.T("Placa #{0}", row.RowId);
+                CharaCardBackgrounds.Add(new CharaCardBgOption((ushort)row.RowId, name, (uint)row.Image));
+            }
+        }
+
+        if (_materias != null && _items != null)
+        {
+            foreach (var row in _materias)
+            {
+                if (row.RowId == 0) continue;
+                var statName = row.BaseParam.ValueNullable?.Name.ExtractText() ?? "Stat";
+                for (byte g = 0; g < row.Item.Count && g < row.Value.Count; g++)
+                {
+                    var matItemId = row.Item[g].RowId;
+                    if (matItemId == 0) continue;
+                    var itemRow = _items.GetRowOrDefault(matItemId);
+                    if (!itemRow.HasValue) continue;
+                    _materiaByItemId[matItemId] = (
+                        (ushort)row.RowId,
+                        g,
+                        statName,
+                        row.Value[g],
+                        (uint)itemRow.Value.Icon,
+                        itemRow.Value.LevelItem.RowId);
+                }
+            }
+        }
+
+        if (_emotes != null)
+        {
+            var seenEmotes = new HashSet<ushort>();
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in _emotes)
+            {
+                if (row.RowId == 0) continue;
+                var name = row.Name.ExtractText();
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                if (row.ActionTimeline.Count == 0) continue;
+                // Rows without an icon are internal variants (e.g. the extra "Change Pose" rows) that players never
+                // see in the emote list; same-name duplicates are skipped too.
+                if (row.Icon == 0) continue;
+                if (!seenNames.Add(name)) continue;
+                var cmd = row.TextCommand.ValueNullable?.Command.ExtractText() ?? string.Empty;
+
+                // EmoteCategory 3 = "Expressions" (/smile, /grin, /pout...): facial timelines on their own slot.
+                // Applying them through BaseOverride (body slot) does nothing visible, so they get their own list.
+                if (row.EmoteCategory.RowId == ExpressionsEmoteCategory)
+                {
+                    ushort faceTl = 0;
+                    for (var i = 0; i < row.ActionTimeline.Count && faceTl == 0; i++)
+                        faceTl = (ushort)row.ActionTimeline[i].RowId;
+                    if (faceTl == 0 || !seenEmotes.Add(faceTl)) continue;
+                    var slot = _actionTimelines?.GetRowOrDefault(faceTl)?.Slot ?? (byte)0;
+                    FacialEmotes.Add(new FacialEmoteOption(faceTl, slot, name, cmd, row.Icon));
+                    continue;
+                }
+
+                var tlId = (ushort)row.ActionTimeline[0].RowId;
+                if (tlId == 0 || !seenEmotes.Add(tlId)) continue;
+                EmoteTimelines.Add(new EmoteTimelineOption(tlId, name, cmd, row.Icon, row.RowId));
+                _emoteIdByTimeline[tlId] = row.RowId;
+            }
+            EmoteTimelines.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            var vfxScan = EmoteTimelines.Select(e => e.TimelineId).ToList();
+            Task.Run(() => ScanEmoteVfx(vfxScan));
+            FacialEmotes.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private Dictionary<uint, ushort>? _bannerPoseByEmote;
+
+    /// <summary>
+    /// Portrait pose (BannerTimeline, type 11 = emote) that plays this emote, or 0. Most body emotes have one (224 of
+    /// 268); played through SetPose the portrait system loops them natively, without fighting the emote controller.
+    /// </summary>
+    public ushort GetBannerPoseForEmote(uint emoteId)
+    {
+        if (_bannerPoseByEmote == null)
+        {
+            _bannerPoseByEmote = new Dictionary<uint, ushort>();
+            if (_bannerTimelines != null)
+                foreach (var row in _bannerTimelines)
+                    if (row.Type == 11 && row.AdditionalData.RowId != 0)
+                        _bannerPoseByEmote.TryAdd(row.AdditionalData.RowId, (ushort)row.RowId);
+        }
+        return _bannerPoseByEmote.TryGetValue(emoteId, out var pose) ? pose : (ushort)0;
+    }
+
+    private readonly Dictionary<ushort, HashSet<ushort>> _emoteTimelineSets = new();
+
+    /// <summary>
+    /// Every ActionTimeline an emote can put on the body (loop, intro, sitting/ground variants...), keyed by its main
+    /// (loop) timeline. Used to tell "our emote is playing" apart from another emote the game fell back to.
+    /// </summary>
+    public HashSet<ushort> GetEmoteTimelineSet(ushort mainTimelineId)
+    {
+        if (_emoteTimelineSets.TryGetValue(mainTimelineId, out var set)) return set;
+        set = new HashSet<ushort> { mainTimelineId };
+        var emoteId = GetEmoteIdForTimeline(mainTimelineId);
+        if (emoteId != 0 && _emotes?.GetRowOrDefault(emoteId) is { } row)
+            for (var i = 0; i < row.ActionTimeline.Count; i++)
+                if (row.ActionTimeline[i].RowId != 0) set.Add((ushort)row.ActionTimeline[i].RowId);
+        _emoteTimelineSets[mainTimelineId] = set;
+        return set;
+    }
+
+    private volatile HashSet<ushort> _emotesWithVfx = new();
+
+    /// <summary>True when the emote's timelines spawn visual effects (which the 3D stage can't show).</summary>
+    public bool EmoteHasVfx(ushort mainTimelineId) => _emotesWithVfx.Contains(mainTimelineId);
+
+    /// <summary>
+    /// Background scan: an emote has VFX when its action timeline (.tmb) or animation (.pap, with its embedded
+    /// timeline; Hyur midlander male as the reference skeleton) contains a C012 "VFX" node.
+    /// </summary>
+    private void ScanEmoteVfx(List<ushort> mainTimelines)
+    {
+        try
+        {
+            var marker = "C012"u8.ToArray();
+            var result = new HashSet<ushort>();
+            foreach (var main in mainTimelines)
+            {
+                // own list (not the main-thread GetEmoteTimelineSet cache): this runs on a worker thread
+                var timelines = new List<uint> { main };
+                var emoteId = _emoteIdByTimeline.TryGetValue(main, out var eid) ? eid : 0u;
+                if (emoteId != 0 && _emotes?.GetRowOrDefault(emoteId) is { } row)
+                    for (var i = 0; i < row.ActionTimeline.Count; i++)
+                        if (row.ActionTimeline[i].RowId != 0) timelines.Add(row.ActionTimeline[i].RowId);
+                foreach (var tl in timelines.Distinct())
+                {
+                    var key = GetActionTimelineKey(tl);
+                    if (key == "?" || string.IsNullOrEmpty(key)) continue;
+                    var hit = false;
+                    foreach (var path in new[] { $"chara/action/{key}.tmb", $"chara/human/c0101/animation/a0001/bt_common/{key}.pap" })
+                    {
+                        var data = _dataManager.GetFile(path)?.Data;
+                        if (data != null && data.AsSpan().IndexOf(marker) >= 0) { hit = true; break; }
+                    }
+                    if (hit) { result.Add(main); break; }
+                }
+            }
+            _emotesWithVfx = result;
+            _log.Debug($"[Gearlight] Emotes com efeitos visuais: {result.Count}/{mainTimelines.Count}");
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Falha ao detectar emotes com efeitos visuais");
+        }
+    }
+
+    public string GetActionTimelineKey(uint timelineId) =>
+        _actionTimelines?.GetRowOrDefault(timelineId)?.Key.ExtractText() ?? "?";
+
+    public ushort GetLoadingImageIdForTerritory(uint territoryTypeId)
+    {
+        if (territoryTypeId == 0 || _territories == null) return 0;
+        var tt = _territories.GetRowOrDefault(territoryTypeId);
+        if (!tt.HasValue) return 0;
+        var liId = tt.Value.LoadingImage.RowId;
+        if (liId == 0 || !RegionBackgrounds.Any(r => r.RowId == liId)) return 0;
+        return (ushort)liId;
+    }
+
+    public string GetRegionNameById(ushort regionId)
+    {
+        return RegionBackgrounds.FirstOrDefault(r => r.RowId == regionId)?.Name ?? Loc.T("Região #{0}", regionId);
+    }
+
+    public unsafe JobExpInfo? GetJobExpInfo(uint classJobId)
+    {
+        if (classJobId == 0) return null;
+        var ps = PlayerState.Instance();
+        if (ps == null) return null;
+
+        var level = ps->GetClassJobLevel((int)classJobId, false);
+        var cjRow = _classJobs?.GetRowOrDefault(classJobId);
+        var isLimited = cjRow?.IsLimitedJob ?? false;
+        var maxLevel = isLimited ? 80 : (ps->MaxLevel > 0 ? (int)ps->MaxLevel : 100);
+
+        if (level <= 0 || level >= maxLevel)
+        {
+            return new JobExpInfo(level, maxLevel, false, 0, 0, ps->BaseRestedExperience);
+        }
+
+        var expIdx = cjRow?.ExpArrayIndex ?? -1;
+        var currentExp = expIdx >= 0 && expIdx < ps->ClassJobExperience.Length
+            ? ps->ClassJobExperience[expIdx]
+            : 0;
+        var expToNext = _paramGrow?.GetRowOrDefault((uint)level)?.ExpToNext ?? 0;
+
+        if (expToNext <= 0)
+        {
+            return new JobExpInfo(level, maxLevel, false, 0, 0, ps->BaseRestedExperience);
+        }
+
+        return new JobExpInfo(level, maxLevel, true, Math.Max(0, currentExp), expToNext, ps->BaseRestedExperience);
+    }
+
+    public static JobRoleCategory GetRoleCategory(uint classJobId, byte role)
+    {
+        // DoH (8..15) and DoL (16..18)
+        if (classJobId is >= 8 and <= 18)
+            return JobRoleCategory.CrafterGatherer;
+
+        return role switch
+        {
+            1 => JobRoleCategory.Tank,
+            4 => JobRoleCategory.Healer,
+            2 or 3 => JobRoleCategory.Dps,
+            _ => JobRoleCategory.CrafterGatherer,
+        };
+    }
+
+    private static readonly (InventoryType Type, string Label)[] OwnedContainers =
+    [
+        (InventoryType.EquippedItems, "Equipado"),
+        (InventoryType.Inventory1, "Inventário"), (InventoryType.Inventory2, "Inventário"),
+        (InventoryType.Inventory3, "Inventário"), (InventoryType.Inventory4, "Inventário"),
+        (InventoryType.ArmoryMainHand, "Armoury Chest"), (InventoryType.ArmoryOffHand, "Armoury Chest"),
+        (InventoryType.ArmoryHead, "Armoury Chest"), (InventoryType.ArmoryBody, "Armoury Chest"),
+        (InventoryType.ArmoryHands, "Armoury Chest"), (InventoryType.ArmoryLegs, "Armoury Chest"),
+        (InventoryType.ArmoryFeets, "Armoury Chest"), (InventoryType.ArmoryEar, "Armoury Chest"),
+        (InventoryType.ArmoryNeck, "Armoury Chest"), (InventoryType.ArmoryWrist, "Armoury Chest"),
+        (InventoryType.ArmoryRings, "Armoury Chest"),
+        (InventoryType.SaddleBag1, "Saddlebag"), (InventoryType.SaddleBag2, "Saddlebag"),
+        (InventoryType.PremiumSaddleBag1, "Saddlebag"), (InventoryType.PremiumSaddleBag2, "Saddlebag"),
+        (InventoryType.RetainerPage1, "Retainer"), (InventoryType.RetainerPage2, "Retainer"),
+        (InventoryType.RetainerPage3, "Retainer"), (InventoryType.RetainerPage4, "Retainer"),
+        (InventoryType.RetainerPage5, "Retainer"), (InventoryType.RetainerPage6, "Retainer"),
+        (InventoryType.RetainerPage7, "Retainer"), (InventoryType.RetainerEquippedItems, "Retainer"),
+    ];
+
+    private Dictionary<uint, uint>? _cabinetByItem;
+    private readonly Dictionary<uint, List<string>> _locationCache = new();
+    private DateTime _locationCacheAt = DateTime.MinValue;
+
+    /// <summary>
+    /// Where the player has this item (localized labels, distinct): equipped, inventory, Armoury Chest, saddlebag,
+    /// the last opened retainer, Glamour Dresser and Armoire. Saddlebag / retainer / dresser are only known after the
+    /// game loaded them this session (opened once). Cached for a second. Main thread.
+    /// </summary>
+    public unsafe List<string> FindItemLocations(uint itemId)
+    {
+        if (DateTime.UtcNow - _locationCacheAt > TimeSpan.FromSeconds(1))
+        {
+            _locationCache.Clear();
+            _locationCacheAt = DateTime.UtcNow;
+        }
+        if (_locationCache.TryGetValue(itemId, out var cached)) return cached;
+
+        var labels = new List<string>();
+        void Add(string label)
+        {
+            var l = Loc.T(label);
+            if (!labels.Contains(l)) labels.Add(l);
+        }
+
+        try
+        {
+            var inv = InventoryManager.Instance();
+            if (inv != null && itemId > 0)
+            {
+                foreach (var (type, label) in OwnedContainers)
+                {
+                    var c = inv->GetInventoryContainer(type);
+                    if (c == null || !c->IsLoaded) continue;
+                    for (var i = 0; i < c->Size; i++)
+                    {
+                        var slot = c->GetInventorySlot(i);
+                        if (slot != null && slot->ItemId % 1_000_000 == itemId)
+                        {
+                            Add(label);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            var mirage = MirageManager.Instance();
+            if (mirage != null)
+                foreach (var id in mirage->PrismBoxItemIds)
+                    if (id != 0 && id % 500_000 == itemId)
+                    {
+                        Add("Glamour Dresser");
+                        break;
+                    }
+
+            if (_cabinetByItem == null)
+            {
+                _cabinetByItem = new Dictionary<uint, uint>();
+                var cabinet = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Cabinet>();
+                if (cabinet != null)
+                    foreach (var row in cabinet)
+                        if (row.Item.RowId != 0) _cabinetByItem[row.Item.RowId] = row.RowId;
+            }
+            var ui = UIState.Instance();
+            if (ui != null && _cabinetByItem.TryGetValue(itemId, out var cabinetId)
+                && ui->Cabinet.IsCabinetLoaded() && ui->Cabinet.IsItemInCabinet(cabinetId))
+                Add("Armoire");
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Item location lookup failed.");
+        }
+
+        _locationCache[itemId] = labels;
+        return labels;
+    }
+
+    /// <summary>Raw BGRA pixels of an icon (hi-res when available), or null. Also called from a background thread (IconCutoutCache template).</summary>
+    public (byte[] Bgra, int Width, int Height)? GetIconPixels(uint iconId)
+    {
+        if (iconId == 0) return null;
+        var folder = iconId / 1000 * 1000;
+        var tex = _dataManager.GetFile<Lumina.Data.Files.TexFile>($"ui/icon/{folder:D6}/{iconId:D6}_hr1.tex")
+                  ?? _dataManager.GetFile<Lumina.Data.Files.TexFile>($"ui/icon/{folder:D6}/{iconId:D6}.tex");
+        if (tex == null) return null;
+        int w = tex.Header.Width, h = tex.Header.Height;
+        var px = tex.ImageData;
+        if (w <= 0 || h <= 0 || px == null || px.Length < w * h * 4) return null;
+        return (px, w, h);
+    }
+
+    private readonly Dictionary<uint, uint> _jobEmblemCache = new();
+
+    /// <summary>
+    /// Job "emblem" icon: the job's Soul Crystal; classes without one (base classes, crafters, gatherers) use their
+    /// starting main-hand weapon/tool instead. 0 when nothing is available.
+    /// </summary>
+    public uint GetJobEmblemIcon(uint classJobId)
+    {
+        if (_jobEmblemCache.TryGetValue(classJobId, out var cached)) return cached;
+        uint icon = 0;
+        var row = _classJobs?.GetRowOrDefault(classJobId);
+        if (row is { } cj)
+        {
+            icon = cj.ItemSoulCrystal.ValueNullable?.Icon ?? 0;
+            if (icon == 0) icon = cj.ItemStartingWeaponMainHand.ValueNullable?.Icon ?? 0;
+        }
+        _jobEmblemCache[classJobId] = icon;
+        return icon;
+    }
+
+    /// <summary>Signature accent color per job (identity in the Jobs list); falls back to the role color.</summary>
+    public static Vector4 GetJobColor(uint classJobId, JobRoleCategory role)
+    {
+        Vector3? c = classJobId switch
+        {
+            1 or 19 => new(0.55f, 0.78f, 1.00f),  // Gladiator / Paladin — azure
+            3 or 21 => new(0.88f, 0.28f, 0.22f),  // Marauder / Warrior — crimson
+            32 => new(0.70f, 0.24f, 0.56f),       // Dark Knight — dark magenta
+            37 => new(0.32f, 0.74f, 0.80f),       // Gunbreaker — steel teal
+            6 or 24 => new(0.82f, 0.96f, 0.72f),  // Conjurer / White Mage — white-green
+            28 => new(0.36f, 0.82f, 0.72f),       // Scholar — teal
+            33 => new(0.98f, 0.82f, 0.40f),       // Astrologian — gold
+            40 => new(0.45f, 0.86f, 0.98f),       // Sage — cyan
+            2 or 20 => new(0.98f, 0.62f, 0.24f),  // Pugilist / Monk — orange
+            4 or 22 => new(0.44f, 0.52f, 0.98f),  // Lancer / Dragoon — indigo
+            29 or 30 => new(0.86f, 0.24f, 0.40f), // Rogue / Ninja — crimson pink
+            34 => new(0.96f, 0.40f, 0.26f),       // Samurai — vermilion
+            39 => new(0.64f, 0.36f, 0.90f),       // Reaper — purple
+            41 => new(0.44f, 0.84f, 0.40f),       // Viper — serpent green
+            5 or 23 => new(0.64f, 0.84f, 0.34f),  // Archer / Bard — leaf green
+            31 => new(0.82f, 0.68f, 0.40f),       // Machinist — brass
+            38 => new(0.98f, 0.56f, 0.72f),       // Dancer — rose
+            7 or 25 => new(0.60f, 0.40f, 0.94f),  // Thaumaturge / Black Mage — arcane violet
+            26 or 27 => new(0.32f, 0.82f, 0.48f), // Arcanist / Summoner — emerald
+            35 => new(0.94f, 0.28f, 0.34f),       // Red Mage — red
+            36 => new(0.34f, 0.58f, 0.98f),       // Blue Mage — blue
+            42 => new(0.96f, 0.72f, 0.88f),       // Pictomancer — pastel pink
+            8 => new(0.76f, 0.56f, 0.34f),        // Carpenter — wood
+            9 => new(0.90f, 0.48f, 0.24f),        // Blacksmith — forge
+            10 => new(0.70f, 0.74f, 0.80f),       // Armorer — steel
+            11 => new(0.98f, 0.80f, 0.38f),       // Goldsmith — gold
+            12 => new(0.74f, 0.52f, 0.34f),       // Leatherworker — leather
+            13 => new(0.88f, 0.72f, 0.94f),       // Weaver — silk
+            14 => new(0.52f, 0.88f, 0.74f),       // Alchemist — potion
+            15 => new(0.98f, 0.70f, 0.42f),       // Culinarian — warm
+            16 => new(0.66f, 0.68f, 0.74f),       // Miner — stone
+            17 => new(0.52f, 0.84f, 0.42f),       // Botanist — green
+            18 => new(0.38f, 0.68f, 0.96f),       // Fisher — water
+            _ => null,
+        };
+        return c is { } v ? new Vector4(v, 1f) : GetRoleColor(role);
+    }
+
+    public static Vector4 GetRoleColor(JobRoleCategory role) => role switch
+    {
+        JobRoleCategory.Tank => new Vector4(0.28f, 0.56f, 0.96f, 1.0f),
+        JobRoleCategory.Healer => new Vector4(0.28f, 0.80f, 0.48f, 1.0f),
+        JobRoleCategory.Dps => new Vector4(0.88f, 0.30f, 0.32f, 1.0f),
+        JobRoleCategory.CrafterGatherer => new Vector4(0.76f, 0.58f, 0.96f, 1.0f),
+        _ => new Vector4(0.86f, 0.72f, 0.40f, 1.0f),
+    };
+
+    public static Vector4 GetRarityColor(byte rarity) => rarity switch
+    {
+        2 => new Vector4(0.36f, 0.88f, 0.45f, 1.0f), // Uncommon Green
+        3 => new Vector4(0.35f, 0.66f, 1.00f, 1.0f), // Rare Blue
+        4 => new Vector4(0.74f, 0.48f, 1.00f, 1.0f), // Relic / Ultimate Purple
+        7 => new Vector4(1.00f, 0.53f, 0.78f, 1.0f), // Aetherial Pink
+        _ => new Vector4(0.86f, 0.86f, 0.88f, 1.0f), // Common
+    };
+
+    public static uint GetJobIconId(uint classJobId) => classJobId > 0 ? 62100u + classJobId : 62100u;
+
+    public unsafe List<GearsetInfo> GetGearsets()
+    {
+        var list = new List<GearsetInfo>();
+        var module = RaptureGearsetModule.Instance();
+        if (module == null) return list;
+
+        var playerState = PlayerState.Instance();
+        var currentId = module->CurrentGearsetIndex;
+
+        for (var i = 0; i < 100; i++)
+        {
+            if (!module->IsValidGearset(i)) continue;
+            var entry = module->GetGearset(i);
+            if (entry == null) continue;
+            if ((entry->Flags & RaptureGearsetModule.GearsetFlag.Exists) == 0) continue;
+
+            var name = entry->NameString;
+            if (string.IsNullOrWhiteSpace(name)) name = $"Gearset #{i + 1}";
+
+            var classJobId = entry->ClassJob;
+            var jobRow = _classJobs?.GetRowOrDefault(classJobId);
+            var jobAbbr = jobRow?.Abbreviation.ExtractText() ?? "ADV";
+            var jobName = jobRow?.Name.ExtractText() ?? "Adventurer";
+            var role = jobRow.HasValue ? GetRoleCategory(classJobId, jobRow.Value.Role) : JobRoleCategory.Dps;
+
+            var jobLevel = 0;
+            if (playerState != null && classJobId > 0)
+            {
+                jobLevel = playerState->GetClassJobLevel(classJobId, false);
+            }
+
+            uint iconId = GetJobIconId(classJobId);
+            var nativeIcon = module->GetClassJobIconForGearset(i);
+            if (nativeIcon > 0) iconId = (uint)nativeIcon;
+
+            var isEquipped = i == currentId;
+            var slots = isEquipped ? ReadLiveEquippedSlots() : ReadGearsetSlots(entry);
+
+            var glasses0 = entry->GlassesIds.Length > 0 ? entry->GlassesIds[0] : (ushort)0;
+            var glasses1 = entry->GlassesIds.Length > 1 ? entry->GlassesIds[1] : (ushort)0;
+
+            list.Add(new GearsetInfo(
+                Id: i,
+                Name: name,
+                ClassJobId: classJobId,
+                JobAbbreviation: jobAbbr.ToUpperInvariant(),
+                JobName: Capitalize(jobName),
+                JobLevel: jobLevel,
+                ItemLevel: entry->ItemLevel,
+                JobIconId: iconId,
+                Role: role,
+                GlamourPlateLink: entry->GlamourSetLink,
+                IsEquipped: isEquipped,
+                HeadgearVisible: (entry->Flags & RaptureGearsetModule.GearsetFlag.HeadgearVisible) != 0,
+                WeaponsVisible: (entry->Flags & RaptureGearsetModule.GearsetFlag.WeaponsVisible) != 0,
+                VisorEnabled: (entry->Flags & RaptureGearsetModule.GearsetFlag.VisorEnabled) != 0,
+                Slots: slots,
+                GlassesId0: glasses0,
+                GlassesId1: glasses1));
+        }
+
+        return list;
+    }
+
+    public unsafe bool EquipGearset(int gearsetId, byte glamourPlateLink = 0)
+    {
+        try
+        {
+            var module = RaptureGearsetModule.Instance();
+            if (module == null || !module->IsValidGearset(gearsetId)) return false;
+            var result = module->EquipGearset(gearsetId, glamourPlateLink);
+            _log.Debug($"EquipGearset({gearsetId}, plate={glamourPlateLink}) -> {result}");
+            return result == 0;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, $"Falha ao equipar gearset {gearsetId}");
+            return false;
+        }
+    }
+
+    public unsafe bool UpdateGearset(int gearsetId)
+    {
+        try
+        {
+            var module = RaptureGearsetModule.Instance();
+            if (module == null || !module->IsValidGearset(gearsetId)) return false;
+            return module->UpdateGearset(gearsetId) == 0;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, $"Falha ao atualizar gearset {gearsetId}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Cheap per-frame-safe check: how many slots of the currently worn gear differ (by base item id) from what is
+    /// saved in <paramref name="gearsetId"/>, plus a hash of the live item ids (to notice any swap and refresh the UI).
+    /// </summary>
+    public unsafe (int ChangedSlots, long LiveSignature) GetUnsavedGearsetChanges(int gearsetId)
+    {
+        try
+        {
+            var module = RaptureGearsetModule.Instance();
+            var invMgr = InventoryManager.Instance();
+            if (module == null || invMgr == null || gearsetId < 0 || !module->IsValidGearset(gearsetId)) return (0, 0);
+            var entry = module->GetGearset(gearsetId);
+            var container = invMgr->GetInventoryContainer(InventoryType.EquippedItems);
+            if (entry == null || container == null) return (0, 0);
+
+            var items = entry->Items;
+            var changed = 0;
+            long sig = 17;
+            for (var slot = 0; slot < 14 && slot < items.Length; slot++)
+            {
+                if (slot == 5) continue; // belt (removed from the game)
+                var inv = slot < container->Size ? container->GetInventorySlot(slot) : null;
+                var live = inv != null ? inv->ItemId % 1_000_000 : 0u;
+                var saved = items[slot].ItemId % 1_000_000;
+                sig = sig * 31 + live;
+                if (live != saved) changed++;
+            }
+            return (changed, sig);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "Falha ao comparar gearset com o equipamento atual");
+            return (0, 0);
+        }
+    }
+
+    public List<GearSlotInfo> ReadLiveEquippedSlots() => ReadContainerSlots(InventoryType.EquippedItems);
+
+    /// <summary>Gearset id used for the synthetic gearset of an inspected player (Gearlight Inspect).</summary>
+    public const int InspectGearsetId = -100;
+
+    /// <summary>Name, abbreviation, icon and role of a class/job.</summary>
+    public (string Name, string Abbreviation, uint IconId, JobRoleCategory Role) GetJobInfo(uint classJobId)
+    {
+        var row = _classJobs?.GetRowOrDefault(classJobId);
+        var name = Capitalize(row?.Name.ExtractText() ?? "Adventurer");
+        var abbr = (row?.Abbreviation.ExtractText() ?? "ADV").ToUpperInvariant();
+        var role = row.HasValue ? GetRoleCategory(classJobId, row.Value.Role) : JobRoleCategory.Dps;
+        return (name, abbr, GetJobIconId(classJobId), role);
+    }
+
+    /// <summary>The 14 equipment slots of an equipment-shaped container (EquippedItems, Examine...).</summary>
+    public unsafe List<GearSlotInfo> ReadContainerSlots(InventoryType type)
+    {
+        var result = new List<GearSlotInfo>(14);
+        var invMgr = InventoryManager.Instance();
+        var container = invMgr != null ? invMgr->GetInventoryContainer(type) : null;
+
+        for (var slot = 0; slot < 14; slot++)
+        {
+            if (slot == 5)
+            {
+                result.Add(CreateEmptySlot(slot));
+                continue;
+            }
+
+            var invItem = container != null && slot < container->Size ? container->GetInventorySlot(slot) : null;
+            if (invItem == null || invItem->ItemId == 0)
+            {
+                result.Add(CreateEmptySlot(slot));
+                continue;
+            }
+
+            var rawId = invItem->ItemId;
+            var isHq = invItem->IsHighQuality() || rawId >= 1_000_000;
+            var baseItemId = rawId >= 1_000_000 ? rawId - 1_000_000 : rawId;
+            var glamourId = invItem->GlamourId >= 1_000_000 ? invItem->GlamourId - 1_000_000 : invItem->GlamourId;
+
+            var stain0 = invItem->GetStain(0);
+            var stain1 = invItem->GetStain(1);
+
+            var materias = new List<MateriaInfo>();
+            var baseItem = _items?.GetRowOrDefault(baseItemId);
+            var safeSlots = baseItem?.MateriaSlotCount ?? 0;
+
+            for (byte m = 0; m < 5; m++)
+            {
+                var matId = invItem->GetMateriaId(m);
+                if (matId == 0) continue;
+                var grade = invItem->GetMateriaGrade(m);
+                materias.Add(BuildMateriaInfo(matId, grade, m >= safeSlots));
+            }
+
+            result.Add(BuildSlotInfo(
+                slot, baseItemId, isHq, glamourId, stain0, stain1,
+                materias, invItem->Condition, invItem->SpiritbondOrCollectability, false));
+        }
+
+        return result;
+    }
+
+    private unsafe List<GearSlotInfo> ReadGearsetSlots(RaptureGearsetModule.GearsetEntry* entry)
+    {
+        var result = new List<GearSlotInfo>(14);
+        var itemsSpan = entry->Items;
+
+        for (var slot = 0; slot < 14; slot++)
+        {
+            if (slot == 5 || slot >= itemsSpan.Length)
+            {
+                result.Add(CreateEmptySlot(slot));
+                continue;
+            }
+
+            var gsItem = itemsSpan[slot];
+            if (gsItem.ItemId == 0)
+            {
+                result.Add(CreateEmptySlot(slot));
+                continue;
+            }
+
+            var isHq = gsItem.ItemId >= 1_000_000;
+            var baseItemId = isHq ? gsItem.ItemId - 1_000_000 : gsItem.ItemId;
+            var glamourId = gsItem.GlamourId >= 1_000_000 ? gsItem.GlamourId - 1_000_000 : gsItem.GlamourId;
+            var isMissing = (gsItem.Flags & RaptureGearsetModule.GearsetItemFlag.ItemMissing) != 0;
+
+            var materias = new List<MateriaInfo>();
+            var baseItem = _items?.GetRowOrDefault(baseItemId);
+            var safeSlots = baseItem?.MateriaSlotCount ?? 0;
+
+            for (var m = 0; m < 5 && m < gsItem.Materia.Length; m++)
+            {
+                var matId = gsItem.Materia[m];
+                if (matId == 0) continue;
+                var grade = m < gsItem.MateriaGrades.Length ? gsItem.MateriaGrades[m] : (byte)0;
+                materias.Add(BuildMateriaInfo(matId, grade, m >= safeSlots));
+            }
+
+            result.Add(BuildSlotInfo(
+                slot, baseItemId, isHq, glamourId, gsItem.Stain0Id, gsItem.Stain1Id,
+                materias, 30000, 0, isMissing));
+        }
+
+        return result;
+    }
+
+    private GearSlotInfo BuildSlotInfo(
+        int slot, uint itemId, bool isHq, uint glamourId, byte stain0, byte stain1,
+        List<MateriaInfo> materias, ushort condition, ushort spiritbond, bool isMissing)
+    {
+        var item = _items?.GetRowOrDefault(itemId);
+        var itemName = item?.Name.ExtractText() ?? $"Item #{itemId}";
+        var iconId = (uint)(item?.Icon ?? 0);
+        var ilvl = item?.LevelItem.RowId ?? 0;
+        var rarity = item?.Rarity ?? 1;
+
+        string? glamName = null;
+        if (glamourId > 0 && glamourId != itemId)
+        {
+            glamName = _items?.GetRowOrDefault(glamourId)?.Name.ExtractText();
+        }
+
+        var (s0Name, s0Col) = ResolveStain(stain0);
+        var (s1Name, s1Col) = ResolveStain(stain1);
+
+        var stats = GetItemStats(itemId, isHq);
+
+        return BuildSlotInfoCore(slot, itemId, isHq, itemName, iconId, ilvl, rarity, glamourId, glamName,
+            stain0, s0Name, s0Col, stain1, s1Name, s1Col, materias, stats, condition, spiritbond, isMissing);
+    }
+
+    /// <summary>Base stats of an item (HQ bonus included when <paramref name="isHq"/>), no materia.</summary>
+    public List<StatLine> GetItemStats(uint itemId, bool isHq)
+    {
+        var stats = new List<StatLine>();
+        var item = _items?.GetRowOrDefault(itemId);
+        if (item.HasValue)
+        {
+            var it = item.Value;
+            for (var i = 0; i < it.BaseParam.Count && i < it.BaseParamValue.Count; i++)
+            {
+                var val = it.BaseParamValue[i];
+                if (val == 0) continue;
+                var bpName = it.BaseParam[i].ValueNullable?.Name.ExtractText();
+                if (!string.IsNullOrWhiteSpace(bpName))
+                    stats.Add(new StatLine(bpName, val));
+            }
+
+            if (isHq)
+            {
+                for (var i = 0; i < it.BaseParamSpecial.Count && i < it.BaseParamValueSpecial.Count; i++)
+                {
+                    var bonus = it.BaseParamValueSpecial[i];
+                    if (bonus == 0) continue;
+                    var bpName = it.BaseParamSpecial[i].ValueNullable?.Name.ExtractText();
+                    if (string.IsNullOrWhiteSpace(bpName)) continue;
+
+                    var existingIdx = stats.FindIndex(s => s.Name == bpName);
+                    if (existingIdx >= 0)
+                        stats[existingIdx] = stats[existingIdx] with { Value = stats[existingIdx].Value + bonus };
+                    else
+                        stats.Add(new StatLine(bpName, bonus));
+                }
+            }
+        }
+        return stats;
+    }
+
+    private GearSlotInfo BuildSlotInfoCore(
+        int slot, uint itemId, bool isHq, string itemName, uint iconId, uint ilvl, byte rarity, uint glamourId, string? glamName,
+        byte stain0, string? s0Name, Vector4? s0Col, byte stain1, string? s1Name, Vector4? s1Col,
+        List<MateriaInfo> materias, List<StatLine> stats, ushort condition, ushort spiritbond, bool isMissing)
+    {
+        return new GearSlotInfo(
+            SlotIndex: slot,
+            SlotName: slot < SlotNames.Length ? Loc.T(SlotNames[slot]) : $"Slot {slot}",
+            ItemId: itemId,
+            IsHq: isHq,
+            ItemName: itemName,
+            IconId: iconId,
+            ItemLevel: ilvl,
+            Rarity: rarity,
+            GlamourId: glamourId,
+            GlamourName: glamName,
+            Stain0Id: stain0,
+            Stain0Name: s0Name,
+            Stain0Color: s0Col,
+            Stain1Id: stain1,
+            Stain1Name: s1Name,
+            Stain1Color: s1Col,
+            Materias: materias,
+            BaseStats: stats,
+            Condition: condition,
+            Spiritbond: spiritbond,
+            IsMissing: isMissing);
+    }
+
+    private static GearSlotInfo CreateEmptySlot(int slot) => new(
+        SlotIndex: slot,
+        SlotName: slot < SlotNames.Length ? Loc.T(SlotNames[slot]) : $"Slot {slot}",
+        ItemId: 0,
+        IsHq: false,
+        ItemName: Loc.T("Vazio"),
+        IconId: 0,
+        ItemLevel: 0,
+        Rarity: 0,
+        GlamourId: 0,
+        GlamourName: null,
+        Stain0Id: 0,
+        Stain0Name: null,
+        Stain0Color: null,
+        Stain1Id: 0,
+        Stain1Name: null,
+        Stain1Color: null,
+        Materias: new List<MateriaInfo>(),
+        BaseStats: new List<StatLine>(),
+        Condition: 0,
+        Spiritbond: 0,
+        IsMissing: false);
+
+    private List<StainOption>? _stainPalette;
+
+    private Dictionary<byte, uint>? _dyeItemByStain;
+
+    /// <summary>How many of the dye item for this stain the player carries (inventory), or -1 if no dye item is known.</summary>
+    public unsafe int CountDyeItems(byte stainId)
+    {
+        if (_dyeItemByStain == null)
+        {
+            _dyeItemByStain = new Dictionary<byte, uint>();
+            if (_stains != null)
+                foreach (var row in _stains)
+                    if (row.RowId is > 0 and <= 255 && row.Item.Count > 0 && row.Item[0].RowId != 0)
+                        _dyeItemByStain[(byte)row.RowId] = row.Item[0].RowId;
+        }
+        if (!_dyeItemByStain.TryGetValue(stainId, out var itemId)) return -1;
+        var inv = InventoryManager.Instance();
+        return inv == null ? 0 : inv->GetInventoryItemCount(itemId, false, false, false, 0) + inv->GetInventoryItemCount(itemId, true, false, false, 0);
+    }
+
+    /// <summary>Every dye the game offers (Stain sheet rows with a name), ordered by shade group like the game's dye window.</summary>
+    public IReadOnlyList<StainOption> GetStainPalette()
+    {
+        if (_stainPalette != null) return _stainPalette;
+        _stainPalette = new List<StainOption>();
+        if (_stains != null)
+        {
+            foreach (var row in _stains)
+            {
+                if (row.RowId == 0 || row.RowId > 255) continue;
+                var name = row.Name.ExtractText();
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var c = row.Color;
+                _stainPalette.Add(new StainOption((byte)row.RowId, name,
+                    new Vector4(((c >> 16) & 0xFF) / 255f, ((c >> 8) & 0xFF) / 255f, (c & 0xFF) / 255f, 1f), row.Shade, row.SubOrder));
+            }
+            _stainPalette = _stainPalette.OrderBy(x => x.Shade == 0 ? 99 : x.Shade).ThenBy(x => x.SubOrder).ThenBy(x => x.Id).ToList();
+        }
+        return _stainPalette;
+    }
+
+    private List<string>? _dyeMenuLabels;
+
+    /// <summary>The item context menu's "Dye" label in the client language (Addon rows used by the game for it).</summary>
+    public IReadOnlyList<string> GetDyeMenuLabels()
+    {
+        if (_dyeMenuLabels != null) return _dyeMenuLabels;
+        _dyeMenuLabels = new List<string>();
+        var sheet = _dataManager.GetExcelSheet<Addon>();
+        if (sheet != null)
+            foreach (var id in new uint[] { 4695, 4706, 5739, 11448, 11944 })
+                if (sheet.GetRowOrDefault(id) is { } row && row.Text.ExtractText() is { Length: > 0 } t && !_dyeMenuLabels.Contains(t))
+                    _dyeMenuLabels.Add(t);
+        return _dyeMenuLabels;
+    }
+
+    /// <summary>CharaView equipment slot (0..12) an item goes in, from its EquipSlotCategory; -1 if not wearable.</summary>
+    public int GetEquipSlotIndex(uint itemId)
+    {
+        var cat = _items?.GetRowOrDefault(itemId % 1_000_000)?.EquipSlotCategory.ValueNullable;
+        if (cat is not { } c) return -1;
+        if (c.MainHand == 1) return 0;
+        if (c.OffHand == 1) return 1;
+        if (c.Head == 1) return 2;
+        if (c.Body == 1) return 3;
+        if (c.Gloves == 1) return 4;
+        if (c.Legs == 1) return 6;
+        if (c.Feet == 1) return 7;
+        if (c.Ears == 1) return 8;
+        if (c.Neck == 1) return 9;
+        if (c.Wrists == 1) return 10;
+        if (c.FingerR == 1) return 11;
+        if (c.FingerL == 1) return 12;
+        return -1;
+    }
+
+    /// <summary>Main model of an item (armor: id = low 16 bits, variant = next 8 bits); 0 if unknown.</summary>
+    public ulong GetItemModelMain(uint itemId) => _items?.GetRowOrDefault(itemId % 1_000_000)?.ModelMain ?? 0;
+
+    /// <summary>How many dye channels the item has (0, 1 or 2).</summary>
+    public int GetItemDyeCount(uint itemId) => _items?.GetRowOrDefault(itemId % 1_000_000)?.DyeCount ?? 0;
+
+    private (string? Name, Vector4? Color) ResolveStain(byte stainId)
+    {
+        if (stainId == 0 || _stains == null) return (null, null);
+        var row = _stains.GetRowOrDefault(stainId);
+        if (!row.HasValue) return (null, null);
+        var c = row.Value.Color;
+        var r = ((c >> 16) & 0xFF) / 255f;
+        var g = ((c >> 8) & 0xFF) / 255f;
+        var b = (c & 0xFF) / 255f;
+        return (row.Value.Name.ExtractText(), new Vector4(r, g, b, 1.0f));
+    }
+
+    private MateriaInfo BuildMateriaInfo(ushort materiaId, byte grade, bool isOvermeld)
+    {
+        var row = _materias?.GetRowOrDefault(materiaId);
+        if (!row.HasValue) return new MateriaInfo($"Materia #{materiaId}", "Stat", 0, isOvermeld, 0);
+
+        var statName = row.Value.BaseParam.ValueNullable?.Name.ExtractText() ?? "Stat";
+        var val = grade < row.Value.Value.Count ? row.Value.Value[grade] : 0;
+        var matItemId = grade < row.Value.Item.Count ? row.Value.Item[grade].RowId : 0u;
+        var matItemName = grade < row.Value.Item.Count
+            ? row.Value.Item[grade].ValueNullable?.Name.ExtractText() ?? statName
+            : statName;
+
+        return new MateriaInfo(matItemName, statName, val, isOvermeld, matItemId);
+    }
+
+    // === Native FFXIV Character ('C') Item Actions ===
+
+    public unsafe bool OpenMateriaAttachWindow()
+    {
+        try
+        {
+            var agent = AgentMateriaAttach.Instance();
+            if (agent == null) return false;
+            agent->Show();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao abrir janela de Meld (MateriaAttach)");
+            return false;
+        }
+    }
+
+    public unsafe bool OpenExtractMateriaWindow()
+    {
+        try
+        {
+            var agent = AgentMaterialize.Instance();
+            if (agent == null) return false;
+            agent->Show();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao abrir janela de Extrair Matéria (Materialize)");
+            return false;
+        }
+    }
+
+    public unsafe bool OpenRepairWindow()
+    {
+        try
+        {
+            var agent = AgentRepair.Instance();
+            if (agent == null) return false;
+            agent->Show();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao abrir janela de Reparo");
+            return false;
+        }
+    }
+
+    public sealed record TitleOption(ushort Id, string Name, bool IsPrefix);
+
+    /// <summary>
+    /// Titles the player has unlocked (gendered names), sorted by name; null while the server hasn't sent the list yet
+    /// (a request is issued the first time).
+    /// </summary>
+    public unsafe List<TitleOption>? GetUnlockedTitles()
+    {
+        var ui = UIState.Instance();
+        if (ui == null || _titles == null) return null;
+        var list = &ui->TitleList;
+        if (!list->DataReceived)
+        {
+            if (!list->DataRequested && !list->DataPending) list->RequestTitleList();
+            return null;
+        }
+
+        var ps = PlayerState.Instance();
+        var isFemale = ps != null && ps->Sex == 1;
+        var result = new List<TitleOption>();
+        foreach (var row in _titles)
+        {
+            if (row.RowId == 0 || !list->IsTitleUnlocked((ushort)row.RowId)) continue;
+            var name = isFemale ? row.Feminine.ExtractText() : row.Masculine.ExtractText();
+            if (string.IsNullOrWhiteSpace(name)) name = row.Masculine.ExtractText();
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            result.Add(new TitleOption((ushort)row.RowId, name, row.IsPrefix));
+        }
+        result.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
+        return result;
+    }
+
+    /// <summary>Changes the active title (0 = none), exactly like picking it in the game's title list.</summary>
+    public unsafe void SetTitle(ushort titleId)
+    {
+        var ui = UIState.Instance();
+        if (ui != null) ui->TitleController.SendTitleIdUpdate(titleId);
+    }
+
+    /// <summary>Opens the game's title list (Character → Titles).</summary>
+    public unsafe bool OpenTitleList()
+    {
+        try
+        {
+            var agent = AgentModule.Instance()->GetAgentByInternalId(AgentId.CharacterTitle);
+            if (agent == null) return false;
+            agent->Show();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao abrir a lista de títulos");
+            return false;
+        }
+    }
+
+    /// <summary>Closes the game's plate editor/selector window (used after loading plate data in the background).</summary>
+    public unsafe void CloseGlamourPlateEditor()
+    {
+        try
+        {
+            var agent = AgentMiragePrismMiragePlate.Instance();
+            if (agent != null && agent->IsAgentActive()) agent->Hide();
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "Falha ao fechar o editor de Glamour Plates");
+        }
+    }
+
+    public unsafe bool OpenGlamourPlatesForGearset(int gearsetId, byte glamourPlateLink)
+    {
+        try
+        {
+            var agent = AgentMiragePrismMiragePlate.Instance();
+            if (agent == null) return false;
+            agent->OpenForGearset(gearsetId, glamourPlateLink, 0);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao abrir Glamour Plates");
+            return false;
+        }
+    }
+
+    public unsafe bool SearchForItem(uint itemId)
+    {
+        try
+        {
+            if (itemId == 0) return false;
+            var finder = ItemFinderModule.Instance();
+            if (finder == null) return false;
+            finder->SearchForItem(itemId, true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, $"Falha ao procurar item {itemId}");
+            return false;
+        }
+    }
+
+    public unsafe CharacterStatsSnapshot? GetCurrentPlayerStats(List<GearSlotInfo> equippedSlots)
+    {
+        if (!_playerState.IsLoaded) return null;
+        var ps = PlayerState.Instance();
+        if (ps == null) return null;
+
+        var jobRow = _playerState.ClassJob.ValueNullable;
+        var jobId = jobRow?.RowId ?? ps->CurrentClassJobId;
+        var jobName = Capitalize(jobRow?.Name.ExtractText() ?? "Adventurer");
+        var jobAbbr = (jobRow?.Abbreviation.ExtractText() ?? "ADV").ToUpperInvariant();
+        var worldName = _playerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
+
+        // Calculate average item level across the 12 combat slots (MainHand counts x2 if no OffHand)
+        int totalIlvl = 0;
+        var mainHand = equippedSlots.FirstOrDefault(s => s.SlotIndex == 0);
+        var offHand = equippedSlots.FirstOrDefault(s => s.SlotIndex == 1);
+        if (mainHand != null && mainHand.ItemId > 0)
+        {
+            totalIlvl += (int)mainHand.ItemLevel;
+            if (offHand == null || offHand.ItemId == 0)
+                totalIlvl += (int)mainHand.ItemLevel;
+            else
+                totalIlvl += (int)offHand.ItemLevel;
+        }
+        foreach (var idx in new[] { 2, 3, 4, 6, 7, 8, 9, 10, 11, 12 })
+        {
+            var s = equippedSlots.FirstOrDefault(x => x.SlotIndex == idx);
+            if (s != null && s.ItemId > 0) totalIlvl += (int)s.ItemLevel;
+        }
+        var avgIlvl = totalIlvl / 12;
+
+        return new CharacterStatsSnapshot(
+            Name: _playerState.CharacterName,
+            WorldName: worldName,
+            ClassJobId: jobId,
+            JobName: jobName,
+            JobAbbreviation: jobAbbr,
+            Level: _playerState.Level,
+            AverageItemLevel: avgIlvl,
+            Hp: ps->GetAttributeByIndex(PlayerAttribute.HealthPoints),
+            Mp: ps->GetAttributeByIndex(PlayerAttribute.MagicPoints),
+            Strength: ps->GetAttributeByIndex(PlayerAttribute.Strength),
+            Dexterity: ps->GetAttributeByIndex(PlayerAttribute.Dexterity),
+            Vitality: ps->GetAttributeByIndex(PlayerAttribute.Vitality),
+            Intelligence: ps->GetAttributeByIndex(PlayerAttribute.Intelligence),
+            Mind: ps->GetAttributeByIndex(PlayerAttribute.Mind),
+            CriticalHit: ps->GetAttributeByIndex(PlayerAttribute.CriticalHit),
+            DirectHit: ps->GetAttributeByIndex(PlayerAttribute.DirectHitRate),
+            Determination: ps->GetAttributeByIndex(PlayerAttribute.Determination),
+            SkillSpeed: ps->GetAttributeByIndex(PlayerAttribute.SkillSpeed),
+            SpellSpeed: ps->GetAttributeByIndex(PlayerAttribute.SpellSpeed),
+            Tenacity: ps->GetAttributeByIndex(PlayerAttribute.Tenacity),
+            Piety: ps->GetAttributeByIndex(PlayerAttribute.Piety),
+            Defense: ps->GetAttributeByIndex(PlayerAttribute.Defense),
+            MagicDefense: ps->GetAttributeByIndex(PlayerAttribute.MagicDefense),
+            Craftsmanship: ps->GetAttributeByIndex(PlayerAttribute.Craftsmanship),
+            Control: ps->GetAttributeByIndex(PlayerAttribute.Control),
+            Gathering: ps->GetAttributeByIndex(PlayerAttribute.Gathering),
+            Perception: ps->GetAttributeByIndex(PlayerAttribute.Perception));
+    }
+
+    public List<PoseOption> GetPosesForJob(uint classJobId)
+    {
+        if (_poseCache.TryGetValue(classJobId, out var cached))
+            return cached;
+
+        var list = new List<PoseOption>();
+        if (_bannerTimelines != null)
+        {
+            foreach (var row in _bannerTimelines)
+            {
+                if (row.RowId == 0) continue;
+
+                // RowId 0 on AcceptClassJobCategory means unrestricted (ALL jobs — includes Battle Stance & Victory!)
+                if (row.AcceptClassJobCategory.RowId > 0 && classJobId > 0)
+                {
+                    var cat = row.AcceptClassJobCategory.ValueNullable;
+                    if (cat.HasValue && !IsJobInCategory(cat.Value, classJobId))
+                        continue;
+                }
+
+                var catVal = row.AcceptClassJobCategory.RowId > 0 ? row.AcceptClassJobCategory.ValueNullable : null;
+                var name = row.Name.ExtractText();
+                var additionalId = row.AdditionalData.RowId;
+
+                var isJobAction = false;
+                var isEmoteBattle = false;
+
+                // Resolve supplemental names from Action / Emote regardless of subtle Type differences
+                if (string.IsNullOrWhiteSpace(name) && additionalId > 0)
+                {
+                    var emoteName = _emotes?.GetRowOrDefault(additionalId)?.Name.ExtractText();
+                    var actionName = _actions?.GetRowOrDefault(additionalId)?.Name.ExtractText();
+
+                    if (row.Type == 2 && !string.IsNullOrWhiteSpace(actionName))
+                    {
+                        name = actionName;
+                        isJobAction = true;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(emoteName))
+                    {
+                        name = emoteName;
+                        isEmoteBattle = additionalId is 113 or 114; // /bstance (113) or /vpose (114)
+                    }
+                    else if (!string.IsNullOrWhiteSpace(actionName))
+                    {
+                        name = actionName;
+                        isJobAction = true;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(name)) continue;
+
+                var jobSpecific = catVal.HasValue && IsJobSpecificCategory(catVal.Value);
+                var lower = name.ToLowerInvariant();
+                var isGroundedBattleStance = isEmoteBattle
+                    || lower.Contains("battle stance")
+                    || lower.Contains("kampfhaltung")
+                    || lower.Contains("posture de combat")
+                    || lower.Contains("draw weapon")
+                    || lower.Contains("victory");
+
+                var isBattle = isGroundedBattleStance || isJobAction || jobSpecific;
+                var displayName = isJobAction ? $"{name} (Skill)" : name;
+
+                var iconId = row.Icon > 0 ? (uint)row.Icon : 0u;
+                if (iconId == 0 && additionalId > 0)
+                    iconId = isJobAction
+                        ? (uint)(_actions?.GetRowOrDefault(additionalId)?.Icon ?? 0)
+                        : _emotes?.GetRowOrDefault(additionalId)?.Icon ?? 0u;
+                list.Add(new PoseOption((ushort)row.RowId, displayName, row.Category, isBattle, iconId));
+            }
+        }
+
+        // Prioritize: Exact Battle Stance -> Category 1 (Job Battle Stances) -> Victory/Draw Weapon -> Job Skills -> Standing/Emotes
+        list = list
+            .OrderByDescending(p => p.Name.Contains("Battle Stance", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(p => p.Category == 1 && !p.Name.StartsWith("Standing", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(p => p.Name.Contains("Victory", StringComparison.OrdinalIgnoreCase)
+                                   || p.Name.Contains("Draw Weapon", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(p => p.IsBattleRelated && !p.Name.EndsWith("(Skill)", StringComparison.Ordinal))
+            .ThenByDescending(p => p.IsBattleRelated)
+            .ThenBy(p => p.RowId)
+            .ToList();
+
+        _poseCache[classJobId] = list;
+        return list;
+    }
+
+    public ushort GetDefaultBattlePose(uint classJobId)
+    {
+        if (_defaultBattlePoseCache.TryGetValue(classJobId, out var cached))
+            return cached;
+
+        var poses = GetPosesForJob(classJobId);
+
+        var battleStance = poses.FirstOrDefault(p =>
+            p.Name.Contains("Battle Stance", StringComparison.OrdinalIgnoreCase)
+            || p.Name.Contains("Kampfhaltung", StringComparison.OrdinalIgnoreCase)
+            || p.Name.Contains("Posture de combat", StringComparison.OrdinalIgnoreCase)
+            || p.Name.Contains("戦う", StringComparison.OrdinalIgnoreCase));
+
+        var cat1Battle = poses.FirstOrDefault(p =>
+            p.Category == 1 && !p.Name.StartsWith("Standing", StringComparison.OrdinalIgnoreCase));
+
+        var groundedCombat = poses.FirstOrDefault(p =>
+            p.Name.Contains("Draw Weapon", StringComparison.OrdinalIgnoreCase)
+            || p.Name.Contains("Victory", StringComparison.OrdinalIgnoreCase));
+
+        var standing = poses.FirstOrDefault(p =>
+            p.Name.StartsWith("Standing", StringComparison.OrdinalIgnoreCase));
+
+        var chosen = battleStance?.RowId
+            ?? cat1Battle?.RowId
+            ?? groundedCombat?.RowId
+            ?? standing?.RowId
+            ?? poses.FirstOrDefault()?.RowId
+            ?? (ushort)1;
+
+        var topNames = string.Join(", ", poses.Take(12).Select(p => $"{p.RowId}[c{p.Category}]:{p.Name}"));
+        _log.Information($"[Gearlight] Job {classJobId} poses ({poses.Count} total) top12=[{topNames}] -> default={chosen}");
+
+        _defaultBattlePoseCache[classJobId] = chosen;
+        return chosen;
+    }
+
+    // === Native Data Queries for Gearlight Self-Repair / Meld / Extract / Plates UI ===
+
+    public unsafe uint GetFreeInventorySlots()
+    {
+        var inv = InventoryManager.Instance();
+        return inv != null ? inv->GetEmptySlotsInBag() : 0u;
+    }
+
+    public unsafe List<RepairSlotStatus> GetEquippedRepairStatus()
+    {
+        var result = new List<RepairSlotStatus>();
+        var live = ReadLiveEquippedSlots();
+        var invMgr = InventoryManager.Instance();
+        var playerState = PlayerState.Instance();
+
+        foreach (var slotIdx in VisibleSlotIndices)
+        {
+            if (slotIdx == 13) continue; // Soul Crystal
+            var slot = live.FirstOrDefault(s => s.SlotIndex == slotIdx);
+            if (slot == null || slot.ItemId == 0) continue;
+
+            var condPct = Math.Min(199, slot.Condition / 300);
+            var needsRepair = slot.Condition < 30000;
+
+            uint dmId = 0;
+            var dmName = "Dark Matter";
+            int dmOwned = 0;
+            var jobAbbr = "—";
+            int reqLv = 1;
+            int playerLv = 0;
+
+            var itemRow = _items?.GetRowOrDefault(slot.ItemId);
+            if (itemRow.HasValue)
+            {
+                var it = itemRow.Value;
+                var repairItemId = it.ItemRepair.ValueNullable?.Item.RowId ?? 0;
+                if (repairItemId > 0)
+                {
+                    dmId = repairItemId;
+                    dmName = _items?.GetRowOrDefault(repairItemId)?.Name.ExtractText() ?? "Dark Matter";
+                    if (invMgr != null)
+                        dmOwned = invMgr->GetInventoryItemCount(dmId, false, false, false, 0);
+                }
+
+                var cjId = it.ClassJobRepair.RowId;
+                if (cjId > 0)
+                {
+                    jobAbbr = (_classJobs?.GetRowOrDefault(cjId)?.Abbreviation.ExtractText() ?? "DoH").ToUpperInvariant();
+                    reqLv = Math.Max(1, it.LevelEquip - 10);
+                    if (playerState != null)
+                        playerLv = playerState->GetClassJobLevel((int)cjId, false);
+                }
+            }
+
+            var canSelf = needsRepair && dmId > 0 && dmOwned > 0 && playerLv >= reqLv;
+            result.Add(new RepairSlotStatus(
+                SlotIndex: slot.SlotIndex,
+                SlotName: slot.SlotName,
+                ItemId: slot.ItemId,
+                ItemName: slot.ItemName,
+                IconId: slot.IconId,
+                Rarity: slot.Rarity,
+                ConditionPct: condPct,
+                NeedsRepair: needsRepair,
+                DarkMatterItemId: dmId,
+                DarkMatterName: dmName,
+                DarkMatterOwned: dmOwned,
+                RepairJobAbbr: jobAbbr,
+                RequiredJobLevel: reqLv,
+                PlayerJobLevel: playerLv,
+                CanSelfRepair: canSelf));
+        }
+
+        return result;
+    }
+
+    public unsafe List<InventoryMateriaOption> GetInventoryMaterias()
+    {
+        var counts = new Dictionary<uint, int>();
+        var invMgr = InventoryManager.Instance();
+        if (invMgr == null) return new List<InventoryMateriaOption>();
+
+        InventoryType[] bags =
+        [
+            InventoryType.Inventory1,
+            InventoryType.Inventory2,
+            InventoryType.Inventory3,
+            InventoryType.Inventory4,
+        ];
+
+        foreach (var bag in bags)
+        {
+            var container = invMgr->GetInventoryContainer(bag);
+            if (container == null) continue;
+            for (var i = 0; i < container->Size; i++)
+            {
+                var item = container->GetInventorySlot(i);
+                if (item == null || item->ItemId == 0) continue;
+                var baseId = item->GetBaseItemId();
+                if (!_materiaByItemId.ContainsKey(baseId)) continue;
+                var qty = Math.Max(1, item->Quantity);
+                counts[baseId] = counts.GetValueOrDefault(baseId) + qty;
+            }
+        }
+
+        var result = new List<InventoryMateriaOption>(counts.Count);
+        foreach (var (itemId, qty) in counts)
+        {
+            if (!_materiaByItemId.TryGetValue(itemId, out var info)) continue;
+            var name = _items?.GetRowOrDefault(itemId)?.Name.ExtractText() ?? $"Materia #{itemId}";
+            var restricted = info.Grade is 5 or 7 or 9 or 11;
+            result.Add(new InventoryMateriaOption(
+                ItemId: itemId,
+                Name: name,
+                IconId: info.IconId,
+                MateriaId: info.MateriaId,
+                Grade: info.Grade,
+                StatName: info.StatName,
+                StatValue: info.Value,
+                RequiredItemLevel: info.RequiredIlvl,
+                Quantity: qty,
+                IsOvermeldRestricted: restricted));
+        }
+
+        return result
+            .OrderByDescending(m => m.Grade)
+            .ThenBy(m => m.StatName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public SlotMeldCapabilities GetSlotMeldCapabilities(GearSlotInfo slot)
+    {
+        if (slot.ItemId == 0)
+            return new SlotMeldCapabilities(0, 0, false, 0, 0, false);
+
+        var row = _items?.GetRowOrDefault(slot.ItemId);
+        var safe = (int)(row?.MateriaSlotCount ?? 0);
+        var overmeld = row?.IsAdvancedMeldingPermitted ?? false;
+        var max = safe == 0 ? 0 : (overmeld ? 5 : safe);
+        var ilvl = row?.LevelItem.RowId ?? slot.ItemLevel;
+        var count = slot.Materias.Count;
+        return new SlotMeldCapabilities(safe, max, overmeld, ilvl, count, count < max);
+    }
+
+    public unsafe (bool Loaded, bool CanApplyNow, List<GlamourPlateInfo> Plates) GetGlamourPlatesInfo()
+    {
+        var canApply = FFXIVClientStructs.FFXIV.Client.UI.UIGlobals.CanApplyGlamourPlates(true);
+        var mm = MirageManager.Instance();
+        var loaded = mm != null && mm->GlamourPlatesLoaded;
+        var plateSpan = mm != null ? mm->GlamourPlates : default;
+        var count = loaded && plateSpan.Length > 0 ? Math.Min(20, plateSpan.Length) : 20;
+
+        var list = new List<GlamourPlateInfo>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var previews = new List<GlamourPlateSlotPreview>();
+            if (loaded && i < plateSpan.Length)
+            {
+                var plate = plateSpan[i];
+                var itemIds = plate.ItemIds;
+                var stain0Ids = plate.Stain0Ids;
+                var stain1Ids = plate.Stain1Ids;
+
+                for (var s = 0; s < itemIds.Length; s++)
+                {
+                    var rawId = itemIds[s];
+                    if (rawId == 0) continue;
+                    var itemId = rawId >= 1_000_000 ? rawId - 1_000_000 : rawId;
+                    var itemRow = _items?.GetRowOrDefault(itemId);
+                    var itemName = itemRow?.Name.ExtractText() ?? $"Item #{itemId}";
+                    var iconId = (uint)(itemRow?.Icon ?? 0);
+                    var st0 = s < stain0Ids.Length ? stain0Ids[s] : (byte)0;
+                    var st1 = s < stain1Ids.Length ? stain1Ids[s] : (byte)0;
+                    var (_, col0) = ResolveStain(st0);
+                    var (_, col1) = ResolveStain(st1);
+
+                    previews.Add(new GlamourPlateSlotPreview(s, itemId, itemName, iconId, st0, col0, st1, col1));
+                }
+            }
+
+            list.Add(new GlamourPlateInfo((byte)(i + 1), loaded, previews));
+        }
+
+        return (loaded, canApply, list);
+    }
+
+    private static bool IsJobSpecificCategory(ClassJobCategory c)
+    {
+        int count = 0;
+        if (c.GLA) count++; if (c.PGL) count++; if (c.MRD) count++; if (c.LNC) count++;
+        if (c.ARC) count++; if (c.CNJ) count++; if (c.THM) count++; if (c.PLD) count++;
+        if (c.MNK) count++; if (c.WAR) count++; if (c.DRG) count++; if (c.BRD) count++;
+        if (c.WHM) count++; if (c.BLM) count++; if (c.ACN) count++; if (c.SMN) count++;
+        if (c.SCH) count++; if (c.ROG) count++; if (c.NIN) count++; if (c.MCH) count++;
+        if (c.DRK) count++; if (c.AST) count++; if (c.SAM) count++; if (c.RDM) count++;
+        if (c.BLU) count++; if (c.GNB) count++; if (c.DNC) count++; if (c.RPR) count++;
+        if (c.SGE) count++; if (c.VPR) count++; if (c.PCT) count++;
+        return count is > 0 and <= 4;
+    }
+
+    public bool IsItemEquippableByJob(uint itemId, uint classJobId)
+    {
+        if (itemId == 0) return true;
+        var row = _items?.GetRowOrDefault(itemId);
+        if (!row.HasValue) return true;
+        return IsJobInCategoryRow(row.Value.ClassJobCategory.RowId, classJobId);
+    }
+
+    public bool IsJobInCategoryRow(uint categoryRowId, uint classJobId)
+    {
+        if (categoryRowId <= 1) return true;
+        if (classJobId == 0 || _classJobCategories == null) return false;
+        var row = _classJobCategories.GetRowOrDefault(categoryRowId);
+        return row.HasValue && IsJobInCategory(row.Value, classJobId);
+    }
+
+    private static bool IsJobInCategory(ClassJobCategory c, uint jobId) => jobId switch
+    {
+        1 => c.GLA,
+        2 => c.PGL,
+        3 => c.MRD,
+        4 => c.LNC,
+        5 => c.ARC,
+        6 => c.CNJ,
+        7 => c.THM,
+        8 => c.CRP,
+        9 => c.BSM,
+        10 => c.ARM,
+        11 => c.GSM,
+        12 => c.LTW,
+        13 => c.WVR,
+        14 => c.ALC,
+        15 => c.CUL,
+        16 => c.MIN,
+        17 => c.BTN,
+        18 => c.FSH,
+        19 => c.PLD,
+        20 => c.MNK,
+        21 => c.WAR,
+        22 => c.DRG,
+        23 => c.BRD,
+        24 => c.WHM,
+        25 => c.BLM,
+        26 => c.ACN,
+        27 => c.SMN,
+        28 => c.SCH,
+        29 => c.ROG,
+        30 => c.NIN,
+        31 => c.MCH,
+        32 => c.DRK,
+        33 => c.AST,
+        34 => c.SAM,
+        35 => c.RDM,
+        36 => c.BLU,
+        37 => c.GNB,
+        38 => c.DNC,
+        39 => c.RPR,
+        40 => c.SGE,
+        41 => c.VPR,
+        42 => c.PCT,
+        _ => c.ADV,
+    };
+
+    private static string Capitalize(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return s;
+        return char.ToUpperInvariant(s[0]) + s[1..];
+    }
+
+    public unsafe PlayerProfileInfo? GetPlayerProfileInfo()
+    {
+        if (!_playerState.IsLoaded) return null;
+
+        var nativePs = PlayerState.Instance();
+        var local = _objectTable.LocalPlayer;
+        var chara = local != null ? (Character*)local.Address : null;
+        var isFemale = nativePs != null
+            ? nativePs->Sex == 1
+            : _playerState.Sex.ToString().Equals("Female", StringComparison.OrdinalIgnoreCase);
+
+        ushort titleId = chara != null ? chara->TitleId : (ushort)0;
+        var titleName = string.Empty;
+        var titleIsPrefix = false;
+        if (titleId > 0 && _titles?.GetRowOrDefault(titleId) is { } titleRow)
+        {
+            titleName = isFemale ? titleRow.Feminine.ExtractText() : titleRow.Masculine.ExtractText();
+            if (string.IsNullOrWhiteSpace(titleName))
+                titleName = titleRow.Masculine.ExtractText();
+            titleIsPrefix = titleRow.IsPrefix;
+        }
+
+        var fcTag = chara != null
+            ? chara->FreeCompanyTagString.Trim('\0', ' ')
+            : string.Empty;
+
+        var raceName = isFemale
+            ? (_playerState.Race.ValueNullable?.Feminine.ExtractText() ?? string.Empty)
+            : (_playerState.Race.ValueNullable?.Masculine.ExtractText() ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(raceName))
+            raceName = _playerState.Race.ValueNullable?.Masculine.ExtractText() ?? string.Empty;
+
+        var tribeName = isFemale
+            ? (_playerState.Tribe.ValueNullable?.Feminine.ExtractText() ?? string.Empty)
+            : (_playerState.Tribe.ValueNullable?.Masculine.ExtractText() ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(tribeName))
+            tribeName = _playerState.Tribe.ValueNullable?.Masculine.ExtractText() ?? string.Empty;
+
+        var guardianName = _playerState.GuardianDeity.ValueNullable?.Name.ExtractText() ?? string.Empty;
+        var guardianIcon = (uint)(_playerState.GuardianDeity.ValueNullable?.Icon ?? 0);
+
+        var startTownName = _playerState.StartTown.ValueNullable?.Name.ExtractText() ?? string.Empty;
+        var startTownIcon = (uint)Math.Max(0, _playerState.StartTown.ValueNullable?.Icon ?? 0);
+
+        var gcId = (byte)_playerState.GrandCompany.RowId;
+        var gcName = _playerState.GrandCompany.ValueNullable?.Name.ExtractText() ?? string.Empty;
+        if (gcId == 0 || string.IsNullOrWhiteSpace(gcName))
+            gcName = Loc.T("Sem Grand Company");
+
+        byte gcRank = gcId > 0 && nativePs != null ? nativePs->GetGrandCompanyRank() : (byte)0;
+        var gcRankName = ResolveGrandCompanyRankName(gcId, gcRank, isFemale);
+        uint gcRankIcon = 0;
+        if (gcId > 0 && gcRank > 0 && _gcRanks?.GetRowOrDefault(gcRank) is { } gcRankRow)
+        {
+            var rawIcon = gcId switch
+            {
+                1 => gcRankRow.IconMaelstrom,
+                2 => gcRankRow.IconSerpents,
+                3 => gcRankRow.IconFlames,
+                _ => 0,
+            };
+            if (rawIcon > 0) gcRankIcon = (uint)rawIcon;
+        }
+
+        return new PlayerProfileInfo(
+            Name: _playerState.CharacterName,
+            HomeWorld: _playerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? string.Empty,
+            TitleId: titleId,
+            Title: titleName,
+            TitleIsPrefix: titleIsPrefix,
+            FreeCompanyTag: fcTag,
+            RaceName: raceName,
+            TribeName: tribeName,
+            GuardianName: guardianName,
+            GuardianIconId: guardianIcon,
+            BirthMonth: _playerState.BirthMonth,
+            BirthDay: _playerState.BirthDay,
+            StartTownName: startTownName,
+            StartTownIconId: startTownIcon,
+            GrandCompanyId: gcId,
+            GrandCompanyName: gcName,
+            GrandCompanyRank: gcRank,
+            GrandCompanyRankName: gcRankName,
+            GrandCompanyRankIconId: gcRankIcon,
+            PlayerCommendations: _playerState.PlayerCommendations,
+            IsMentor: _playerState.IsMentor,
+            IsBattleMentor: _playerState.IsBattleMentor,
+            IsTradeMentor: _playerState.IsTradeMentor);
+    }
+
+    private string ResolveGrandCompanyRankName(byte gcId, byte rank, bool isFemale)
+    {
+        if (gcId == 0 || rank == 0) return string.Empty;
+
+        string? text = null;
+        switch (gcId)
+        {
+            case 1 when isFemale:
+                if (_dataManager.GetExcelSheet<GCRankLimsaFemaleText>()?.GetRowOrDefault(rank) is { } r1f)
+                    text = PickRankText(r1f.Singular.ExtractText(), r1f.NameRank.ExtractText());
+                break;
+            case 1:
+                if (_dataManager.GetExcelSheet<GCRankLimsaMaleText>()?.GetRowOrDefault(rank) is { } r1m)
+                    text = PickRankText(r1m.Singular.ExtractText(), r1m.NameRank.ExtractText());
+                break;
+            case 2 when isFemale:
+                if (_dataManager.GetExcelSheet<GCRankGridaniaFemaleText>()?.GetRowOrDefault(rank) is { } r2f)
+                    text = PickRankText(r2f.Singular.ExtractText(), r2f.NameRank.ExtractText());
+                break;
+            case 2:
+                if (_dataManager.GetExcelSheet<GCRankGridaniaMaleText>()?.GetRowOrDefault(rank) is { } r2m)
+                    text = PickRankText(r2m.Singular.ExtractText(), r2m.NameRank.ExtractText());
+                break;
+            case 3 when isFemale:
+                if (_dataManager.GetExcelSheet<GCRankUldahFemaleText>()?.GetRowOrDefault(rank) is { } r3f)
+                    text = PickRankText(r3f.Singular.ExtractText(), r3f.NameRank.ExtractText());
+                break;
+            case 3:
+                if (_dataManager.GetExcelSheet<GCRankUldahMaleText>()?.GetRowOrDefault(rank) is { } r3m)
+                    text = PickRankText(r3m.Singular.ExtractText(), r3m.NameRank.ExtractText());
+                break;
+        }
+
+        return string.IsNullOrWhiteSpace(text) ? $"Rank {rank}" : text;
+
+        static string? PickRankText(string? singular, string? nameRank)
+            => !string.IsNullOrWhiteSpace(singular) ? singular : nameRank;
+    }
+
+    public unsafe List<TribeReputationInfo> GetTribeReputations()
+    {
+        var list = new List<TribeReputationInfo>();
+        if (!_playerState.IsLoaded || _beastTribes == null) return list;
+
+        var nativePs = PlayerState.Instance();
+        foreach (var row in _beastTribes)
+        {
+            if (row.RowId == 0) continue;
+            var name = row.Name.ExtractText();
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            var tribeId = (byte)row.RowId;
+            var rank = nativePs != null ? nativePs->GetBeastTribeRank(tribeId) : (byte)0;
+            var curr = nativePs != null ? nativePs->GetBeastTribeCurrentReputation(tribeId) : (ushort)0;
+            var needed = nativePs != null ? nativePs->GetBeastTribeNeededReputation(tribeId) : (ushort)0;
+            var expId = (byte)row.Expansion.RowId;
+            var expName = expId switch
+            {
+                0 => "A Realm Reborn",
+                1 => "Heavensward",
+                2 => "Stormblood",
+                3 => "Shadowbringers",
+                4 => "Endwalker",
+                5 => "Dawntrail",
+                _ => Loc.T("Expansão {0}", expId),
+            };
+
+            var rankName = ResolveTribeRankName(rank, needed, row.MaxRank);
+            var iconId = row.IconReputation > 0 ? row.IconReputation : row.Icon;
+
+            list.Add(new TribeReputationInfo(
+                TribeId: tribeId,
+                Name: Capitalize(name),
+                IconId: iconId,
+                Rank: rank,
+                MaxRank: row.MaxRank,
+                RankName: rankName,
+                CurrentReputation: curr,
+                NeededReputation: needed,
+                ExpansionName: expName,
+                ExpansionId: expId,
+                DisplayOrder: row.DisplayOrder,
+                IsUnlocked: rank > 0));
+        }
+
+        list.Sort((a, b) =>
+        {
+            var u = b.IsUnlocked.CompareTo(a.IsUnlocked);
+            if (u != 0) return u;
+            var e = b.ExpansionId.CompareTo(a.ExpansionId);
+            return e != 0 ? e : a.DisplayOrder.CompareTo(b.DisplayOrder);
+        });
+
+        return list;
+    }
+
+    private string ResolveTribeRankName(byte rank, ushort neededRep, byte maxRank)
+    {
+        if (rank == 0) return Loc.T("Bloqueada");
+        if (_beastRanks == null) return $"Rank {rank}/{maxRank}";
+
+        if (neededRep > 0)
+        {
+            foreach (var r in _beastRanks)
+            {
+                if (r.RequiredReputation == neededRep)
+                {
+                    var txt = r.Name.ExtractText();
+                    if (!string.IsNullOrWhiteSpace(txt)) return txt;
+                }
+            }
+        }
+
+        var fallbackIdx = (uint)Math.Max(0, rank - 1);
+        var row = _beastRanks.GetRowOrDefault(fallbackIdx);
+        var fallback = row?.Name.ExtractText();
+        return !string.IsNullOrWhiteSpace(fallback) ? fallback : $"Rank {rank}/{maxRank}";
+    }
+}
