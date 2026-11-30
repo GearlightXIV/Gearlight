@@ -331,12 +331,39 @@ public sealed partial class ArmoryWindow
         BeginGrid();
         if (hasImage)
         {
-            if (DrawGalleryCard("##bgcustom_current", Path.GetFileName(path), _config.Theme == StageTheme.CustomImage, 16f / 9f, (dl, a, b) =>
+            // same geometry as DrawGalleryCard, for the remove (x) badge in the card's top-left corner
+            var cardPos = ImGui.GetCursorScreenPos();
+            var colW = MathF.Floor((ImGui.GetContentRegionAvail().X - MathF.Round(6f * dScale)) * 0.5f);
+            var xr = 9f * dScale;
+            var xc = cardPos + new Vector2(xr + 5f * dScale, xr + 5f * dScale);
+            var overX = colW > 0 && Vector2.Distance(ImGui.GetMousePos(), xc) <= xr + 2f * dScale;
+
+            var cardClicked = DrawGalleryCard("##bgcustom_current", Path.GetFileName(path), _config.Theme == StageTheme.CustomImage, 16f / 9f, (dl, a, b) =>
                 {
                     var wrap = _textureProvider.GetFromFile(path).GetWrapOrDefault();
                     if (wrap != null) DrawCoverImage(dl, wrap, a, b, 6f);
                     else DrawLoadingShimmer(dl, a, b);
-                }, dScale))
+                }, dScale);
+
+            var xdl = ImGui.GetWindowDrawList();
+            var xCol = ImGui.ColorConvertFloat4ToU32(overX ? new Vector4(1f, 0.45f, 0.40f, 1f) : ColIvory);
+            xdl.AddCircleFilled(xc, xr, ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.07f, overX ? 0.95f : 0.75f)), 20);
+            xdl.AddCircle(xc, xr, xCol, 20, 1.2f);
+            var xh = xr * 0.40f;
+            xdl.AddLine(xc + new Vector2(-xh, -xh), xc + new Vector2(xh, xh), xCol, 1.5f * dScale);
+            xdl.AddLine(xc + new Vector2(xh, -xh), xc + new Vector2(-xh, xh), xCol, 1.5f * dScale);
+            if (overX) ImGui.SetTooltip(Loc.T("Remover esta imagem da Gearlight (o arquivo continua no seu computador)."));
+
+            if (cardClicked && overX)
+            {
+                // forget the image; if it was the stage background, go back to the job's region artwork
+                ApplyBackground(() =>
+                {
+                    _config.CustomBackgroundPath = string.Empty;
+                    if (_config.Theme == StageTheme.CustomImage) _config.Theme = StageTheme.FfxivRegion;
+                });
+            }
+            else if (cardClicked)
             {
                 ApplyBackground(() => _config.Theme = StageTheme.CustomImage);
             }

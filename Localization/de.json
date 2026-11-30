@@ -355,8 +355,6 @@
   "Nenhum gearset encontrado para '{0}'.": "Kein Ausrüstungsset für „{0}“ gefunden.",
   "REPARO {0}%": "REPARATUR {0} %",
   "Uma peça equipada está com {0}% de durabilidade.\nClique para reparar.": "Ein angelegtes Teil hat {0} % Haltbarkeit.\nKlicken zum Reparieren.",
-  "MATÉRIA ×{0}": "MATERIA ×{0}",
-  "{0} peça(s) com 100% de spiritbond: dá para extrair matéria.\nClique para abrir.": "{0} Teil(e) mit 100 % Bindung: Materia kann extrahiert werden.\nKlicken zum Öffnen.",
   "Nada para desfazer.": "Nichts rückgängig zu machen.",
   "Pré-visualizar tintura": "Färbung ansehen",
   "Canal 1": "Kanal 1",
@@ -471,5 +469,9 @@
   "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP- und MP-Leisten (CP/GP für Handwerker und Sammler) oben auf der Bühne.",
   "Esconder HP/MP": "HP/MP ausblenden",
   "Mostrar HP/MP": "HP/MP anzeigen",
-  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "Das Gesichtsaccessoire konnte hier nicht abgelegt werden. Lege es im Gesichtsaccessoire-Fenster des Spiels ab."
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "Das Gesichtsaccessoire konnte hier nicht abgelegt werden. Lege es im Gesichtsaccessoire-Fenster des Spiels ab.",
+  "EQUIPAMENTO MELHOR ×{0}": "BESSERE AUSRÜSTUNG ×{0}",
+  "Você tem peças melhores guardadas:": "Du hast bessere Ausrüstung verstaut:",
+  "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "Klicke, um deine beste Ausrüstung anzulegen („Ausrüstung optimieren“ des Spiels).",
+  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Dieses Bild aus Gearlight entfernen (die Datei bleibt auf deinem Computer)."
 }

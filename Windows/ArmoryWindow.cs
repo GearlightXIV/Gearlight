@@ -491,8 +491,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             var trackLeft = min.X + 76f * MathF.Min(uiScale, 1.35f);
             var trackRight = max.X - 76f * MathF.Min(uiScale, 1.35f);
 
+            _expTrackTop = 0f;
             if (_inspect == null && expInfo != null && expInfo.CanGainExp)
             {
+                _expTrackTop = trackY - MathF.Round(20f * MathF.Min(uiScale, 1.2f)); // "EXP LV n" label sits above the line
                 _backdropRenderer.DrawFf80BottomExpTrack(dl, trackLeft, trackRight, trackY, expInfo, uiScale);
 
                 ImGui.SetCursorScreenPos(new Vector2(trackLeft, trackY - 24f * uiScale));
@@ -547,6 +549,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     }
 
     private (Vector2 Min, Vector2 Max)? _jobsDrawerRect;
+    private float _expTrackTop; // top of the EXP bar + label this frame; 0 when hidden (max level)
 
     /// <summary>
     /// Hide/show button for the HP/MP bars, in the mini toggle style of the gear-slot buttons: right of the bars, on
@@ -1187,6 +1190,17 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     : new Vector4(0.94f, 0.96f, 1.0f, 0.66f);
 
         var rounding = MathF.Round(5f * uiScale);
+        if (sbReady)
+        {
+            // 100% spiritbond: soft pulsing green-gold aura around the piece (right-click → extract materia)
+            var p2 = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3f);
+            var aura = new Vector4(0.48f, 0.92f, 0.70f, 1f);
+            for (var gi = 3; gi >= 1; gi--)
+            {
+                var g = (gi * 2.5f + p2 * 2.5f) * uiScale;
+                dl.AddRectFilled(capMin - new Vector2(g), capMax + new Vector2(g), ImGui.ColorConvertFloat4ToU32(aura with { W = 0.05f + 0.06f * p2 }), rounding + g);
+            }
+        }
         dl.AddRectFilled(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassFill), rounding);
         dl.AddRect(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassBorder), rounding, ImDrawFlags.None, (hovered || isFullBis ? 1.6f : 1.1f) * uiScale);
 

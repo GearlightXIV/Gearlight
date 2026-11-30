@@ -375,8 +375,6 @@
   "Nenhum gearset encontrado para '{0}'.": "No gearset found for '{0}'.",
   "REPARO {0}%": "REPAIR {0}%",
   "Uma peça equipada está com {0}% de durabilidade.\nClique para reparar.": "An equipped piece is at {0}% durability.\nClick to repair.",
-  "MATÉRIA ×{0}": "MATERIA ×{0}",
-  "{0} peça(s) com 100% de spiritbond: dá para extrair matéria.\nClique para abrir.": "{0} piece(s) at 100% spiritbond: materia can be extracted.\nClick to open.",
   "Nada para desfazer.": "Nothing to undo.",
   "Pré-visualizar tintura": "Preview dye",
   "Canal 1": "Channel 1",
@@ -471,5 +469,9 @@
   "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP and MP bars (CP/GP for crafters and gatherers) at the top of the stage.",
   "Esconder HP/MP": "Hide HP/MP",
   "Mostrar HP/MP": "Show HP/MP",
-  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "The game didn't let Gearlight take the facewear off. Remove it from the game's Facewear window."
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "The game didn't let Gearlight take the facewear off. Remove it from the game's Facewear window.",
+  "EQUIPAMENTO MELHOR ×{0}": "BETTER GEAR ×{0}",
+  "Você tem peças melhores guardadas:": "You have better pieces stored:",
+  "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "Click to equip your best gear (the game's Recommended Gear).",
+  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Remove this image from Gearlight (the file stays on your computer)."
 }

@@ -42,6 +42,8 @@ public sealed partial class ArmoryWindow
     // ---------- gear care chips (live equipped gear) ----------
 
     private List<GearSlotInfo>? _careSlots;
+    private List<GearUpgrade>? _gearUpgrades;
+    private object? _gearUpgradesSource;
     private (uint JobId, string JobName, FFXIVClientStructs.FFXIV.Client.Game.InventoryType Container, int Slot)? _unequippedSoul;
     private DateTime _careReadAt = DateTime.MinValue;
     private const int RepairWarnPercent = 20;
@@ -57,25 +59,36 @@ public sealed partial class ArmoryWindow
             _careReadAt = DateTime.UtcNow;
             _careSlots = _gameData.ReadLiveEquippedSlots();
             _unequippedSoul = _gameData.FindUnequippedSoulCrystal();
+            // ask the game's Recommended Gear what it would change (async)
+            var wornGs = _gearsets.FirstOrDefault(g => g.IsEquipped);
+            if (wornGs != null) _gearActions.RequestUpgradeScan((byte)wornGs.ClassJobId);
+        }
+        // pick the scan result up the frame it lands, not on the next 2 s pass
+        var scan = _gearActions.RecommendedSwaps;
+        if (!ReferenceEquals(scan, _gearUpgradesSource))
+        {
+            _gearUpgradesSource = scan;
+            var wornNow = _gearsets.FirstOrDefault(g => g.IsEquipped);
+            _gearUpgrades = wornNow != null && _gearActions.RecommendedSwapsJob == wornNow.ClassJobId && scan is { Count: > 0 }
+                ? _gameData.DescribeGearSwaps(scan) : null;
         }
         if (_careSlots == null) return;
 
         var worn = _careSlots.Where(s => s.ItemId > 0 && s.Condition < 30000).ToList();
         var minCond = worn.Count > 0 ? worn.Min(s => s.Condition / 300) : 100;
-        var ready = _careSlots.Count(s => s.ItemId > 0 && s.Spiritbond >= 10000);
 
         var chips = new List<(string Id, string Label, Vector4 Col, string Tip, OverlayDrawer Drawer)>();
         // A base class with its job's soul crystal unequipped (e.g. Archer with the Soul of the Bard in the Armoury)
         if (_unequippedSoul is { } soul)
             chips.Add(("##careSoul", Loc.T("VIRAR {0}", soul.JobName.ToUpperInvariant()), new Vector4(1f, 0.84f, 0.42f, 1f),
                 Loc.T("Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.", soul.JobName), OverlayDrawer.None));
+        // Better gear sitting in the bags / Armoury Chest: a centred banner at the bottom of the stage
+        DrawGearUpgradeBanner(dl, uiScale);
         if (minCond <= RepairWarnPercent)
             chips.Add(("##careRepair", Loc.T("REPARO {0}%", minCond),
                 minCond <= 10 ? new Vector4(1f, 0.45f, 0.40f, 1f) : new Vector4(1f, 0.74f, 0.36f, 1f),
                 Loc.T("Uma peça equipada está com {0}% de durabilidade.\nClique para reparar.", minCond), OverlayDrawer.Repair));
-        if (ready > 0)
-            chips.Add(("##careMateria", Loc.T("MATÉRIA ×{0}", ready), new Vector4(0.48f, 0.92f, 0.70f, 1f),
-                Loc.T("{0} peça(s) com 100% de spiritbond: dá para extrair matéria.\nClique para abrir.", ready), OverlayDrawer.Extract));
+        // pieces ready for materia extraction glow on the stage itself (DrawSingleRadialGearNode), no chip here
         if (chips.Count == 0) return;
 
         var (rowLeft, rowY, rowH) = _backdropRenderer.LastJobRow;
@@ -112,6 +125,85 @@ public sealed partial class ArmoryWindow
                     else _activeDrawer = _activeDrawer == drawer ? OverlayDrawer.None : drawer;
                 }
                 right = pMin.X - 6f * uiScale;
+            }
+        }
+    }
+
+    /// <summary>
+    /// "BETTER GEAR" banner: bright yellow pill centred above the EXP bar / bottom buttons (over the character's feet,
+    /// clear of the face), glowing. Lists the upgrades in its tooltip; a click runs the game's Recommended Gear.
+    /// </summary>
+    private void DrawGearUpgradeBanner(ImDrawListPtr dl, float uiScale)
+    {
+        if (_gearUpgrades is not { Count: > 0 } ups) return;
+        var winMin = ImGui.GetWindowPos();
+        var winSize = ImGui.GetWindowSize();
+        var yellow = new Vector4(1f, 0.90f, 0.18f, 1f);
+        var label = Loc.T("EQUIPAMENTO MELHOR ×{0}", ups.Count);
+        var fs = MathF.Round(16f * uiScale);
+        bool clicked, hov;
+        using (_fonts.PickMiedinger(fs).Push())
+        {
+            var ts = StageBackdropRenderer.CalcScaledTextSize(label, fs);
+            var chev = MathF.Round(9f * uiScale);
+            var padX = MathF.Round(16f * uiScale);
+            var h = MathF.Round(ts.Y + 12f * uiScale);
+            var w = MathF.Round(padX * 2f + chev + 8f * uiScale + ts.X);
+            // just above the EXP bar, or above the bottom buttons when there's no EXP bar (max level)
+            var winBottom = winMin.Y + winSize.Y;
+            var pScale = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+            var stripTop = winBottom - MathF.Round(30f * pScale) - MathF.Round(14f * Math.Min(uiScale, 1.2f));
+            var bottom = (_expTrackTop > 0f ? _expTrackTop : stripTop) - MathF.Round(10f * uiScale);
+            var pMin = new Vector2(MathF.Round(winMin.X + (winSize.X - w) * 0.5f), MathF.Round(bottom - h));
+            var pMax = pMin + new Vector2(w, h);
+
+            ImGui.SetCursorScreenPos(pMin);
+            clicked = ImGui.InvisibleButton("##gearUpgradeBanner", pMax - pMin);
+            hov = ImGui.IsItemHovered();
+            var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3.4f);
+            for (var i = 3; i >= 1; i--)
+            {
+                var g = (i * 3f + pulse * 3.5f) * uiScale;
+                dl.AddRectFilled(pMin - new Vector2(g), pMax + new Vector2(g), ImGui.ColorConvertFloat4ToU32(yellow with { W = 0.04f + 0.06f * pulse }), h * 0.5f + g);
+            }
+            dl.AddRectFilled(pMin, pMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.20f, 0.03f, hov ? 0.96f : 0.86f)), h * 0.5f);
+            dl.AddRect(pMin, pMax, ImGui.ColorConvertFloat4ToU32(yellow with { W = hov ? 1f : 0.85f }), h * 0.5f, ImDrawFlags.None, 1.4f * uiScale);
+
+            // up chevron, then the label
+            var cc = new Vector2(pMin.X + padX + chev * 0.5f, (pMin.Y + pMax.Y) * 0.5f);
+            var col = ImGui.ColorConvertFloat4ToU32(yellow);
+            dl.AddTriangleFilled(cc + new Vector2(-chev * 0.5f, chev * 0.3f), cc + new Vector2(chev * 0.5f, chev * 0.3f), cc + new Vector2(0f, -chev * 0.45f), col);
+            StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(cc.X + chev * 0.5f + 8f * uiScale, pMin.Y + (h - ts.Y) * 0.5f), fs, col, label, 0.6f);
+
+        }
+
+        // tooltip in the regular UI font (Miedinger is caps-only and has no arrows)
+        if (hov)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            ImGui.BeginTooltip();
+            ImGui.TextColored(ColGold, Loc.T("Você tem peças melhores guardadas:"));
+            foreach (var u in ups.Take(8))
+            {
+                ImGui.TextUnformatted($"{u.SlotName}: {u.NewName}");
+                ImGui.SameLine();
+                ImGui.TextColored(ColTextDim, $"{u.OldItemLevel} » {u.NewItemLevel}");
+            }
+            if (ups.Count > 8) ImGui.TextColored(ColTextDim, "...");
+            ImGui.Spacing();
+            ImGui.TextColored(ColTextDim, Loc.T("Clique para equipar o melhor equipamento (Equipamento recomendado do jogo)."));
+            ImGui.EndTooltip();
+        }
+        if (clicked)
+        {
+            var wornGs = _gearsets.FirstOrDefault(g => g.IsEquipped);
+            if (_gearActions.IsBusy) ShowToast(_gearActions.BusyStatusText);
+            else if (wornGs != null)
+            {
+                _gearActions.StartEquipRecommended((byte)wornGs.ClassJobId);
+                _gearActions.ClearUpgradeScan();
+                _gearUpgrades = null;
+                _careReadAt = DateTime.UtcNow; // look again in 2 s, after the game moved the pieces
             }
         }
     }

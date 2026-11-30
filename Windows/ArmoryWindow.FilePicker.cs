@@ -40,7 +40,7 @@ public sealed partial class ArmoryWindow
 
         _fileDialog.OpenFileDialog(
             Loc.T("Escolher imagem de fundo"),
-            "Image{.png,.jpg,.jpeg}",
+            "Image{.png,.jpg,.jpeg,.bmp,.webp}",
             (ok, files) =>
             {
                 if (!ok || files.Count == 0) return;

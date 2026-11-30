@@ -455,6 +455,7 @@ public sealed class GearActionService : IDisposable
             }
         }
 
+        TickUpgradeScan(dt);
         if (_activeTask == TaskKind.None) return;
 
         _stepTimer += dt;
@@ -851,6 +852,65 @@ public sealed class GearActionService : IDisposable
         module->EquipRecommendedGear();
         _log.Information("[Gearlight] Equipamento recomendado equipado.");
         ScheduleDelayedRefresh(0.8f, reload3D: true, Loc.T("Equipamento recomendado equipado!"));
+    }
+
+    // ==================== BETTER GEAR SCAN ====================
+
+    /// <summary>
+    /// Pieces the game's own Recommended Gear would put on for the current job: (equipment slot, item id) of every
+    /// recommended item that isn't worn yet. Null until the first scan finishes. Using the game's module keeps the
+    /// "better gear" banner honest: clicking it equips exactly these.
+    /// </summary>
+    public List<(int Slot, uint ItemId)>? RecommendedSwaps { get; private set; }
+    /// <summary>Job the last scan was for (a result for another job is ignored after a job change).</summary>
+    public byte RecommendedSwapsJob { get; private set; }
+    private byte _scanJob;
+    private bool _scanRunning;
+    private float _scanTimer;
+    private DateTime _lastScanAt = DateTime.MinValue;
+
+    /// <summary>Starts a background scan (at most every 4 s; skipped while another action or the Character window uses the module).</summary>
+    public unsafe void RequestUpgradeScan(byte classJobId)
+    {
+        if (_scanRunning || IsBusy || classJobId == 0 || DateTime.UtcNow - _lastScanAt < TimeSpan.FromSeconds(3)) return;
+        if (_condition[ConditionFlag.InCombat]) return;
+        _lastScanAt = DateTime.UtcNow;
+        var module = RecommendEquipModule.Instance();
+        if (module == null || module->IsUpdating || !module->SetupForClassJob(classJobId)) return;
+        _scanRunning = true;
+        _scanTimer = 0f;
+        _scanJob = classJobId;
+    }
+
+    private unsafe void TickUpgradeScan(float dt)
+    {
+        if (!_scanRunning) return;
+        _scanTimer += dt;
+        var module = RecommendEquipModule.Instance();
+        if (module == null) { _scanRunning = false; return; }
+        if (_scanTimer < 0.15f || (module->IsUpdating && _scanTimer < 4f)) return;
+        _scanRunning = false;
+        if (module->IsUpdating) return;
+
+        var swaps = new List<(int, uint)>();
+        var items = module->RecommendedItems;
+        for (var i = 0; i < items.Length && i < 13; i++)
+        {
+            if (i == 5) continue; // belt slot, gone from the game
+            var it = items[i].Value;
+            if (it == null || it->ItemId == 0) continue;
+            if (it->Container == InventoryType.EquippedItems) continue; // already worn
+            swaps.Add((i, it->ItemId % 1_000_000));
+        }
+        RecommendedSwaps = swaps;
+        RecommendedSwapsJob = _scanJob;
+    }
+
+    /// <summary>Forget the last scan (after equipping, so the banner hides until the next scan).</summary>
+    public void ClearUpgradeScan()
+    {
+        RecommendedSwaps = null;
+        _lastScanAt = DateTime.MinValue;
     }
 
     // ==================== HELPERS ====================

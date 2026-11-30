@@ -184,9 +184,12 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                 && !string.IsNullOrWhiteSpace(config.CustomBackgroundPath)
                 && File.Exists(config.CustomBackgroundPath))
             {
-                ReleaseTexturesOnly();
+                // The file loads asynchronously: until it's ready keep showing the current background. Falling through
+                // to the procedural builder here cached a gradient under this key and the image never showed.
                 var fileWrap = _textureProvider.GetFromFileAbsolute(config.CustomBackgroundPath).GetWrapOrDefault();
-                if (fileWrap != null)
+                if (fileWrap == null)
+                    return _heroSliceKernelTex != null ? _heroSliceKernelTex : _currentKernelTex;
+                ReleaseTexturesOnly();
                 {
                     var kPtr = _textureProvider.ConvertToKernelTexture(fileWrap, leaveWrapOpen: true);
                     _currentKernelTex = (Texture*)kPtr;

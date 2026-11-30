@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.10
+
+- "BETTER GEAR" banner: when the game's Recommended Gear would swap something in from your bags or Armoury Chest, a glowing yellow button shows up above the bottom bar; one click equips it. The tooltip lists the pieces.
+- Pieces at 100% spiritbond glow on the stage (right-click → Extract Materia) instead of a HUD chip.
+- Per-job scenes: a paused pose comes back on the exact frame and camera angle after switching jobs (it used to restart at 0).
+- Custom background images load reliably (they could get stuck on a gradient); BMP and WebP are accepted too. The custom image card has an ✕ to remove it (the file isn't deleted).
+
 ## 0.1.9
 
 - Eye button next to the HP/MP bars to hide them, in the same style as the weapon/headgear buttons; while hidden it shows up when you hover where the bars were.

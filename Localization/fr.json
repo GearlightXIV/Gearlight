@@ -355,8 +355,6 @@
   "Nenhum gearset encontrado para '{0}'.": "Aucune tenue trouvée pour « {0} ».",
   "REPARO {0}%": "RÉPARER {0} %",
   "Uma peça equipada está com {0}% de durabilidade.\nClique para reparar.": "Une pièce équipée est à {0} % de condition.\nCliquez pour réparer.",
-  "MATÉRIA ×{0}": "MATÉRIA ×{0}",
-  "{0} peça(s) com 100% de spiritbond: dá para extrair matéria.\nClique para abrir.": "{0} pièce(s) à 100 % de symbiose : matérialisation possible.\nCliquez pour ouvrir.",
   "Nada para desfazer.": "Rien à annuler.",
   "Pré-visualizar tintura": "Aperçu de teinture",
   "Canal 1": "Canal 1",
@@ -471,5 +469,9 @@
   "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "Barres de PV et PM (PS/PR pour les artisans et récolteurs) en haut de la scène.",
   "Esconder HP/MP": "Masquer PV/PM",
   "Mostrar HP/MP": "Afficher PV/PM",
-  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "Le jeu n'a pas permis de retirer l'accessoire de visage ici. Retirez-le depuis la fenêtre des accessoires de visage du jeu."
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "Le jeu n'a pas permis de retirer l'accessoire de visage ici. Retirez-le depuis la fenêtre des accessoires de visage du jeu.",
+  "EQUIPAMENTO MELHOR ×{0}": "MEILLEUR ÉQUIPEMENT ×{0}",
+  "Você tem peças melhores guardadas:": "Vous avez de meilleures pièces en réserve :",
+  "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "Cliquez pour équiper votre meilleur équipement (l'« Équipement recommandé » du jeu).",
+  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Retirer cette image de Gearlight (le fichier reste sur votre ordinateur)."
 }

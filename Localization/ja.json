@@ -355,8 +355,6 @@
   "Nenhum gearset encontrado para '{0}'.": "「{0}」のギアセットが見つかりません。",
   "REPARO {0}%": "修理 {0}%",
   "Uma peça equipada está com {0}% de durabilidade.\nClique para reparar.": "装備中のアイテムの耐久度が {0}% です。\nクリックで修理します。",
-  "MATÉRIA ×{0}": "マテリア ×{0}",
-  "{0} peça(s) com 100% de spiritbond: dá para extrair matéria.\nClique para abrir.": "錬精度100%の装備が {0} 個あります: マテリア精製できます。\nクリックで開きます。",
   "Nada para desfazer.": "元に戻す操作はありません。",
   "Pré-visualizar tintura": "染色プレビュー",
   "Canal 1": "チャンネル 1",
@@ -471,5 +469,9 @@
   "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "ステージ上部のHP・MPバー（クラフター・ギャザラーはCP/GP）。",
   "Esconder HP/MP": "HP/MPを隠す",
   "Mostrar HP/MP": "HP/MPを表示",
-  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "ここではフェイスアクセサリーを外せませんでした。ゲームのフェイスアクセサリー画面から外してください。"
+  "O jogo não deixou tirar o facewear por aqui. Tire pela janela de Facewear do jogo.": "ここではフェイスアクセサリーを外せませんでした。ゲームのフェイスアクセサリー画面から外してください。",
+  "EQUIPAMENTO MELHOR ×{0}": "よりよい装備 ×{0}",
+  "Você tem peças melhores guardadas:": "よりよい装備を所持しています：",
+  "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "クリックでさいきょう装備を装備します。",
+  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "この画像をGearlightから削除します（ファイルはPCに残ります）。"
 }

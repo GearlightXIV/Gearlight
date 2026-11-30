@@ -35,6 +35,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _stylePending;
     private bool _modsSynced;
     private int _postModReapplyTicks;
+    /// <summary>
+    /// False from Setup until the stage finished restoring its look (camera calibrated, paused frame re-reached, post-mod
+    /// reapply done). While false the live camera / animation time are in flux and must not be saved over the job's.
+    /// </summary>
+    private bool _sceneSettled;
     private int _emotePropRestartTicks;
     private WeaponModelId _savedMainHand;
     private WeaponModelId _savedOffHand;
@@ -335,7 +340,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                         _postModReapplyTicks--;
                         if (_postModReapplyTicks == 0)
                         {
+                            // SetPose inside restarts the animation from 0: put a paused frame back where it was
+                            var keepTime = _currentAnimTime;
                             ForceWeaponAndPoseState(logDiag: true);
+                            if (_isPaused && keepTime > 0.01f)
+                            {
+                                _currentAnimTime = keepTime;
+                                RestorePausedFrame();
+                            }
+                            _sceneSettled = true;
                             _emotePropRestartTicks = 60;
                         }
                     }
@@ -890,6 +903,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _isSetup = true;
         _stylePending = true;
         _modsSynced = false;
+        _sceneSettled = false;
         _cameraCalibrated = false;
         _loadedSettleFrames = 0;
         _ticksSinceSetup = 0;
@@ -1688,15 +1702,18 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private void StoreJobStage(uint job)
     {
         if (job == 0) return;
+        var settled = (_sceneSettled || _ticksSinceSetup > 240) && _restoreEmoteRemaining <= 0f; // 240 frames: never stay "loading" forever
+        var prev = _config.StageByJob.GetValueOrDefault(job);
+        var keepPrev = !settled && prev != null && job == _stageJobId;
         _config.StageByJob[job] = new JobStageState
         {
             ExpressionId = _expressionId,
             FacialEmoteTimelineId = _facialTimelineId,
             Paused = _isPaused,
-            PoseTime = _currentAnimTime,
-            EmoteElapsed = _emoteElapsed,
+            PoseTime = keepPrev && _isPaused ? prev!.PoseTime : _currentAnimTime,
+            EmoteElapsed = keepPrev && _isPaused ? prev!.EmoteElapsed : _emoteElapsed,
             WeaponDrawn = _weaponDrawn,
-            Camera = _userCamera != null && _isSetup && _cameraCalibrated ? CaptureCamera() : _userCamera,
+            Camera = _userCamera != null && _isSetup && _cameraCalibrated && settled ? CaptureCamera() : _userCamera,
             Lighting = _config.Lighting,
             UseHeadgearOverride = _config.UseHeadgearOverride,
             HideHeadgearOverride = _config.HideHeadgearOverride,

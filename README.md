@@ -21,7 +21,8 @@ full-screen stage inspired by modern RPG showcases.
   create one for a job that has none. A stored soul crystal can be equipped in one click.
 - **Swap gear from the stage**: click a worn piece to see every piece for that slot in your inventory and Armoury
   Chest, with the item level difference, materia and a BiS mark, and equip it.
-- **Gear at a glance**: materia diamonds and a durability bar on every slot; repair and spiritbond warnings.
+- **Gear at a glance**: materia diamonds and a durability bar on every slot; repair warnings, pieces ready for
+  materia extraction glow, and a "better gear" button when the game would equip something better you own.
 - **Facewear**: see what you wear and pick any unlocked facewear from a slot next to the head.
 - **Glamour Plates**: browse all plates and preview them on your character.
 - **Dyes**: preview any dye on a piece live on the stage; "Dye for real" opens the game's own dye window on that piece.

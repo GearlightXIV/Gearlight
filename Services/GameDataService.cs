@@ -70,6 +70,8 @@ public sealed record StainOption(byte Id, string Name, Vector4 Color, byte Shade
 /// <summary>A piece in the inventory / Armoury Chest that can go into an equipment slot.</summary>
 public sealed record EquipCandidate(InventoryType Container, int Slot, uint ItemId, bool IsHq, string Name, uint IconId,
     uint ItemLevel, byte Rarity, string Location, List<MateriaInfo> Materias, int SafeSlots);
+/// <summary>A piece in the bags / Armoury Chest with a higher item level than what the slot has now.</summary>
+public sealed record GearUpgrade(string SlotName, uint OldItemLevel, string NewName, uint NewItemLevel);
 public sealed record PoseOption(ushort RowId, string Name, byte Category, bool IsBattleRelated, uint IconId = 0);
 public sealed record ExpressionOption(byte RowId, string Name, uint IconId = 0);
 public sealed record BannerBgOption(ushort RowId, string Name, uint ImageIconId);
@@ -1503,6 +1505,28 @@ public sealed class GameDataService
             }
         }
         return result.OrderByDescending(x => x.ItemLevel).ThenBy(x => x.Name).ToList();
+    }
+
+    /// <summary>
+    /// Turns the game's Recommended Gear picks (slot, item id) into readable upgrades: slot name, worn item level and
+    /// the new piece. Rings are compared against the lower worn ring.
+    /// </summary>
+    public List<GearUpgrade> DescribeGearSwaps(IEnumerable<(int Slot, uint ItemId)> swaps)
+    {
+        var result = new List<GearUpgrade>();
+        var worn = ReadLiveEquippedSlots();
+        foreach (var (slot, itemId) in swaps)
+        {
+            if (_items?.GetRowOrDefault(itemId) is not { } row) continue;
+            GearSlotInfo? cur;
+            if (slot is 11 or 12)
+                cur = worn.Where(w => w.SlotIndex is 11 or 12).OrderBy(w => w.ItemId > 0 ? w.ItemLevel : 0u).FirstOrDefault();
+            else
+                cur = worn.FirstOrDefault(w => w.SlotIndex == slot);
+            var oldIlv = cur is { ItemId: > 0 } ? cur.ItemLevel : 0u;
+            result.Add(new GearUpgrade(cur?.SlotName ?? string.Empty, oldIlv, row.Name.ExtractText(), row.LevelItem.RowId));
+        }
+        return result;
     }
 
     /// <summary>
