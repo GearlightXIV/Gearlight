@@ -84,6 +84,8 @@ public class Configuration : IPluginConfiguration
     public bool SeenWelcomeTips { get; set; }
     /// <summary>Examine (Inspect) opens in Gearlight instead of the game's window.</summary>
     public bool UseGearlightInspect { get; set; } = true;
+    /// <summary>Live HP/MP (CP/GP) bars at the top of the stage.</summary>
+    public bool ShowVitals { get; set; } = true;
     public bool EnableOpenHotkey { get; set; } = false; // opt-in shortcut that toggles the window
     /// <summary>Shortcut modifier: 0 = Ctrl, 1 = Shift, 2 = Alt (Alt+C for new installs; Ctrl+C is "copy" elsewhere).</summary>
     public int HotkeyModifier { get; set; } = 2;

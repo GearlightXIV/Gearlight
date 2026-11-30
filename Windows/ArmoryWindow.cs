@@ -721,7 +721,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // Live HP/MP centred at the top of the stage — only for the worn gear (a previewed gearset would have
         // different numbers) and never while inspecting someone else.
         _vitalsBottom = 0f;
-        if (!inspecting && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals)
+        if (_config.ShowVitals && !inspecting && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals)
         {
             _backdropRenderer.DrawVitalsCentered(dl, min.X + (max.X - min.X) * 0.5f, min.Y + 28f * uiScale, vitals, uiScale);
             _vitalsBottom = min.Y + 28f * uiScale + 32f * uiScale; // text + bar + glow

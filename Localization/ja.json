@@ -466,5 +466,7 @@
   "Job atual.": "現在のジョブ",
   "Clique para trocar para {0} (gearset '{1}').": "クリックで{0}に切り替え（ギアセット「{1}」）",
   "Botão direito: só ver o gearset.": "右クリック：ギアセットを表示するだけ",
-  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "ギアセットなし：ゲームでジョブを変更し、＋ボタンで作成してください。"
+  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "ギアセットなし：ゲームでジョブを変更し、＋ボタンで作成してください。",
+  "Mostrar barras de HP/MP": "HP/MPバーを表示",
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "ステージ上部のHP・MPバー（クラフター・ギャザラーはCP/GP）。"
 }

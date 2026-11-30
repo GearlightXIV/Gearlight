@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+- New setting to hide the HP/MP (CP/GP) bars at the top of the stage.
+
 ## 0.1.7
 
 - Facewear slot next to the head toggles: shows the facewear you're wearing and opens a picker with every facewear you've unlocked (equipped with the game's /facewear command, no game window).

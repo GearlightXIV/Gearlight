@@ -466,5 +466,7 @@
   "Job atual.": "Job actuel.",
   "Clique para trocar para {0} (gearset '{1}').": "Cliquez pour passer en {0} (tenue « {1} »).",
   "Botão direito: só ver o gearset.": "Clic droit : voir seulement la tenue.",
-  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "Pas de tenue : changez de job dans le jeu et créez-en une avec le bouton +."
+  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "Pas de tenue : changez de job dans le jeu et créez-en une avec le bouton +.",
+  "Mostrar barras de HP/MP": "Afficher les barres de PV/PM",
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "Barres de PV et PM (PS/PR pour les artisans et récolteurs) en haut de la scène."
 }

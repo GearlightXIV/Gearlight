@@ -204,6 +204,11 @@ public sealed partial class ArmoryWindow
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("Ao examinar alguém, a Gearlight mostra o personagem em 3D com os equipamentos no lugar da janela do jogo."));
 
+        var showVitals = _config.ShowVitals;
+        if (ImGui.Checkbox(Loc.T("Mostrar barras de HP/MP"), ref showVitals)) { _config.ShowVitals = showVitals; _config.Save(); }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco."));
+
         var hotkey = _config.EnableOpenHotkey;
         if (ImGui.Checkbox(Loc.T("Atalho para abrir/fechar"), ref hotkey)) { _config.EnableOpenHotkey = hotkey; _config.Save(); }
         if (ImGui.IsItemHovered())

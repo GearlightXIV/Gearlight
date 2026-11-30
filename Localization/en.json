@@ -466,5 +466,7 @@
   "Job atual.": "Current job.",
   "Clique para trocar para {0} (gearset '{1}').": "Click to switch to {0} (gearset '{1}').",
   "Botão direito: só ver o gearset.": "Right-click: just preview the gearset.",
-  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "No gearset: switch job in the game and create one with the + button."
+  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "No gearset: switch job in the game and create one with the + button.",
+  "Mostrar barras de HP/MP": "Show HP/MP bars",
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP and MP bars (CP/GP for crafters and gatherers) at the top of the stage."
 }

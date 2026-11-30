@@ -466,5 +466,7 @@
   "Job atual.": "Aktueller Job.",
   "Clique para trocar para {0} (gearset '{1}').": "Klicken, um zu {0} zu wechseln (Ausrüstungsset „{1}“).",
   "Botão direito: só ver o gearset.": "Rechtsklick: Ausrüstungsset nur ansehen.",
-  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "Kein Ausrüstungsset: Wechsle im Spiel den Job und erstelle eins mit der +-Taste."
+  "Sem gearset: troque de job pelo jogo e crie um com o botão +.": "Kein Ausrüstungsset: Wechsle im Spiel den Job und erstelle eins mit der +-Taste.",
+  "Mostrar barras de HP/MP": "HP/MP-Leisten anzeigen",
+  "Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco.": "HP- und MP-Leisten (CP/GP für Handwerker und Sammler) oben auf der Bühne."
 }
