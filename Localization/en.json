@@ -475,5 +475,7 @@
   "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "Click to equip your best gear (the game's Recommended Gear).",
   "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Remove this image from Gearlight (the file stays on your computer).",
   "Mostrar status das matérias nos slots": "Show materia stats on the slots",
-  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "Short summary under each piece on the stage, e.g. CRT +108  DH +54."
+  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "Short summary under each piece on the stage, e.g. CRT +108  DH +54.",
+  "Fundo diferente para cada job": "Different background per job",
+  "Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs.": "On: each job remembers its own background. Off: the same background for every job."
 }

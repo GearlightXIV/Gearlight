@@ -475,5 +475,7 @@
   "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "Klicke, um deine beste Ausrüstung anzulegen („Ausrüstung optimieren“ des Spiels).",
   "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Dieses Bild aus Gearlight entfernen (die Datei bleibt auf deinem Computer).",
   "Mostrar status das matérias nos slots": "Materia-Werte an den Plätzen anzeigen",
-  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "Kurze Übersicht unter jedem Teil auf der Bühne, z. B. CRT +108  DH +54."
+  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "Kurze Übersicht unter jedem Teil auf der Bühne, z. B. CRT +108  DH +54.",
+  "Fundo diferente para cada job": "Eigener Hintergrund pro Job",
+  "Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs.": "An: Jeder Job merkt sich seinen eigenen Hintergrund. Aus: derselbe Hintergrund für alle Jobs."
 }

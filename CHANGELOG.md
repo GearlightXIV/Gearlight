@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.13
+
+- Custom backgrounds: you can keep several images (adding one no longer replaces the last), each with its own remove button, available on every job.
+- New option under the background gallery: "Different background per job" (turn it off to use one background everywhere).
+- Switching job from Gearlight closes the open drawers.
+- BiS pieces keep showing their item level, coloured gold (item and melds match the BiS) or amber (item matches, melds differ), instead of a check mark.
+- The default open/close shortcut is now Shift+C (Alt+C is Discord's clip key). If you never turned the shortcut on, it moves to Shift+C; a shortcut you already use is kept.
+
 ## 0.1.12
 
 - Portrait backdrops are now built by Gearlight from the portrait image, like the plate artworks: the character is no longer squashed and the backdrop fills the whole window (brightness, blur and framing apply too).

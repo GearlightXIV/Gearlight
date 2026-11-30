@@ -7,7 +7,7 @@ namespace Gearlight.Services;
 
 /// <summary>
 /// Global shortcut that toggles the Gearlight window: a modifier (Ctrl / Shift / Alt) + a key, both chosen in
-/// Settings (<c>HotkeyModifier</c>, <c>HotkeyKey</c>; Alt+C for new installs). Exactly that modifier must be held.
+/// Settings (<c>HotkeyModifier</c>, <c>HotkeyKey</c>; Shift+C for new installs). Exactly that modifier must be held.
 /// Ignored while typing (game chat / any text field or ImGui input), so e.g. Ctrl+C keeps copying text there.
 /// </summary>
 public sealed unsafe class HotkeyService

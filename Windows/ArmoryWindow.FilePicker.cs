@@ -44,6 +44,9 @@ public sealed partial class ArmoryWindow
             (ok, files) =>
             {
                 if (!ok || files.Count == 0) return;
+                // add to the list (a new image never replaces the others) and use it
+                _config.CustomBackgroundPaths.RemoveAll(x => string.Equals(x, files[0], StringComparison.OrdinalIgnoreCase));
+                _config.CustomBackgroundPaths.Insert(0, files[0]);
                 _config.CustomBackgroundPath = files[0];
                 _config.Theme = StageTheme.CustomImage;
                 _config.Save();

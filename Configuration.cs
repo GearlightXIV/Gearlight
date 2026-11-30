@@ -55,7 +55,7 @@ public class StageSceneSnapshot
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 14;
+    public int Version { get; set; } = 15;
 
     public StageTheme Theme { get; set; } = StageTheme.FfxivRegion;
     public LightingPreset Lighting { get; set; } = LightingPreset.NaturalStudio;
@@ -89,8 +89,8 @@ public class Configuration : IPluginConfiguration
     /// <summary>Short materia stat summary ("CRT +108  DH +54") under each gear slot's materia diamonds.</summary>
     public bool ShowMateriaStats { get; set; } = false; // opt-in (Settings)
     public bool EnableOpenHotkey { get; set; } = false; // opt-in shortcut that toggles the window
-    /// <summary>Shortcut modifier: 0 = Ctrl, 1 = Shift, 2 = Alt (Alt+C for new installs; Ctrl+C is "copy" elsewhere).</summary>
-    public int HotkeyModifier { get; set; } = 2;
+    /// <summary>Shortcut modifier: 0 = Ctrl, 1 = Shift, 2 = Alt (Shift+C for new installs: Ctrl+C is "copy", Alt+C is Discord's clip key).</summary>
+    public int HotkeyModifier { get; set; } = 1;
     /// <summary>Shortcut key (Dalamud VirtualKey value); C by default.</summary>
     public int HotkeyKey { get; set; } = 0x43;
     public bool HideHeadgearOverride { get; set; } = false;
@@ -111,6 +111,10 @@ public class Configuration : IPluginConfiguration
     public List<Gearlight.Services.SavedStageScene> SavedScenes { get; set; } = new();
     public ushort SelectedFacialEmoteTimelineId { get; set; } = 0; // facial expression emote (/smile...) layered over the pose
     public string CustomBackgroundPath { get; set; } = string.Empty;
+    /// <summary>Every custom image the user added (Backgrounds → Custom); CustomBackgroundPath is the one in use.</summary>
+    public List<string> CustomBackgroundPaths { get; set; } = new();
+    /// <summary>True: each job remembers its own background. False: one background for every job.</summary>
+    public bool BackgroundPerJob { get; set; } = true;
 
     // Slot 3 (DyePreview / ObjectIndex 443): natively mapped by Penumbra to Your Character (mods work automatically!),
     // and NEVER collides with Character ('C' = 0), Examine (1), TryOn (2), or Portrait Editor (4)!

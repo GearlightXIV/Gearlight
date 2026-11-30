@@ -112,6 +112,24 @@ public sealed class Plugin : IDalamudPlugin
             config.Save();
         }
 
+        if (config.Version < 15)
+        {
+            // v15: Alt+C is Discord's "save clip" key. Anyone who never turned the shortcut on moves to Shift+C;
+            // a shortcut already in use stays as it is.
+            if (!config.EnableOpenHotkey && config.HotkeyModifier == 2 && config.HotkeyKey == 0x43)
+                config.HotkeyModifier = 1;
+            config.Version = 15;
+            config.Save();
+        }
+
+        // Custom background images became a list: keep the one in use in it.
+        if (!string.IsNullOrWhiteSpace(config.CustomBackgroundPath)
+            && !config.CustomBackgroundPaths.Contains(config.CustomBackgroundPath, StringComparer.OrdinalIgnoreCase))
+        {
+            config.CustomBackgroundPaths.Insert(0, config.CustomBackgroundPath);
+            config.Save();
+        }
+
         // Localization must be ready before any service builds display strings.
         var langDir = Path.Combine(pluginInterface.ConfigDirectory.FullName, "lang");
         try { Directory.CreateDirectory(langDir); } catch { /* optional drop-in folder */ }

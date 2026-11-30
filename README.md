@@ -43,7 +43,7 @@ full-screen stage inspired by modern RPG showcases.
 | `/gearlight` | Open / close |
 | `/gearlight <job>` | Open on a job or gearset, e.g. `/gearlight war` |
 
-Optional keyboard shortcut (Alt+C by default, any modifier + key): Studio 3D → Settings.
+Optional keyboard shortcut (Shift+C by default, any modifier + key): Studio 3D → Settings.
 
 ## Compatibility
 

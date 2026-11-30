@@ -89,6 +89,16 @@ public sealed partial class ArmoryWindow
         ImGui.PopStyleColor();
 
         DrawBackgroundSliders();
+
+        var perJob = _config.BackgroundPerJob;
+        if (ImGui.Checkbox(Loc.T("Fundo diferente para cada job"), ref perJob))
+        {
+            _config.BackgroundPerJob = perJob;
+            if (perJob && _stageRenderer.ActiveClassJobId != 0) _config.BackgroundByJob[_stageRenderer.ActiveClassJobId] = Gearlight.Services.JobBackgroundChoice.Capture(_config);
+            _config.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs."));
     }
 
     private void DrawBgCategoryTabs(float dScale)
@@ -326,11 +336,14 @@ public sealed partial class ArmoryWindow
 
     private void DrawCustomImageCard(float dScale)
     {
-        var path = _config.CustomBackgroundPath;
-        var hasImage = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
         BeginGrid();
-        if (hasImage)
+        string? remove = null;
+        var images = _config.CustomBackgroundPaths.Where(File.Exists).ToList();
+        for (var i = 0; i < images.Count; i++)
         {
+            var path = images[i];
+            var inUse = _config.Theme == StageTheme.CustomImage && string.Equals(_config.CustomBackgroundPath, path, StringComparison.OrdinalIgnoreCase);
+
             // same geometry as DrawGalleryCard, for the remove (x) badge in the card's top-left corner
             var cardPos = ImGui.GetCursorScreenPos();
             var colW = MathF.Floor((ImGui.GetContentRegionAvail().X - MathF.Round(6f * dScale)) * 0.5f);
@@ -338,7 +351,7 @@ public sealed partial class ArmoryWindow
             var xc = cardPos + new Vector2(xr + 5f * dScale, xr + 5f * dScale);
             var overX = colW > 0 && Vector2.Distance(ImGui.GetMousePos(), xc) <= xr + 2f * dScale;
 
-            var cardClicked = DrawGalleryCard("##bgcustom_current", Path.GetFileName(path), _config.Theme == StageTheme.CustomImage, 16f / 9f, (dl, a, b) =>
+            var cardClicked = DrawGalleryCard($"##bgcustom_{i}", Path.GetFileName(path), inUse, 16f / 9f, (dl, a, b) =>
                 {
                     var wrap = _textureProvider.GetFromFile(path).GetWrapOrDefault();
                     if (wrap != null) DrawCoverImage(dl, wrap, a, b, 6f);
@@ -354,19 +367,28 @@ public sealed partial class ArmoryWindow
             xdl.AddLine(xc + new Vector2(xh, -xh), xc + new Vector2(-xh, xh), xCol, 1.5f * dScale);
             if (overX) ImGui.SetTooltip(Loc.T("Remover esta imagem da Gearlight (o arquivo continua no seu computador)."));
 
-            if (cardClicked && overX)
-            {
-                // forget the image; if it was the stage background, go back to the job's region artwork
+            if (cardClicked && overX) remove = path;
+            else if (cardClicked)
                 ApplyBackground(() =>
                 {
-                    _config.CustomBackgroundPath = string.Empty;
-                    if (_config.Theme == StageTheme.CustomImage) _config.Theme = StageTheme.FfxivRegion;
+                    _config.CustomBackgroundPath = path;
+                    _config.Theme = StageTheme.CustomImage;
                 });
-            }
-            else if (cardClicked)
+        }
+
+        if (remove != null)
+        {
+            ApplyBackground(() =>
             {
-                ApplyBackground(() => _config.Theme = StageTheme.CustomImage);
-            }
+                _config.CustomBackgroundPaths.RemoveAll(x => string.Equals(x, remove, StringComparison.OrdinalIgnoreCase));
+                if (string.Equals(_config.CustomBackgroundPath, remove, StringComparison.OrdinalIgnoreCase))
+                {
+                    // it was the one in use: switch to the next image, or back to the region artwork
+                    var next = _config.CustomBackgroundPaths.FirstOrDefault(File.Exists);
+                    _config.CustomBackgroundPath = next ?? string.Empty;
+                    if (next == null && _config.Theme == StageTheme.CustomImage) _config.Theme = StageTheme.FfxivRegion;
+                }
+            });
         }
 
         if (DrawGalleryCard("##bgcustom_pick", Loc.T("Escolher imagem..."), false, 16f / 9f, (dl, a, b) =>

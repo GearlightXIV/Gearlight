@@ -1254,35 +1254,26 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var iconMin = new Vector2(capMax.X - iconSz - pad, capMin.Y + pad);
         var iconMax = capMax - new Vector2(pad, pad);
 
-        if (isFullBis)
+        // Item level square. BiS pieces keep their number, coloured instead of replaced by a mark: gold for item + melds
+        // matching the BiS, amber when only the item matches (melds differ).
         {
-            // Iconic FF 8.0 golden-yellow square with dark crisp ✓!
-            dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.86f, 0.66f, 0.14f, 0.96f)), 3f * uiScale);
-            var cx = (statusMin.X + statusMax.X) * 0.5f;
-            var cy = (statusMin.Y + statusMax.Y) * 0.5f;
-            var chk = ImGui.ColorConvertFloat4ToU32(new Vector4(0.11f, 0.08f, 0.03f, 1f));
-            dl.AddLine(new Vector2(cx - 6.5f * uiScale, cy + 0.5f * uiScale), new Vector2(cx - 1.5f * uiScale, cy + 5.5f * uiScale), chk, 2.5f * uiScale);
-            dl.AddLine(new Vector2(cx - 1.5f * uiScale, cy + 5.5f * uiScale), new Vector2(cx + 7.0f * uiScale, cy - 5.5f * uiScale), chk, 2.5f * uiScale);
-        }
-        else if (isPartialBis)
-        {
-            dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.54f, 0.39f, 0.10f, 0.90f)), 3f * uiScale);
-            var cx = (statusMin.X + statusMax.X) * 0.5f;
-            var cy = (statusMin.Y + statusMax.Y) * 0.5f;
-            StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(cx, cy), 5.5f * uiScale,
-                ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.88f, 0.38f, 1f)));
-        }
-        else
-        {
-            dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.84f, 0.88f, 0.94f, 0.24f)), 3f * uiScale);
+            var fill = isFullBis ? new Vector4(0.86f, 0.66f, 0.14f, 0.34f)
+                : isPartialBis ? new Vector4(0.70f, 0.50f, 0.14f, 0.24f)
+                : new Vector4(0.84f, 0.88f, 0.94f, 0.24f);
+            dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(fill), 3f * uiScale);
+            if (isFullBis)
+                dl.AddRect(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 0.84f, 0.36f, 0.85f)), 3f * uiScale, ImDrawFlags.None, 1.1f * uiScale);
             var txt = slot.ItemLevel > 0 ? slot.ItemLevel.ToString() : "—";
+            var txtCol = isFullBis ? new Vector4(1f, 0.86f, 0.38f, 1f)
+                : isPartialBis ? new Vector4(1f, 0.76f, 0.46f, 1f)
+                : ColIvory;
             var ilvSz = MathF.Round(13f * uiScale);
             using (_fonts.PickMiedinger(ilvSz).Push())
             {
                 var ts = StageBackdropRenderer.CalcScaledTextSize(txt, ilvSz);
                 StageBackdropRenderer.AddScaledTextShadow(dl,
                     new Vector2((statusMin.X + statusMax.X - ts.X) * 0.5f, (statusMin.Y + statusMax.Y - ts.Y) * 0.5f),
-                    ilvSz, ImGui.ColorConvertFloat4ToU32(ColIvory), txt, 0.65f);
+                    ilvSz, ImGui.ColorConvertFloat4ToU32(txtCol), txt, 0.75f);
             }
         }
 

@@ -460,6 +460,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         var job = _activeClassJobId;
         if (job == 0) return;
+        if (!_config.BackgroundPerJob)
+        {
+            // one background for every job: leave it alone, and re-sync as if new when per-job comes back on
+            _backgroundJobId = 0;
+            return;
+        }
 
         if (job != _backgroundJobId)
         {

@@ -475,5 +475,7 @@
   "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "クリックでさいきょう装備を装備します。",
   "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "この画像をGearlightから削除します（ファイルはPCに残ります）。",
   "Mostrar status das matérias nos slots": "スロットにマテリアの効果を表示",
-  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "ステージ上の各装備の下に短い要約を表示（例：CRT +108  DH +54）。"
+  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "ステージ上の各装備の下に短い要約を表示（例：CRT +108  DH +54）。",
+  "Fundo diferente para cada job": "ジョブごとに背景を変える",
+  "Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs.": "オン：ジョブごとに背景を記憶します。オフ：すべてのジョブで同じ背景を使います。"
 }

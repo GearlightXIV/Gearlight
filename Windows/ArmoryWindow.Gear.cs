@@ -17,6 +17,10 @@ public sealed partial class ArmoryWindow
     {
         if (_gameData.EquipGearset(gs.Id, gs.GlamourPlateLink))
         {
+            // job switched: close the menus so the new job is shown on a clean stage
+            _jobsOpen = false;
+            _activeDrawer = OverlayDrawer.None;
+            _classOverviewOpen = false;
             _selectedGearsetId = gs.Id;
             RefreshData();
             _stageRenderer.LoadLocalPlayer();
