@@ -121,6 +121,53 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public string? ActiveCustomPoseName => _customPose.ActivePose?.Name;
     public float CurrentAnimTime => _currentAnimTime;
     public bool IsPaused => _isPaused;
+
+    // ---------- gaze (head / eye direction, as in the game's portrait editor) ----------
+    private int _gazeMode;            // 0 natural, 1 camera, 2 manual
+    private Vector2 _gazeManual;      // manual direction, -1..1 on both axes (x = right, y = up)
+    private bool _gazeHead = true;
+    private int _gazeTicks;
+    public int GazeMode => _gazeMode;
+    public Vector2 GazeManual => _gazeManual;
+    public bool GazeHead => _gazeHead;
+
+    /// <summary>Sets where the character looks; applied right away and kept (poses / emotes reset it).</summary>
+    public void SetGaze(int mode, Vector2 manual, bool head)
+    {
+        _gazeMode = Math.Clamp(mode, 0, 2);
+        _gazeManual = Vector2.Clamp(manual, new Vector2(-1f), new Vector2(1f));
+        _gazeHead = head;
+        _gazeTicks = 0;
+        ApplyGaze(force: true);
+    }
+
+    /// <summary>Gaze direction for the current mode (camera: the orbit angles relative to the character's front).</summary>
+    private Vector2 CurrentGazeDirection()
+    {
+        if (_gazeMode == 2) return _gazeManual;
+        var yaw = _orbitYaw - _frontYaw;
+        while (yaw > MathF.PI) yaw -= MathF.Tau;
+        while (yaw < -MathF.PI) yaw += MathF.Tau;
+        return new Vector2(Math.Clamp(yaw, -1f, 1f), Math.Clamp(_orbitPitch, -1f, 1f));
+    }
+
+    private void ApplyGaze(bool force = false)
+    {
+        if (_charaView == null || !IsReady || InspectMode) return;
+        if (!force && ++_gazeTicks < 10) return; // every ~10 frames: pose / emote changes reset it
+        _gazeTicks = 0;
+        if (_gazeMode == 0)
+        {
+            if (!force) return;
+            _charaView->ResetEyeDirection();
+            _charaView->ResetHeadDirection();
+            return;
+        }
+        var d = CurrentGazeDirection();
+        _charaView->SetEyeDirection(d.X, d.Y);
+        if (_gazeHead) _charaView->SetHeadDirection(d.X * 0.7f, d.Y * 0.7f);
+        else _charaView->ResetHeadDirection();
+    }
     public bool WeaponDrawn => _weaponDrawn;
     public int? PreviewingGearsetId => _previewingGearsetId;
 
@@ -337,6 +384,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 }
                 else
                 {
+                    ApplyGaze();
                     if (_postModReapplyTicks > 0)
                     {
                         _postModReapplyTicks--;
@@ -1614,6 +1662,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _config.UseHeadgearOverride = s.UseHeadgearOverride;
             _config.HideHeadgearOverride = s.HideHeadgearOverride;
             _config.CloseVisorOverride = s.CloseVisorOverride;
+            _gazeMode = s.GazeMode;
+            _gazeManual = new Vector2(s.GazeX, s.GazeY);
+            _gazeHead = s.GazeHead;
         }
         else if (_stageJobId != 0)
         {
@@ -1692,6 +1743,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         UseHeadgearOverride = s.UseHeadgearOverride,
         HideHeadgearOverride = s.HideHeadgearOverride,
         CloseVisorOverride = s.CloseVisorOverride,
+        GazeMode = s.GazeMode,
+        GazeX = s.GazeX,
+        GazeY = s.GazeY,
+        GazeHead = s.GazeHead,
     };
 
     private void StoreJobStage(uint job)
@@ -1713,6 +1768,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             UseHeadgearOverride = _config.UseHeadgearOverride,
             HideHeadgearOverride = _config.HideHeadgearOverride,
             CloseVisorOverride = _config.CloseVisorOverride,
+            GazeMode = _gazeMode,
+            GazeX = _gazeManual.X,
+            GazeY = _gazeManual.Y,
+            GazeHead = _gazeHead,
         };
     }
 

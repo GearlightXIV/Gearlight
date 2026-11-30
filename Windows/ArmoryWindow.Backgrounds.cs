@@ -69,8 +69,9 @@ public sealed partial class ArmoryWindow
                 ApplyBackground(() => { _config.Theme = StageTheme.FfxivRegion; _config.FollowCurrentZoneBg = followZone; });
         }
 
-        // Sliders live under the grid; reserve their height so the grid scrolls on its own.
-        var sliderRows = _config.Theme == StageTheme.FfxivRegion ? 3 : 2;
+        // Sliders + the per-job checkbox live under the grid; reserve their height so only the grid scrolls and the
+        // footer always stays in view.
+        var sliderRows = (_config.Theme == StageTheme.FfxivRegion ? 3 : 2) + 1;
         var footerH = sliderRows * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.Y) + MathF.Round(6f * dScale);
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);

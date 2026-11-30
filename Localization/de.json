@@ -477,5 +477,13 @@
   "Mostrar status das matérias nos slots": "Materia-Werte an den Plätzen anzeigen",
   "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "Kurze Übersicht unter jedem Teil auf der Bühne, z. B. CRT +108  DH +54.",
   "Fundo diferente para cada job": "Eigener Hintergrund pro Job",
-  "Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs.": "An: Jeder Job merkt sich seinen eigenen Hintergrund. Aus: derselbe Hintergrund für alle Jobs."
+  "Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs.": "An: Jeder Job merkt sich seinen eigenen Hintergrund. Aus: derselbe Hintergrund für alle Jobs.",
+  "Olhar": "Blick",
+  "Para onde o personagem olha (cabeça e olhos).": "Wohin der Charakter schaut (Kopf und Augen).",
+  "Natural": "Natürlich",
+  "Manual": "Manuell",
+  "Olhando para a câmera": "Schaut in die Kamera",
+  "Olhar da própria animação": "Blick der Animation",
+  "Arraste para escolher a direção.": "Ziehen, um die Richtung zu wählen.",
+  "Virar a cabeça junto": "Kopf mitdrehen"
 }

@@ -477,5 +477,13 @@
   "Mostrar status das matérias nos slots": "スロットにマテリアの効果を表示",
   "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "ステージ上の各装備の下に短い要約を表示（例：CRT +108  DH +54）。",
   "Fundo diferente para cada job": "ジョブごとに背景を変える",
-  "Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs.": "オン：ジョブごとに背景を記憶します。オフ：すべてのジョブで同じ背景を使います。"
+  "Ligado: cada job lembra o seu fundo. Desligado: o mesmo fundo em todos os jobs.": "オン：ジョブごとに背景を記憶します。オフ：すべてのジョブで同じ背景を使います。",
+  "Olhar": "視線",
+  "Para onde o personagem olha (cabeça e olhos).": "キャラクターの視線（頭と目）。",
+  "Natural": "自然",
+  "Manual": "手動",
+  "Olhando para a câmera": "カメラを見る",
+  "Olhar da própria animação": "アニメーション通り",
+  "Arraste para escolher a direção.": "ドラッグで方向を選びます。",
+  "Virar a cabeça junto": "頭も向ける"
 }

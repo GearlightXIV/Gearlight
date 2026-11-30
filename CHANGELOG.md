@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14
+
+- New GAZE button on the bottom bar: choose where the character looks — the animation's own gaze, at the camera (follows when you orbit), or a manual direction you drag on a pad; the head can turn along. Saved per job.
+- BiS pieces: the item level is green when item and melds match the BiS, blue when only the item matches (gold/amber read like a warning).
+- The "Different background per job" option no longer pushes the background gallery into scrolling.
+
 ## 0.1.13
 
 - Custom backgrounds: you can keep several images (adding one no longer replaces the last), each with its own remove button, available on every job.

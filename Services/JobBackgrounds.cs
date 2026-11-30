@@ -58,6 +58,12 @@ public class JobStageState
     public bool UseHeadgearOverride { get; set; }
     public bool HideHeadgearOverride { get; set; }
     public bool CloseVisorOverride { get; set; }
+    /// <summary>Where the character looks: 0 = the animation's own gaze, 1 = at the camera, 2 = manual direction.</summary>
+    public int GazeMode { get; set; }
+    public float GazeX { get; set; }
+    public float GazeY { get; set; }
+    /// <summary>Head turns with the eyes (otherwise only the eyes move).</summary>
+    public bool GazeHead { get; set; } = true;
 }
 
 /// <summary>
