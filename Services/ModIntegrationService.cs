@@ -64,7 +64,123 @@ public sealed unsafe class ModIntegrationService : IDisposable
         _gameData = gameData;
         _log = log;
         _penumbraGetCollectionForObject = _pi.GetIpcSubscriber<int, (bool, bool, (Guid, string))>("Penumbra.GetCollectionForObject.V5");
+        _penumbraCreateTemp = _pi.GetIpcSubscriber<string, string, (int, Guid)>("Penumbra.CreateTemporaryCollection.V6");
+        _penumbraAssignTemp = _pi.GetIpcSubscriber<Guid, int, bool, int>("Penumbra.AssignTemporaryCollection.V5");
+        _penumbraDeleteTemp = _pi.GetIpcSubscriber<Guid, int>("Penumbra.DeleteTemporaryCollection.V5");
         _customizePlus = new CustomizePlusBridge(pluginInterface, log);
+
+        // Penumbra changes (a mod toggled, the player redrawn): the stage keeps the files it loaded, so it has to be
+        // rebuilt to pick them up. Subscribing is harmless when Penumbra isn't installed.
+        try
+        {
+            _penumbraRedrawn = _pi.GetIpcSubscriber<nint, int, object?>("Penumbra.GameObjectRedrawn.V5");
+            _penumbraRedrawn.Subscribe(OnPenumbraRedrawn);
+        }
+        catch (Exception ex) { _log.Debug(ex, "[Gearlight] Penumbra.GameObjectRedrawn indisponível"); }
+        try
+        {
+            _penumbraModSettingChanged = _pi.GetIpcSubscriber<int, Guid, string, bool, object?>("Penumbra.ModSettingChanged.V5");
+            _penumbraModSettingChanged.Subscribe(OnPenumbraModSettingChanged);
+        }
+        catch (Exception ex) { _log.Debug(ex, "[Gearlight] Penumbra.ModSettingChanged indisponível"); }
+    }
+
+    private readonly ICallGateSubscriber<nint, int, object?>? _penumbraRedrawn;
+    private readonly ICallGateSubscriber<int, Guid, string, bool, object?>? _penumbraModSettingChanged;
+
+    /// <summary>UTC time of the last Penumbra change that should rebuild the stage (read by the stage renderer).</summary>
+    public DateTime PenumbraChangedUtc { get; private set; } = DateTime.MinValue;
+
+    private void OnPenumbraRedrawn(nint address, int objectIndex)
+    {
+        if (objectIndex == 0) PenumbraChangedUtc = DateTime.UtcNow; // the local player was redrawn
+    }
+
+    private void OnPenumbraModSettingChanged(int change, Guid collection, string mod, bool inherited)
+    {
+        // only the local player's own collection (sync plugins change other players' temporary collections all the time)
+        try
+        {
+            var (valid, _, (playerCollection, _)) = _penumbraGetCollectionForObject.InvokeFunc(0);
+            if (valid && playerCollection == collection) PenumbraChangedUtc = DateTime.UtcNow;
+        }
+        catch
+        {
+            // Penumbra unavailable: ignore
+        }
+    }
+
+    // ---------- Inspect: the examined player's mods, never ours ----------
+    // The stage actor (DyePreview, 443) normally resolves to the user's own Penumbra collection. While examining
+    // someone a temporary collection is assigned to it: the player's own sync collection (Mare and similar plugins
+    // give each synced player a temporary collection) or an empty one, so the user's mods never show on them.
+    private readonly ICallGateSubscriber<string, string, (int, Guid)> _penumbraCreateTemp;
+    private readonly ICallGateSubscriber<Guid, int, bool, int> _penumbraAssignTemp;
+    private readonly ICallGateSubscriber<Guid, int> _penumbraDeleteTemp;
+    private Guid _inspectEmptyCollection;
+    private bool _inspectCollectionActive;
+    private int _inspectStageIndex = 443;
+
+    /// <summary>Call before the stage Setup of an inspected player. Returns a short description for the log.</summary>
+    public string ApplyInspectCollection(int stageObjectIndex, int inspectedObjectIndex)
+    {
+        _inspectStageIndex = stageObjectIndex;
+        try
+        {
+            var createEc = -1;
+            if (_inspectEmptyCollection == Guid.Empty)
+            {
+                var (ec, id) = _penumbraCreateTemp.InvokeFunc("Gearlight", "Gearlight Inspect");
+                createEc = ec;
+                if (ec is 0 or 1 && id != Guid.Empty) _inspectEmptyCollection = id;
+            }
+
+            // the examined player's own (synced) collection when they have one
+            if (inspectedObjectIndex >= 0)
+            {
+                var (valid, individual, (guid, name)) = _penumbraGetCollectionForObject.InvokeFunc(inspectedObjectIndex);
+                if (valid && individual && guid != Guid.Empty && guid != _inspectEmptyCollection
+                    && _penumbraAssignTemp.InvokeFunc(guid, stageObjectIndex, true) == 0)
+                {
+                    _inspectCollectionActive = true;
+                    return $"coleção do jogador ({name})";
+                }
+            }
+
+            var assignEc = _inspectEmptyCollection != Guid.Empty ? _penumbraAssignTemp.InvokeFunc(_inspectEmptyCollection, stageObjectIndex, true) : -1;
+            if (assignEc is 0 or 1)
+            {
+                _inspectCollectionActive = true;
+                return "sem mods";
+            }
+            return $"Penumbra recusou a coleção temporária (criar={createEc}, atribuir={assignEc}, ator={stageObjectIndex})";
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Inspect: Penumbra indisponível para coleção temporária");
+            return "Penumbra indisponível";
+        }
+    }
+
+    /// <summary>Leaving Inspect: hand the stage actor back to the user's own collection.</summary>
+    public void ClearInspectCollection(int stageObjectIndex)
+    {
+        if (!_inspectCollectionActive) return;
+        _inspectCollectionActive = false;
+        try
+        {
+            // take the slot over with our empty collection (releases a synced player's collection), then delete it
+            if (_inspectEmptyCollection != Guid.Empty)
+            {
+                _penumbraAssignTemp.InvokeFunc(_inspectEmptyCollection, stageObjectIndex, true);
+                _penumbraDeleteTemp.InvokeFunc(_inspectEmptyCollection);
+                _inspectEmptyCollection = Guid.Empty;
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Inspect: falha ao devolver a coleção do palco");
+        }
     }
 
     private readonly CustomizePlusBridge _customizePlus;
@@ -113,7 +229,8 @@ public sealed unsafe class ModIntegrationService : IDisposable
         bool hideHeadgearOverride,
         bool closeVisorOverride,
         bool weaponDrawn,
-        bool appearanceOnly = false)
+        bool appearanceOnly = false,
+        bool keepLiveAppearance = false)
     {
         GlamourerApplied = false;
         AppliedDesignCount = 0;
@@ -159,6 +276,9 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 // appearanceOnly (Glamour Plate previews): keep only Customizations (bit 2) so face/hair/makeup
                 // designs still show, while the plate's gear is never overridden by a design's equipment.
                 var flags = appearanceOnly ? rule.TypeFlags & 2 : rule.TypeFlags;
+                // the worn look: the actor's customize already is Glamourer's current state (manual changes
+                // included); an automation design would put back an older face / hair
+                if (keepLiveAppearance) flags &= ~2;
                 if (flags == 0) continue;
                 ApplyDesignJsonToCharacterData(data, design, flags, useHeadgearOverride, closeVisorOverride);
                 appliedNames.Add(design["Name"]?.ToString() ?? rule.DesignId.ToString()[..8]);
@@ -437,6 +557,10 @@ public sealed unsafe class ModIntegrationService : IDisposable
 
     public void Dispose()
     {
+        try { _penumbraRedrawn?.Unsubscribe(OnPenumbraRedrawn); } catch { /* Penumbra gone */ }
+        try { _penumbraModSettingChanged?.Unsubscribe(OnPenumbraModSettingChanged); } catch { /* Penumbra gone */ }
         _customizePlus.Clear();
+        _inspectCollectionActive |= _inspectEmptyCollection != Guid.Empty;
+        ClearInspectCollection(_inspectStageIndex); // never leave our temporary collection behind in Penumbra
     }
 }

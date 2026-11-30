@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.16
+
+- The stage reloads by itself when a mod in your Penumbra collection is turned on/off or your character is redrawn (a re-enabled hair mod used to stay missing until the next gear change).
+- Your current character keeps its live Glamourer appearance (an automation design no longer brings back an older face or hair).
+- GAZE: the left/right direction was mirrored in Camera and Manual modes; "Turn the head too" now actually turns the head.
+
 ## 0.1.15
 
 - The GAZE panel opens above the bottom bar, inside the window; the direction pad only shows in Manual mode.

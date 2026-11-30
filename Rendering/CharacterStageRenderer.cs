@@ -77,6 +77,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private int _facialSlot = -1;
     private int _facialReplayCooldown;
     private ulong _lastLocalSignature;
+    private DateTime _lastModReloadUtc = DateTime.UtcNow; // changes before the plugin started don't count
 
     // True 360° unclamped upright spherical orbit camera state (strictly level horizon, zero roll!)
     private bool _cameraCalibrated;
@@ -144,18 +145,20 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// <summary>Gaze direction for the current mode (camera: the orbit angles relative to the character's front).</summary>
     private Vector2 CurrentGazeDirection()
     {
-        if (_gazeMode == 2) return _gazeManual;
+        // the game's X axis is mirrored from the screen (pad right = look to the screen's right)
+        if (_gazeMode == 2) return new Vector2(-_gazeManual.X, _gazeManual.Y);
         var yaw = _orbitYaw - _frontYaw;
         while (yaw > MathF.PI) yaw -= MathF.Tau;
         while (yaw < -MathF.PI) yaw += MathF.Tau;
-        return new Vector2(Math.Clamp(yaw, -1f, 1f), Math.Clamp(_orbitPitch, -1f, 1f));
+        // the game's eye/head X axis runs opposite to our orbit yaw (tested: looking at the camera was mirrored)
+        return new Vector2(Math.Clamp(-yaw, -1f, 1f), Math.Clamp(_orbitPitch, -1f, 1f));
     }
 
     private void ApplyGaze(bool force = false)
     {
         if (_charaView == null || !IsReady || InspectMode) return;
-        if (!force && ++_gazeTicks < 10) return; // every ~10 frames: pose / emote changes reset it
-        _gazeTicks = 0;
+        // every frame: the animation drives the head each frame and would win over a value set only now and then
+        _gazeTicks++;
         if (_gazeMode == 0)
         {
             if (!force) return;
@@ -165,8 +168,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         var d = CurrentGazeDirection();
         _charaView->SetEyeDirection(d.X, d.Y);
-        if (_gazeHead) _charaView->SetHeadDirection(d.X * 0.7f, d.Y * 0.7f);
+        if (_gazeHead) _charaView->SetHeadDirection(d.X, d.Y);
         else _charaView->ResetHeadDirection();
+        if (force) _log.Information($"[Gearlight] Olhar: modo={_gazeMode}, dir=({d.X:F2}, {d.Y:F2}), cabeça={_gazeHead}.");
     }
     public bool WeaponDrawn => _weaponDrawn;
     public int? PreviewingGearsetId => _previewingGearsetId;
@@ -309,6 +313,17 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var desiredSlot = ResolveSafeSlotIndex();
             if (_isSetup && desiredSlot != _activeSlotIndex)
             {
+                LoadLocalPlayerInternal();
+            }
+
+            // A Penumbra mod changed / the player was redrawn: rebuild the live character (0.6 s after the last change,
+            // so toggling several mods only reloads once)
+            var modsChanged = _modIntegration.PenumbraChangedUtc;
+            if (_isSetup && _previewingGearsetId == null && !InspectMode && modsChanged > _lastModReloadUtc
+                && DateTime.UtcNow - modsChanged > TimeSpan.FromSeconds(0.6))
+            {
+                _lastModReloadUtc = modsChanged;
+                _log.Information("[Gearlight] Penumbra mudou (mod/redraw): recarregando o palco.");
                 LoadLocalPlayerInternal();
             }
 
@@ -576,8 +591,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     }
 
     /// <summary>Leaving Inspect: give the local character its stage look back.</summary>
+    /// <summary>Object index of the stage actor (CharaView slot n is screen actor 440 + n; slot 3 = 443).</summary>
+    private int StageObjectIndex => 440 + (int)ResolveSafeSlotIndex();
+
     private void RestoreFromInspect()
     {
+        if (InspectMode) _modIntegration.ClearInspectCollection(StageObjectIndex);
         InspectMode = false;
         if (_inspectStash is not { } st) return;
         (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed) = st;
@@ -598,6 +617,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             if (data == null) return;
             data->CustomizeData = inspect.Customize;
             data->HideVieraEars = inspect.HideVieraEars;
+            // their mods (sync collection) or none — never the user's own collection
+            var target = _objectTable.SearchByEntityId(inspect.EntityId);
+            var how = _modIntegration.ApplyInspectCollection(StageObjectIndex, target != null ? target.ObjectIndex : -1);
+            _log.Information($"[Gearlight] Inspect: mods do palco = {how}.");
             SetupPortraitWithData(data, gs.ClassJobId);
         }
         catch (Exception ex)
@@ -888,7 +911,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _config.HideHeadgearOverride,
                 _config.CloseVisorOverride,
                 _weaponDrawn,
-                appearanceOnly: glamourerAppearanceOnly);
+                appearanceOnly: glamourerAppearanceOnly,
+                keepLiveAppearance: _previewingGearsetId == null); // live character: its customize is already Glamourer's state
         }
 
         var itemsDiag = string.Join(",", itemIds.ToArray());
