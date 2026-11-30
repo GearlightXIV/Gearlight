@@ -8,8 +8,10 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>Gearlight</RootNamespace>
     <AssemblyName>Gearlight</AssemblyName>
-    <Version>0.1.0.0</Version>
+    <Version>0.1.1.0</Version>
     <Authors>SyntheticG</Authors>
+    <Copyright>Copyright (C) 2026 SyntheticG</Copyright>
+    <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
     <Description>Cinematic 3D character, gearset and equipment viewer for FFXIV.</Description>
     <DalamudLibPath>$(AppData)\XIVLauncher\addon\Hooks\dev\</DalamudLibPath>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>

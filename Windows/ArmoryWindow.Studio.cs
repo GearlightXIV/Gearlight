@@ -179,7 +179,7 @@ public sealed partial class ArmoryWindow
                     try
                     {
                         Directory.CreateDirectory(openPath);
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", openPath) { UseShellExecute = true });
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{openPath}\"") { UseShellExecute = true });
                     }
                     catch { /* ignore explorer launch failure */ }
                 }

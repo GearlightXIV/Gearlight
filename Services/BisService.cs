@@ -133,7 +133,8 @@ public sealed class BisService : IDisposable
         _config = config;
         _log = log;
 
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        // Responses are small JSON/markdown files: cap them so a bad custom link can't flood memory.
+        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 5 * 1024 * 1024 };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Gearlight-Dalamud/1.0");
 
         _items = _dataManager.GetExcelSheet<Item>();
@@ -556,10 +557,10 @@ public sealed class BisService : IDisposable
         }
 
         // 2. XivGear static bis link: xivgear.app/?page=bis|pld|current or #/bis/pld/current
-        var bisPathMatch = Regex.Match(trimmed, @"bis[|/]+([a-z]{3}[|/][^&#?\s]+)", RegexOptions.IgnoreCase);
+        var bisPathMatch = Regex.Match(trimmed, @"bis[|/]+([a-z]{3}[|/][A-Za-z0-9_\-|/.]+)", RegexOptions.IgnoreCase);
         if (bisPathMatch.Success)
         {
-            var relPath = bisPathMatch.Groups[1].Value.Replace('|', '/').TrimEnd('/');
+            var relPath = bisPathMatch.Groups[1].Value.Replace('|', '/').TrimEnd('/').Replace("..", string.Empty);
             if (!relPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) relPath += ".json";
             var json = await _http.GetStringAsync($"{StaticBisBaseUrl}/{relPath}");
             ParseXivGearJson(json, target, Loc.T("XivGear BiS (Link Personalizado)"));
@@ -576,9 +577,8 @@ public sealed class BisService : IDisposable
             return;
         }
 
-        // 4. Direct JSON URL
-        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        // 4. Direct JSON URL (HTTPS only)
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var direct) && direct.Scheme == Uri.UriSchemeHttps)
         {
             var json = await _http.GetStringAsync(trimmed);
             ParseXivGearJson(json, target, Loc.T("JSON Externo"));

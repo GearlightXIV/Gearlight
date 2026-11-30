@@ -53,3 +53,11 @@ until the plugin is updated.
 
 The UI ships in English and Brazilian Portuguese. Drop a `Localization/<code>.json` (see `Localization/README.md`)
 to add a language.
+
+## License
+
+Copyright (C) 2026 SyntheticG
+
+Gearlight is free software under the [GNU Affero General Public License v3.0](LICENSE): you may use, study, modify
+and share it, but any modified or redistributed version must keep this notice, credit the original and publish its
+source code under the same license.
