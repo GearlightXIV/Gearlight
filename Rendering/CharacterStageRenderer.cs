@@ -40,6 +40,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// reapply done). While false the live camera / animation time are in flux and must not be saved over the job's.
     /// </summary>
     private bool _sceneSettled;
+    /// <summary>Stage look fully restored (240 frames at most, so it never stays "loading" forever).</summary>
+    private bool SceneSettled => (_sceneSettled || _ticksSinceSetup > 240) && _restoreEmoteRemaining <= 0f;
     private int _emotePropRestartTicks;
     private WeaponModelId _savedMainHand;
     private WeaponModelId _savedOffHand;
@@ -393,7 +395,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                     TrackEmoteTime(deltaTime);
                     EnforceAnimationPauseState();
                     EnforceFacialEmote(activeChara);
-                    _currentAnimTime = _charaView->GetAnimationTime();
+                    // While the stage is still restoring (equipping a gearset reloads it several times in a row) the
+                    // timeline may read 0: keep the frame we're restoring instead of overwriting it.
+                    if (SceneSettled) _currentAnimTime = _charaView->GetAnimationTime();
                     StatusText = string.Empty;
                 }
             }
@@ -1702,7 +1706,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private void StoreJobStage(uint job)
     {
         if (job == 0) return;
-        var settled = (_sceneSettled || _ticksSinceSetup > 240) && _restoreEmoteRemaining <= 0f; // 240 frames: never stay "loading" forever
+        var settled = SceneSettled;
         var prev = _config.StageByJob.GetValueOrDefault(job);
         var keepPrev = !settled && prev != null && job == _stageJobId;
         _config.StageByJob[job] = new JobStageState

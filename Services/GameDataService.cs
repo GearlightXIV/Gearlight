@@ -62,7 +62,7 @@ public sealed record GearSlotInfo(
     ushort Spiritbond,
     bool IsMissing);
 
-public sealed record MateriaInfo(string Name, string StatName, int Value, bool IsOvermeld, uint ItemId = 0);
+public sealed record MateriaInfo(string Name, string StatName, int Value, bool IsOvermeld, uint ItemId = 0, uint BaseParamId = 0);
 public sealed record StatLine(string Name, int Value);
 
 public sealed record StainOption(byte Id, string Name, Vector4 Color, byte Shade, byte SubOrder);
@@ -1592,7 +1592,7 @@ public sealed class GameDataService
             ? row.Value.Item[grade].ValueNullable?.Name.ExtractText() ?? statName
             : statName;
 
-        return new MateriaInfo(matItemName, statName, val, isOvermeld, matItemId);
+        return new MateriaInfo(matItemName, statName, val, isOvermeld, matItemId, row.Value.BaseParam.RowId);
     }
 
     // === Native FFXIV Character ('C') Item Actions ===

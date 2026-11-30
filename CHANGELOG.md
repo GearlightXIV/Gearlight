@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.11
+
+- Custom background images and Portrait backdrops no longer leave the stage stuck on "Loading 3D model..." in widescreen; custom images now fill the whole window like the game's paintings (very large images are scaled down to 4096 px).
+- Equipping a gearset keeps that job's paused pose frame (the reloads while the game swaps pieces reset it to 0).
+- New optional setting: short materia stat summary under each gear slot (e.g. CRT +108  DH +54). Off by default.
+
 ## 0.1.10
 
 - "BETTER GEAR" banner: when the game's Recommended Gear would swap something in from your bags or Armoury Chest, a glowing yellow button shows up above the bottom bar; one click equips it. The tooltip lists the pieces.

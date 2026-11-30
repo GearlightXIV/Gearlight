@@ -473,5 +473,7 @@
   "EQUIPAMENTO MELHOR ×{0}": "MEILLEUR ÉQUIPEMENT ×{0}",
   "Você tem peças melhores guardadas:": "Vous avez de meilleures pièces en réserve :",
   "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "Cliquez pour équiper votre meilleur équipement (l'« Équipement recommandé » du jeu).",
-  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Retirer cette image de Gearlight (le fichier reste sur votre ordinateur)."
+  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Retirer cette image de Gearlight (le fichier reste sur votre ordinateur).",
+  "Mostrar status das matérias nos slots": "Afficher les stats des matérias sur les emplacements",
+  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "Court résumé sous chaque pièce sur la scène, par ex. CRT +108  DH +54."
 }

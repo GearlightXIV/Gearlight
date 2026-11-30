@@ -473,5 +473,7 @@
   "EQUIPAMENTO MELHOR ×{0}": "BETTER GEAR ×{0}",
   "Você tem peças melhores guardadas:": "You have better pieces stored:",
   "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "Click to equip your best gear (the game's Recommended Gear).",
-  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Remove this image from Gearlight (the file stays on your computer)."
+  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "Remove this image from Gearlight (the file stays on your computer).",
+  "Mostrar status das matérias nos slots": "Show materia stats on the slots",
+  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "Short summary under each piece on the stage, e.g. CRT +108  DH +54."
 }

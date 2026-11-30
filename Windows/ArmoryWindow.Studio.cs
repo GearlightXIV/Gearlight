@@ -209,6 +209,11 @@ public sealed partial class ArmoryWindow
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("Barras de HP e MP (CP/GP para crafters e gatherers) no topo do palco."));
 
+        var matStats = _config.ShowMateriaStats;
+        if (ImGui.Checkbox(Loc.T("Mostrar status das matérias nos slots"), ref matStats)) { _config.ShowMateriaStats = matStats; _config.Save(); }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54."));
+
         var hotkey = _config.EnableOpenHotkey;
         if (ImGui.Checkbox(Loc.T("Atalho para abrir/fechar"), ref hotkey)) { _config.EnableOpenHotkey = hotkey; _config.Save(); }
         if (ImGui.IsItemHovered())

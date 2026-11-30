@@ -367,7 +367,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 dl.AddImageRounded(fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
                     StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
 
-            if (_stageRenderer.UsesSplitHeroColumn && _stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
+            // Portrait backdrops are drawn by the game inside the CharaView itself (no split painting to wait for)
+            var splitReady = _stageRenderer.UsesSplitHeroColumn || _config.Theme == StageTheme.InGameBannerBg;
+            if (splitReady && _stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
             {
                 var heroW = MathF.Min(size.X, size.Y * _stageRenderer.LayoutHeroAspect);
                 var heroMin = new Vector2(min.X + (size.X - heroW) * 0.5f, min.Y);
@@ -963,7 +965,49 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     ImGui.ColorConvertFloat4ToU32(new Vector4(0.94f, 0.95f, 0.98f, 0.55f)), 1f);
             }
         }
+
+        // Summed, abbreviated stats under the diamonds ("CRT +108  DH +54"), each in its materia colour.
+        if (!_config.ShowMateriaStats || slot.Materias.Count == 0) return;
+        var sums = slot.Materias.Where(m => m.Value > 0)
+            .GroupBy(m => (m.BaseParamId, m.StatName))
+            .Select(g => (Abbr: MateriaAbbreviation(g.Key.BaseParamId, g.Key.StatName), Value: g.Sum(m => m.Value), Col: MateriaColor(g.Key.StatName)))
+            .OrderByDescending(t => t.Value).ToList();
+        if (sums.Count == 0) return;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var gap = MathF.Round(7f * uiScale);
+            var parts = sums.Select(t => (Text: $"{t.Abbr} +{t.Value}", t.Col)).ToList();
+            var totalW = parts.Sum(t => ImGui.CalcTextSize(t.Text).X) + gap * (parts.Count - 1);
+            var ty = MathF.Round(y + r + 3f * uiScale);
+            var tx = isLeftSide ? capMax.X - 4f * uiScale - totalW : capMin.X + 4f * uiScale;
+            foreach (var (text, col) in parts)
+            {
+                var pos = new Vector2(MathF.Round(tx), ty);
+                dl.AddText(pos + new Vector2(1f, 1f), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.7f)), text);
+                dl.AddText(pos, ImGui.ColorConvertFloat4ToU32(col with { W = 0.92f }), text);
+                tx += ImGui.CalcTextSize(text).X + gap;
+            }
+        }
     }
+
+    /// <summary>Short stat label for the slot materia summary (same in every language; falls back to the stat name).</summary>
+    private static string MateriaAbbreviation(uint baseParamId, string statName) => baseParamId switch
+    {
+        27 => "CRT",
+        22 => "DH",
+        44 => "DET",
+        45 => "SKS",
+        46 => "SPS",
+        19 => "TEN",
+        6 => "PIE",
+        70 => "CMS",
+        71 => "CTL",
+        11 => "CP",
+        72 => "GTH",
+        73 => "PCP",
+        10 => "GP",
+        _ => statName.Length <= 4 ? statName.ToUpperInvariant() : statName[..3].ToUpperInvariant(),
+    };
 
     private static readonly Vector4[] MateriaPalette =
     [

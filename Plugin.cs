@@ -123,7 +123,7 @@ public sealed class Plugin : IDalamudPlugin
         _customPoseService = new CustomPoseService(gameInterop, sigScanner, pluginInterface.ConfigDirectory.FullName, pluginLog);
         _bisService = new BisService(dataManager, config, pluginLog);
         _fonts = new FfFonts(pluginInterface);
-        var bgTexture = new ProceduralBackgroundTexture(textureProvider, dataManager, gameData, pluginLog);
+        var bgTexture = new ProceduralBackgroundTexture(textureProvider, textureReadback, dataManager, gameData, pluginLog);
         var modIntegration = new ModIntegrationService(pluginInterface, gameData, pluginLog);
         _stageRenderer = new CharacterStageRenderer(clientState, objectTable, condition, pluginLog, gameData, bgTexture, modIntegration, _customPoseService, config);
         var backdropRenderer = new StageBackdropRenderer(textureProvider, _fonts);

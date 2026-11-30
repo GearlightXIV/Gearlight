@@ -64,12 +64,25 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
     public Texture* HeroSliceKernelTexture => _heroSliceKernelTex;
     public bool HasSplitHeroBackground => _currentWrap != null && _heroSliceKernelTex != null;
 
+    private readonly ITextureReadbackProvider _textureReadback;
+
+    // Custom image decoded to BGRA pixels (read back from the GPU texture Dalamud loaded), so it goes through the same
+    // pipeline as the game's paintings: full 16:9 backdrop + hero column slice. Without the slice the split stage never
+    // shows the character ("Loading 3D model..." forever).
+    private string? _customPixelsPath;
+    private byte[]? _customPixels;
+    private int _customW, _customH;
+    private string? _customReadbackPath;
+    private string? _customFailedPath; // don't retry a file that couldn't be read every frame
+
     public ProceduralBackgroundTexture(
         ITextureProvider textureProvider,
+        ITextureReadbackProvider textureReadback,
         IDataManager dataManager,
         GameDataService gameData,
         IPluginLog log)
     {
+        _textureReadback = textureReadback;
         _textureProvider = textureProvider;
         _dataManager = dataManager;
         _gameData = gameData;
@@ -182,23 +195,11 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
         {
             if (config.Theme == StageTheme.CustomImage
                 && !string.IsNullOrWhiteSpace(config.CustomBackgroundPath)
-                && File.Exists(config.CustomBackgroundPath))
+                && File.Exists(config.CustomBackgroundPath)
+                && !TryGetCustomPixels(config.CustomBackgroundPath))
             {
-                // The file loads asynchronously: until it's ready keep showing the current background. Falling through
-                // to the procedural builder here cached a gradient under this key and the image never showed.
-                var fileWrap = _textureProvider.GetFromFileAbsolute(config.CustomBackgroundPath).GetWrapOrDefault();
-                if (fileWrap == null)
-                    return _heroSliceKernelTex != null ? _heroSliceKernelTex : _currentKernelTex;
-                ReleaseTexturesOnly();
-                {
-                    var kPtr = _textureProvider.ConvertToKernelTexture(fileWrap, leaveWrapOpen: true);
-                    _currentKernelTex = (Texture*)kPtr;
-                    _currentWrap = null;
-                    _heroSliceKernelTex = null;
-                    _heroSliceWrap = null;
-                    _cachedKey = key;
-                    return _currentKernelTex;
-                }
+                // still decoding: keep showing the current background
+                return _heroSliceKernelTex != null ? _heroSliceKernelTex : _currentKernelTex;
             }
 
             // 3. Avoid duplicate background worker if this exact key is already building
@@ -229,6 +230,14 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                         debugName = $"Gearlight_Region_{region.RowId}";
                     }
                 }
+            }
+            else if (config.Theme == StageTheme.CustomImage && _customPixels != null
+                     && string.Equals(_customPixelsPath, config.CustomBackgroundPath, StringComparison.OrdinalIgnoreCase))
+            {
+                srcPixels = _customPixels;
+                srcW = _customW;
+                srcH = _customH;
+                debugName = "Gearlight_Custom";
             }
             else if (config.Theme == StageTheme.FfxivCharaCard)
             {
@@ -298,6 +307,73 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
             ReleaseCurrent();
             return null;
         }
+    }
+
+    /// <summary>
+    /// True once the custom image's BGRA pixels are cached. Otherwise starts (once per path) loading the file and reading
+    /// it back from the GPU; huge images are scaled down to 4096 px on the long side.
+    /// </summary>
+    private bool TryGetCustomPixels(string path)
+    {
+        lock (_asyncLock)
+        {
+            if (_customPixels != null && string.Equals(_customPixelsPath, path, StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(_customReadbackPath, path, StringComparison.OrdinalIgnoreCase)) return false; // in flight
+            if (string.Equals(_customFailedPath, path, StringComparison.OrdinalIgnoreCase)) return true; // unreadable: build a gradient instead
+        }
+
+        var wrap = _textureProvider.GetFromFileAbsolute(path).GetWrapOrDefault();
+        if (wrap == null) return false; // Dalamud is still loading the file
+
+        lock (_asyncLock) _customReadbackPath = path;
+        var w = wrap.Width;
+        var h = wrap.Height;
+        var scale = Math.Min(1f, 4096f / Math.Max(w, h));
+        var args = new TextureModificationArgs
+        {
+            DxgiFormat = 87, // DXGI_FORMAT_B8G8R8A8_UNORM: same layout as Lumina TexFile.ImageData
+            MakeOpaque = true,
+            NewWidth = scale < 1f ? Math.Max(16, (int)(w * scale)) : 0,
+            NewHeight = scale < 1f ? Math.Max(16, (int)(h * scale)) : 0,
+        };
+        // (ContinueWith instead of await: this class is unsafe)
+        _textureReadback.GetRawImageAsync(wrap, args, leaveWrapOpen: true).ContinueWith(t =>
+        {
+            try
+            {
+                var (spec, raw) = t.GetAwaiter().GetResult();
+                var rowBytes = spec.Width * 4;
+                byte[] pixels;
+                if (spec.Pitch == rowBytes) pixels = raw;
+                else
+                {
+                    pixels = new byte[rowBytes * spec.Height];
+                    for (var y = 0; y < spec.Height; y++)
+                        Buffer.BlockCopy(raw, y * spec.Pitch, pixels, y * rowBytes, rowBytes);
+                }
+                lock (_asyncLock)
+                {
+                    if (string.Equals(_customReadbackPath, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _customPixels = pixels;
+                        _customPixelsPath = path;
+                        _customW = spec.Width;
+                        _customH = spec.Height;
+                        _customReadbackPath = null;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.Error(ex, "Falha ao ler a imagem de fundo personalizada");
+                lock (_asyncLock)
+                {
+                    _customReadbackPath = null;
+                    _customFailedPath = path;
+                }
+            }
+        }, TaskScheduler.Default);
+        return false;
     }
 
     private static PendingBgPixels ComputeGradientBackgroundPixels(

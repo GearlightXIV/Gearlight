@@ -473,5 +473,7 @@
   "EQUIPAMENTO MELHOR ×{0}": "よりよい装備 ×{0}",
   "Você tem peças melhores guardadas:": "よりよい装備を所持しています：",
   "Clique para equipar o melhor equipamento (Equipamento recomendado do jogo).": "クリックでさいきょう装備を装備します。",
-  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "この画像をGearlightから削除します（ファイルはPCに残ります）。"
+  "Remover esta imagem da Gearlight (o arquivo continua no seu computador).": "この画像をGearlightから削除します（ファイルはPCに残ります）。",
+  "Mostrar status das matérias nos slots": "スロットにマテリアの効果を表示",
+  "Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54.": "ステージ上の各装備の下に短い要約を表示（例：CRT +108  DH +54）。"
 }

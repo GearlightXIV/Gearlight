@@ -86,6 +86,8 @@ public class Configuration : IPluginConfiguration
     public bool UseGearlightInspect { get; set; } = true;
     /// <summary>Live HP/MP (CP/GP) bars at the top of the stage.</summary>
     public bool ShowVitals { get; set; } = true;
+    /// <summary>Short materia stat summary ("CRT +108  DH +54") under each gear slot's materia diamonds.</summary>
+    public bool ShowMateriaStats { get; set; } = false; // opt-in (Settings)
     public bool EnableOpenHotkey { get; set; } = false; // opt-in shortcut that toggles the window
     /// <summary>Shortcut modifier: 0 = Ctrl, 1 = Shift, 2 = Alt (Alt+C for new installs; Ctrl+C is "copy" elsewhere).</summary>
     public int HotkeyModifier { get; set; } = 2;
