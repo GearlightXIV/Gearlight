@@ -24,6 +24,8 @@
     "DownloadLinkInstall": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "DownloadLinkUpdate": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "DownloadLinkTesting": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
-    "IsTestingExclusive": false
+    "IsTestingExclusive": false,
+    "Changelog": "- Licensed under the GNU AGPL v3.0.\n- Custom BiS links: HTTPS only, responses capped at 5 MB; XivGear paths are filtered.\n- Opening the .pose folder handles paths with spaces.",
+    "LastUpdate": 1796044954
   }
 ]
