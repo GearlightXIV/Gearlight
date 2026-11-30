@@ -1,0 +1,227 @@
+using Gearlight.Localization;
+using Gearlight.Rendering;
+using Gearlight.Services;
+using Gearlight.Windows;
+using Dalamud.Game.Command;
+using Dalamud.Interface.Windowing;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using Newtonsoft.Json;
+
+namespace Gearlight;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    public const string CommandPrimary = "/gearlight";
+    public const string CommandAlias = "/armory";
+
+    public static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+
+    private readonly ICommandManager _commandManager;
+    private readonly IFramework _framework;
+    private readonly IClientState _clientState;
+    private readonly WindowSystem _windowSystem = new("Gearlight");
+    private readonly CustomPoseService _customPoseService;
+    private readonly CharacterStageRenderer _stageRenderer;
+    private readonly GearActionService _gearActions;
+    private readonly BisService _bisService;
+    private readonly FfFonts _fonts;
+    private readonly ArmoryWindow _armoryWindow;
+    private readonly HotkeyService _hotkey;
+    private readonly InspectService _inspect;
+
+    public Plugin(
+        IDalamudPluginInterface pluginInterface,
+        ICommandManager commandManager,
+        IFramework framework,
+        IClientState clientState,
+        IObjectTable objectTable,
+        IPlayerState playerState,
+        IDataManager dataManager,
+        ITextureProvider textureProvider,
+        ITextureReadbackProvider textureReadback,
+        IGameGui gameGui,
+        ITargetManager targetManager,
+        IAddonLifecycle addonLifecycle,
+        IGameInteropProvider gameInterop,
+        ISigScanner sigScanner,
+        IKeyState keyState,
+        ICondition condition,
+        IPluginLog pluginLog)
+    {
+        PluginInterface = pluginInterface;
+        _commandManager = commandManager;
+        _framework = framework;
+        _clientState = clientState;
+
+        var config = pluginInterface.GetPluginConfig() as Configuration;
+        if (config == null && MigrateLegacyConfig(pluginInterface, pluginLog) is { } migrated)
+        {
+            config = migrated;
+            config.Save();
+        }
+        config ??= new Configuration();
+        config.CharaViewSlotId = 3; // internal: DyePreview slot (native Penumbra support); no longer user-facing
+        if (config.Version < 12)
+        {
+            // Slot 3 (DyePreview / 443): native Penumbra mod support without colliding with Character ('C' = 0), Examine (1), TryOn (2), or Portrait (4)!
+            config.CharaViewSlotId = 3;
+            config.MirrorGlamourerOutfit = true;
+            if (config.Version < 8)
+            {
+                config.Theme = StageTheme.FfxivRegion;
+                config.FollowCurrentZoneBg = true;
+                config.SelectedRegionBgId = 18;
+                config.BackgroundBrightness = 0.88f;
+                config.BackgroundPanX = 0.0f;
+                config.Lighting = LightingPreset.NaturalStudio;
+            }
+            config.EnableFxaa = true;
+            config.FxaaPasses = 2;
+            config.Version = 12;
+            config.Save();
+        }
+
+        if (config.Version < 13)
+        {
+            // v13: native 2x CharaView supersampling (real geometric AA instead of only post-process filtering).
+            config.CharaViewSupersampleScale = 2.0f;
+            config.Version = 13;
+            config.Save();
+        }
+
+        // Localization must be ready before any service builds display strings.
+        var langDir = Path.Combine(pluginInterface.ConfigDirectory.FullName, "lang");
+        try { Directory.CreateDirectory(langDir); } catch { /* optional drop-in folder */ }
+        Loc.Initialize(langDir, pluginLog);
+        Loc.SetLanguage(config.UiLanguage);
+
+        var gameData = new GameDataService(dataManager, playerState, objectTable, pluginLog);
+        _gearActions = new GearActionService(gameGui, condition, addonLifecycle, pluginLog);
+        _customPoseService = new CustomPoseService(gameInterop, sigScanner, pluginInterface.ConfigDirectory.FullName, pluginLog);
+        _bisService = new BisService(dataManager, config, pluginLog);
+        _fonts = new FfFonts(pluginInterface);
+        var bgTexture = new ProceduralBackgroundTexture(textureProvider, dataManager, gameData, pluginLog);
+        var modIntegration = new ModIntegrationService(pluginInterface, gameData, pluginLog);
+        _stageRenderer = new CharacterStageRenderer(clientState, objectTable, condition, pluginLog, gameData, bgTexture, modIntegration, _customPoseService, config);
+        var backdropRenderer = new StageBackdropRenderer(textureProvider, _fonts);
+        var fxaa = new FxaaPostProcessor(pluginLog);
+
+        var honorific = new HonorificBridge(pluginInterface, commandManager);
+        var photo = new StagePhotoService(textureProvider, textureReadback, pluginLog);
+        _armoryWindow = new ArmoryWindow(config, gameData, _gearActions, _customPoseService, _bisService, _stageRenderer, backdropRenderer, fxaa, _fonts, textureProvider, clientState, honorific, photo);
+        _windowSystem.AddWindow(_armoryWindow);
+        _hotkey = new HotkeyService(keyState, config, ToggleMainUi);
+        _inspect = new InspectService(gameGui, objectTable, targetManager, addonLifecycle, gameData, config, pluginLog);
+        _inspect.Inspected += _armoryWindow.ShowInspect;
+
+        var cmdInfo = new CommandInfo(OnCommand)
+        {
+            HelpMessage = Loc.T("Abre a Gearlight (Visualizador 3D de Personagem, Gearsets e Equipamentos). Use /gearlight <job> (ex.: /gearlight war) para abrir direto num job."),
+        };
+        _commandManager.AddHandler(CommandPrimary, cmdInfo);
+        _commandManager.AddHandler(CommandAlias, cmdInfo);
+
+        pluginInterface.UiBuilder.Draw += _windowSystem.Draw;
+        pluginInterface.UiBuilder.Draw += _armoryWindow.DrawFileDialogs;
+        pluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
+        pluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
+        _framework.Update += OnFrameworkUpdate;
+        _clientState.Logout += OnLogout;
+    }
+
+    /// <summary>The plugin was called "AetherArmory" before 1.1; its settings live under that InternalName.</summary>
+    private const string LegacyInternalName = "AetherArmory";
+
+    /// <summary>
+    /// One-time migration from the former name: copies pluginConfigs/AetherArmory.json (settings) and the
+    /// pluginConfigs/AetherArmory/ folder (poses, languages). The old files are left untouched as a backup.
+    /// </summary>
+    private static Configuration? MigrateLegacyConfig(IDalamudPluginInterface pi, IPluginLog log)
+    {
+        try
+        {
+            var root = pi.ConfigDirectory.Parent;
+            if (root == null) return null;
+
+            var oldFile = Path.Combine(root.FullName, LegacyInternalName + ".json");
+            if (!File.Exists(oldFile)) return null;
+
+            var json = File.ReadAllText(oldFile).Replace(
+                $"\"{LegacyInternalName}.Configuration, {LegacyInternalName}\"",
+                "\"Gearlight.Configuration, Gearlight\"");
+            var config = JsonConvert.DeserializeObject<Configuration>(json);
+            if (config == null) return null;
+
+            var oldDir = new DirectoryInfo(Path.Combine(root.FullName, LegacyInternalName));
+            if (oldDir.Exists) CopyDirectory(oldDir, pi.ConfigDirectory);
+
+            log.Information($"[Gearlight] Configurações migradas de {LegacyInternalName}.");
+            return config;
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, $"[Gearlight] Falha ao migrar configurações de {LegacyInternalName}; usando padrão.");
+            return null;
+        }
+    }
+
+    private static void CopyDirectory(DirectoryInfo source, DirectoryInfo target)
+    {
+        target.Create();
+        foreach (var file in source.GetFiles())
+        {
+            var dest = Path.Combine(target.FullName, file.Name);
+            if (!File.Exists(dest)) file.CopyTo(dest);
+        }
+        foreach (var sub in source.GetDirectories())
+            CopyDirectory(sub, new DirectoryInfo(Path.Combine(target.FullName, sub.Name)));
+    }
+
+    private void OnCommand(string command, string args)
+    {
+        // "/gearlight war" (job abbreviation, job name or gearset name) opens straight on that gearset.
+        if (!string.IsNullOrWhiteSpace(args)) _armoryWindow.OpenForQuery(args);
+        else ToggleMainUi();
+    }
+
+    private void ToggleMainUi()
+    {
+        _armoryWindow.Toggle();
+    }
+
+    private void OnFrameworkUpdate(IFramework framework)
+    {
+        var dt = (float)framework.UpdateDelta.TotalSeconds;
+        _hotkey.Update();
+        _inspect.Update();
+        _gearActions.Update(dt);
+        _stageRenderer.Update(_armoryWindow.IsOpen, dt);
+    }
+
+    private void OnLogout(int type, int code)
+    {
+        _stageRenderer.ReleaseView();
+    }
+
+    public void Dispose()
+    {
+        _framework.Update -= OnFrameworkUpdate;
+        _inspect.Dispose();
+        _clientState.Logout -= OnLogout;
+        PluginInterface.UiBuilder.Draw -= _windowSystem.Draw;
+        PluginInterface.UiBuilder.Draw -= _armoryWindow.DrawFileDialogs;
+        PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
+        PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
+
+        _commandManager.RemoveHandler(CommandPrimary);
+        _commandManager.RemoveHandler(CommandAlias);
+
+        _windowSystem.RemoveAllWindows();
+        _armoryWindow.Dispose();
+        _customPoseService.Dispose();
+        _gearActions.Dispose();
+        _bisService.Dispose();
+        _fonts.Dispose();
+    }
+}

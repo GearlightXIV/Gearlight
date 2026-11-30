@@ -1,0 +1,136 @@
+using System.Numerics;
+using Dalamud.Configuration;
+
+namespace Gearlight;
+
+public enum StageTheme
+{
+    DarkForest = 0,
+    AetherGold = 1,
+    VoidAbyss = 2,
+    IshgardFrost = 3,
+    InfernoEmber = 4,
+    InGameBannerBg = 5,
+    CustomImage = 6,
+    FfxivRegion = 7,
+    FfxivCharaCard = 8,
+}
+
+public enum LightingPreset
+{
+    ForestHeroic = 0,
+    GoldenRegal = 1,
+    DramaticRim = 2,
+    NaturalStudio = 3,
+    MoltenFlame = 4,
+    Custom = 5,
+}
+
+public enum CameraPreset
+{
+    HeroicFullBody = 0,
+    LowAngleEpic = 1,
+    UpperBody = 2,
+    WeaponShowcase = 3,
+}
+
+/// <summary>
+/// Last 3D stage scene, saved so it survives plugin reloads and game restarts (camera + exact animation frame).
+/// Pose / emote / expression / pause themselves are already persisted per job elsewhere in <see cref="Configuration"/>.
+/// </summary>
+[Serializable]
+public class StageSceneSnapshot
+{
+    public float OrbitYaw { get; set; }
+    public float OrbitPitch { get; set; }
+    public float OrbitDistanceRatio { get; set; } // distance / character height (safe across races)
+    public float CameraZoom { get; set; }
+    public float PanX { get; set; }
+    public float PanYRatio { get; set; }          // panY / character height
+
+    public float PoseTime { get; set; }           // BannerTimeline time while paused (exact via SetPoseTimed)
+    public float EmoteElapsed { get; set; }       // seconds the body emote had played before pausing (replayed on restore)
+}
+
+[Serializable]
+public class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = 13;
+
+    public StageTheme Theme { get; set; } = StageTheme.FfxivRegion;
+    public LightingPreset Lighting { get; set; } = LightingPreset.NaturalStudio;
+    public CameraPreset CameraPreset { get; set; } = CameraPreset.HeroicFullBody;
+
+    public bool AutoDrawWeapon { get; set; } = true;
+    public bool AutoBattleStance { get; set; } = true;
+    public bool MirrorGlamourerOutfit { get; set; } = true;
+    public bool MirrorCustomizePlus { get; set; } = true; // apply the player's active Customize+ profile to the stage actor
+    public bool FollowCurrentZoneBg { get; set; } = true;
+    public ushort SelectedRegionBgId { get; set; } = 18; // The Tempest & Amaurot
+    public ushort SelectedCharaCardBgId { get; set; } = 54;
+    public float BackgroundPanX { get; set; } = 0.0f;
+    public float BackgroundBrightness { get; set; } = 0.88f;
+    public int BackgroundBlurRadius { get; set; } = 6;
+    public bool AnimateParticles { get; set; } = true;
+    public bool WidescreenStage { get; set; } = true;
+    public bool EnableFxaa { get; set; } = true;
+    public int FxaaPasses { get; set; } = 2;
+    // Native CharaView supersampling (1.0 = off, 1.5 = 864x1440, 2.0 = 1152x1920). See Rendering/CharaViewSupersampler.cs.
+    public float CharaViewSupersampleScale { get; set; } = 2.0f;
+    public bool AutoTurntable { get; set; } = false;
+    public bool PauseAnimation { get; set; } = false;
+    public bool DoubleClickToEquip { get; set; } = true;
+    public string UiLanguage { get; set; } = "en"; // Localization/<code>.json; "pt-BR" = source texts
+    public bool SeenWelcomeTips { get; set; }
+    /// <summary>Examine (Inspect) opens in Gearlight instead of the game's window.</summary>
+    public bool UseGearlightInspect { get; set; } = true;
+    public bool EnableOpenHotkey { get; set; } = false; // Ctrl+C toggles the window (opt-in: Ctrl+C is "copy" for other plugins too)
+    public bool HideHeadgearOverride { get; set; } = false;
+    public bool UseHeadgearOverride { get; set; } = false;
+    public bool CloseVisorOverride { get; set; } = false;
+
+    public ushort SelectedBannerBgId { get; set; } = 1;
+    public byte SelectedExpressionId { get; set; } = 0;
+    public StageSceneSnapshot? SavedScene { get; set; }
+
+    // Stage background per ClassJob id (first visit = thematic default, see Services/JobBackgrounds.cs)
+    public Dictionary<uint, Gearlight.Services.JobBackgroundChoice> BackgroundByJob { get; set; } = new();
+
+    // Expression, pause/frame, weapon, camera, lighting and headgear per ClassJob id (see Services/JobBackgrounds.cs)
+    public Dictionary<uint, Gearlight.Services.JobStageState> StageByJob { get; set; } = new();
+
+    /// <summary>Named scenes saved by the user (Studio 3D → Scenes), per job.</summary>
+    public List<Gearlight.Services.SavedStageScene> SavedScenes { get; set; } = new();
+    public ushort SelectedFacialEmoteTimelineId { get; set; } = 0; // facial expression emote (/smile...) layered over the pose
+    public string CustomBackgroundPath { get; set; } = string.Empty;
+
+    // Slot 3 (DyePreview / ObjectIndex 443): natively mapped by Penumbra to Your Character (mods work automatically!),
+    // and NEVER collides with Character ('C' = 0), Examine (1), TryOn (2), or Portrait Editor (4)!
+    public uint CharaViewSlotId { get; set; } = 3;
+
+    // Custom lighting settings (used when Lighting == LightingPreset.Custom)
+    public Vector3 CustomDirLightColor { get; set; } = new(1.0f, 0.86f, 0.65f);
+    public float CustomDirLightBrightness { get; set; } = 1.0f;
+    public int CustomDirLightVerticalAngle { get; set; } = 22;
+    public int CustomDirLightHorizontalAngle { get; set; } = -35;
+    public Vector3 CustomAmbLightColor { get; set; } = new(0.28f, 0.56f, 0.52f);
+    public float CustomAmbLightBrightness { get; set; } = 0.75f;
+
+    // Preferred BannerTimeline pose, custom .pose file, or Emote timeline per ClassJobId
+    public Dictionary<uint, ushort> PreferredPoseByJob { get; set; } = new();
+    public Dictionary<uint, string> PreferredCustomPosePathByJob { get; set; } = new();
+    public Dictionary<uint, ushort> PreferredEmoteTimelineByJob { get; set; } = new();
+    public string CustomPoseFolder { get; set; } = string.Empty;
+    public bool CustomPoseApplyPosition { get; set; } = false;
+    public bool CustomPoseApplyScale { get; set; } = false;
+
+    // BiS (The Balance / XivGear / Etro) preferences per Job abbreviation (e.g. "BRD", "PLD")
+    public bool ShowBisBadges { get; set; } = true;
+    public Dictionary<string, string> CustomBisUrlByJob { get; set; } = new();
+    public Dictionary<string, int> SelectedBisSetIndexByJob { get; set; } = new();
+
+    public void Save()
+    {
+        Plugin.PluginInterface.SavePluginConfig(this);
+    }
+}

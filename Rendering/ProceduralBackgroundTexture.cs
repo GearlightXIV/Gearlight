@@ -1,0 +1,746 @@
+using System.Numerics;
+using Gearlight.Services;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Textures.TextureWraps;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Kernel;
+using Lumina.Data.Files;
+
+namespace Gearlight.Rendering;
+
+/// <summary>
+/// Loads official FFXIV 4K region paintings (LoadingImage), Adventurer Plate artworks (CharaCardBase),
+/// custom PNG/JPG images, or atmospheric gradients directly into FFXIV Kernel Textures
+/// so OffscreenRenderingManager composites them natively behind the 3D character with zero distortion!
+/// </summary>
+public sealed unsafe class ProceduralBackgroundTexture : IDisposable
+{
+    private const int OutWidth = 1280;
+    private const int OutHeight = 720;
+    private const int GradWidth = 384;
+    private const int GradHeight = 640;
+
+    private readonly ITextureProvider _textureProvider;
+    private readonly IDataManager _dataManager;
+    private readonly GameDataService _gameData;
+    private readonly IPluginLog _log;
+
+    private IDalamudTextureWrap? _currentWrap;
+    private Texture* _currentKernelTex;
+    private IDalamudTextureWrap? _heroSliceWrap;
+    private Texture* _heroSliceKernelTex;
+
+    private readonly record struct BgBuildKey(
+        StageTheme Theme,
+        ushort SubId,
+        string CustomPath,
+        int AspectBucket,
+        int HeroAspectBucket,
+        int PanBucket,
+        int BrightBucket,
+        int BlurRadius);
+
+    private sealed record PendingBgPixels(
+        int Generation,
+        BgBuildKey Key,
+        byte[] FullRgba,
+        int FullW,
+        int FullH,
+        byte[]? SliceRgba,
+        int SliceW,
+        int SliceH,
+        string DebugName);
+
+    private readonly object _asyncLock = new();
+    private int _buildGen;
+    private BgBuildKey? _inFlightKey;
+    private PendingBgPixels? _readyPixels;
+    private BgBuildKey? _cachedKey;
+    private bool _disposed;
+
+    public Texture* KernelTexture => _currentKernelTex;
+    public IDalamudTextureWrap? PreviewWrap => _currentWrap;
+    public IDalamudTextureWrap? FullBackgroundWrap => _currentWrap;
+    public Texture* HeroSliceKernelTexture => _heroSliceKernelTex;
+    public bool HasSplitHeroBackground => _currentWrap != null && _heroSliceKernelTex != null;
+
+    public ProceduralBackgroundTexture(
+        ITextureProvider textureProvider,
+        IDataManager dataManager,
+        GameDataService gameData,
+        IPluginLog log)
+    {
+        _textureProvider = textureProvider;
+        _dataManager = dataManager;
+        _gameData = gameData;
+        _log = log;
+    }
+
+    public Texture* EnsureForConfig(Configuration config, float stageAspect, float heroAspect, uint currentTerritoryId)
+    {
+        if (_disposed) return null;
+
+        if (config.Theme == StageTheme.InGameBannerBg)
+        {
+            ReleaseCurrent();
+            return null;
+        }
+
+        // Resolve effective aspect ratio (when WidescreenStage is off, CharaView shows native 576/960 = 0.60)
+        var effStageAspect = config.WidescreenStage
+            ? Math.Clamp(stageAspect, 0.55f, 3.60f)
+            : 0.60f;
+        var effHeroAspect = config.WidescreenStage
+            ? Math.Clamp(heroAspect, 0.55f, effStageAspect)
+            : 0.60f;
+        var aspectBucket = (int)MathF.Round(effStageAspect * 20f);
+        var heroAspectBucket = (int)MathF.Round(effHeroAspect * 20f);
+        var panBucket = (int)MathF.Round(config.BackgroundPanX * 50f);
+        var brightBucket = (int)MathF.Round(config.BackgroundBrightness * 50f);
+        var blurRadius = Math.Clamp(config.BackgroundBlurRadius, 0, 18);
+
+        ushort effectiveSubId = 0;
+        if (config.Theme == StageTheme.FfxivRegion)
+        {
+            var autoId = config.FollowCurrentZoneBg ? _gameData.GetLoadingImageIdForTerritory(currentTerritoryId) : (ushort)0;
+            effectiveSubId = autoId > 0 ? autoId : config.SelectedRegionBgId;
+            if (effectiveSubId == 0 && _gameData.RegionBackgrounds.Count > 0)
+                effectiveSubId = _gameData.RegionBackgrounds[0].RowId;
+        }
+        else if (config.Theme == StageTheme.FfxivCharaCard)
+        {
+            effectiveSubId = config.SelectedCharaCardBgId;
+            if (effectiveSubId == 0 && _gameData.CharaCardBackgrounds.Count > 0)
+                effectiveSubId = _gameData.CharaCardBackgrounds[0].RowId;
+        }
+
+        var key = new BgBuildKey(
+            config.Theme,
+            effectiveSubId,
+            config.CustomBackgroundPath ?? string.Empty,
+            aspectBucket,
+            heroAspectBucket,
+            panBucket,
+            brightBucket,
+            blurRadius);
+
+        // 1. Upload finished background pixels prepared by worker thread (~1ms on main thread!)
+        PendingBgPixels? readyToUpload = null;
+        lock (_asyncLock)
+        {
+            if (_readyPixels != null)
+            {
+                if (_readyPixels.Generation == _buildGen && _readyPixels.Key.Equals(key))
+                    readyToUpload = _readyPixels;
+                _readyPixels = null;
+            }
+        }
+
+        if (readyToUpload != null)
+        {
+            ReleaseTexturesOnly();
+            try
+            {
+                _currentWrap = _textureProvider.CreateFromRaw(
+                    RawImageSpecification.Rgba32(readyToUpload.FullW, readyToUpload.FullH),
+                    readyToUpload.FullRgba,
+                    readyToUpload.DebugName);
+
+                if (readyToUpload.SliceRgba != null)
+                {
+                    _heroSliceWrap = _textureProvider.CreateFromRaw(
+                        RawImageSpecification.Rgba32(readyToUpload.SliceW, readyToUpload.SliceH),
+                        readyToUpload.SliceRgba,
+                        $"{readyToUpload.DebugName}_Hero");
+                    _heroSliceKernelTex = (Texture*)_textureProvider.ConvertToKernelTexture(_heroSliceWrap, leaveWrapOpen: true);
+                    _currentKernelTex = null;
+                }
+                else
+                {
+                    _heroSliceWrap = null;
+                    _heroSliceKernelTex = null;
+                    _currentKernelTex = (Texture*)_textureProvider.ConvertToKernelTexture(_currentWrap, leaveWrapOpen: true);
+                }
+
+                _cachedKey = readyToUpload.Key;
+                return _heroSliceKernelTex != null ? _heroSliceKernelTex : _currentKernelTex;
+            }
+            catch (Exception ex)
+            {
+                _log.Error(ex, "Falha ao enviar textura de fundo para a GPU");
+                ReleaseTexturesOnly();
+            }
+        }
+
+        // 2. Fast cache hit
+        if ((_heroSliceKernelTex != null || _currentKernelTex != null) && _cachedKey.HasValue && _cachedKey.Value.Equals(key))
+        {
+            return _heroSliceKernelTex != null ? _heroSliceKernelTex : _currentKernelTex;
+        }
+
+        try
+        {
+            if (config.Theme == StageTheme.CustomImage
+                && !string.IsNullOrWhiteSpace(config.CustomBackgroundPath)
+                && File.Exists(config.CustomBackgroundPath))
+            {
+                ReleaseTexturesOnly();
+                var fileWrap = _textureProvider.GetFromFileAbsolute(config.CustomBackgroundPath).GetWrapOrDefault();
+                if (fileWrap != null)
+                {
+                    var kPtr = _textureProvider.ConvertToKernelTexture(fileWrap, leaveWrapOpen: true);
+                    _currentKernelTex = (Texture*)kPtr;
+                    _currentWrap = null;
+                    _heroSliceKernelTex = null;
+                    _heroSliceWrap = null;
+                    _cachedKey = key;
+                    return _currentKernelTex;
+                }
+            }
+
+            // 3. Avoid duplicate background worker if this exact key is already building
+            lock (_asyncLock)
+            {
+                if (_inFlightKey.HasValue && _inFlightKey.Value.Equals(key))
+                    return _heroSliceKernelTex != null ? _heroSliceKernelTex : _currentKernelTex;
+            }
+
+            // 4. Read raw Lumina TexFile bytes on main thread (~1-2ms), then run resampling + Gaussian blur on worker thread!
+            byte[]? srcPixels = null;
+            int srcW = 0, srcH = 0;
+            string debugName = $"Gearlight_BG_{config.Theme}";
+
+            if (config.Theme == StageTheme.FfxivRegion)
+            {
+                var region = _gameData.RegionBackgrounds.FirstOrDefault(r => r.RowId == effectiveSubId)
+                             ?? _gameData.RegionBackgrounds.FirstOrDefault();
+                if (region != null)
+                {
+                    var tex = _dataManager.GetFile<TexFile>(region.TexPath);
+                    if (tex != null && tex.Header.Width >= 16 && tex.Header.Height >= 16
+                        && tex.ImageData != null && tex.ImageData.Length >= tex.Header.Width * tex.Header.Height * 4)
+                    {
+                        srcPixels = tex.ImageData;
+                        srcW = tex.Header.Width;
+                        srcH = tex.Header.Height;
+                        debugName = $"Gearlight_Region_{region.RowId}";
+                    }
+                }
+            }
+            else if (config.Theme == StageTheme.FfxivCharaCard)
+            {
+                var card = _gameData.CharaCardBackgrounds.FirstOrDefault(c => c.RowId == effectiveSubId)
+                           ?? _gameData.CharaCardBackgrounds.FirstOrDefault();
+                if (card != null)
+                {
+                    var iconId = card.ImageIconId;
+                    var hrPath = $"ui/icon/{iconId / 1000 * 1000:D6}/{iconId:D6}_hr1.tex";
+                    var stdPath = $"ui/icon/{iconId / 1000 * 1000:D6}/{iconId:D6}.tex";
+                    var tex = _dataManager.GetFile<TexFile>(hrPath) ?? _dataManager.GetFile<TexFile>(stdPath);
+                    if (tex != null && tex.Header.Width >= 16 && tex.Header.Height >= 16
+                        && tex.ImageData != null && tex.ImageData.Length >= tex.Header.Width * tex.Header.Height * 4)
+                    {
+                        srcPixels = tex.ImageData;
+                        srcW = tex.Header.Width;
+                        srcH = tex.Header.Height;
+                        debugName = $"Gearlight_Card_{card.RowId}";
+                    }
+                }
+            }
+
+            int gen;
+            lock (_asyncLock)
+            {
+                _buildGen++;
+                gen = _buildGen;
+                _inFlightKey = key;
+                _readyPixels = null;
+            }
+
+            var panX = config.BackgroundPanX;
+            var bright = config.BackgroundBrightness;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var built = srcPixels != null
+                        ? ComputeTexBackgroundPixels(gen, key, srcPixels, srcW, srcH, effStageAspect, effHeroAspect, panX, bright, blurRadius, debugName)
+                        : ComputeGradientBackgroundPixels(gen, key, effStageAspect, effHeroAspect, debugName);
+
+                    lock (_asyncLock)
+                    {
+                        if (!_disposed && gen == _buildGen)
+                        {
+                            _readyPixels = built;
+                            _inFlightKey = null;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _log.Error(ex, "Erro ao processar textura de fundo em segundo plano");
+                    lock (_asyncLock)
+                    {
+                        if (gen == _buildGen)
+                            _inFlightKey = null;
+                    }
+                }
+            });
+
+            return _heroSliceKernelTex != null ? _heroSliceKernelTex : _currentKernelTex;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao agendar textura de fundo 3D");
+            ReleaseCurrent();
+            return null;
+        }
+    }
+
+    private static PendingBgPixels ComputeGradientBackgroundPixels(
+        int gen,
+        BgBuildKey key,
+        float stageAspect,
+        float heroAspect,
+        string debugName)
+    {
+        var gradTheme = key.Theme is StageTheme.DarkForest or StageTheme.AetherGold or StageTheme.VoidAbyss or StageTheme.IshgardFrost or StageTheme.InfernoEmber
+            ? key.Theme
+            : StageTheme.DarkForest;
+        var pixels = RenderGradientPixels(gradTheme);
+
+        byte[]? sliceBuf = heroAspect < stageAspect - 0.04f
+            ? BuildHeroSliceBuffer(pixels, GradWidth, GradHeight, stageAspect, heroAspect)
+            : null;
+        return new PendingBgPixels(gen, key, pixels, GradWidth, GradHeight, sliceBuf, sliceBuf != null ? 576 : 0, sliceBuf != null ? 960 : 0, debugName);
+    }
+
+    private static PendingBgPixels ComputeTexBackgroundPixels(
+        int gen,
+        BgBuildKey key,
+        byte[] src,
+        int srcW,
+        int srcH,
+        float targetAspect,
+        float heroAspect,
+        float panX,
+        float brightness,
+        int blurRadius,
+        string debugName)
+    {
+
+        var srcAspect = srcW / (float)srcH;
+        float cropW, cropH;
+        if (srcAspect > targetAspect)
+        {
+            cropH = srcH;
+            cropW = srcH * targetAspect;
+        }
+        else
+        {
+            cropW = srcW;
+            cropH = srcW / targetAspect;
+        }
+
+        var maxOffsetX = MathF.Max(0f, srcW - cropW);
+        var panNorm = Math.Clamp(panX, -1f, 1f) * 0.5f + 0.5f;
+        var startX = maxOffsetX * panNorm;
+        var startY = (srcH - cropH) * 0.5f;
+
+        var bright = Math.Clamp(brightness, 0.35f, 1.25f);
+        var dst = new byte[OutWidth * OutHeight * 4];
+
+        for (var y = 0; y < OutHeight; y++)
+        {
+            var v = y / (float)(OutHeight - 1);
+            var sy = Math.Clamp(startY + v * (cropH - 1f), 0f, srcH - 1.001f);
+            var y0 = (int)sy;
+            var y1 = Math.Min(y0 + 1, srcH - 1);
+            var fy = sy - y0;
+            var row0 = y0 * srcW * 4;
+            var row1 = y1 * srcW * 4;
+            var dstRow = y * OutWidth * 4;
+
+            var vy = (v - 0.5f) * 2.0f;
+            var edgeY = MathF.Max(0f, MathF.Abs(vy) - 0.72f) / 0.28f;
+            var vigY = edgeY * edgeY * 0.38f;
+
+            for (var x = 0; x < OutWidth; x++)
+            {
+                var u = x / (float)(OutWidth - 1);
+                var sx = Math.Clamp(startX + u * (cropW - 1f), 0f, srcW - 1.001f);
+                var x0 = (int)sx;
+                var x1 = Math.Min(x0 + 1, srcW - 1);
+                var fx = sx - x0;
+
+                var i00 = row0 + x0 * 4;
+                var i10 = row0 + x1 * 4;
+                var i01 = row1 + x0 * 4;
+                var i11 = row1 + x1 * 4;
+
+                var w00 = (1f - fx) * (1f - fy);
+                var w10 = fx * (1f - fy);
+                var w01 = (1f - fx) * fy;
+                var w11 = fx * fy;
+
+                var b = (src[i00 + 0] * w00 + src[i10 + 0] * w10 + src[i01 + 0] * w01 + src[i11 + 0] * w11) / 255f;
+                var g = (src[i00 + 1] * w00 + src[i10 + 1] * w10 + src[i01 + 1] * w01 + src[i11 + 1] * w11) / 255f;
+                var r = (src[i00 + 2] * w00 + src[i10 + 2] * w10 + src[i01 + 2] * w01 + src[i11 + 2] * w11) / 255f;
+
+                var vx = (u - 0.5f) * 2.0f;
+                var edgeX = MathF.Max(0f, MathF.Abs(vx) - 0.76f) / 0.24f;
+                var vig = Math.Clamp(1f - (edgeX * edgeX * 0.24f + vigY), 0.42f, 1.0f);
+
+                var col = new Vector3(r, g, b) * (bright * vig);
+
+                var dIdx = dstRow + x * 4;
+                dst[dIdx + 0] = (byte)Math.Clamp((int)(col.X * 255f), 0, 255);
+                dst[dIdx + 1] = (byte)Math.Clamp((int)(col.Y * 255f), 0, 255);
+                dst[dIdx + 2] = (byte)Math.Clamp((int)(col.Z * 255f), 0, 255);
+                dst[dIdx + 3] = 255;
+            }
+        }
+
+        // 1. Silky Depth-of-Field Gaussian Blur on the scenic landscape
+        if (blurRadius > 0)
+        {
+            ApplyGaussianBlurRgba(dst, OutWidth, OutHeight, blurRadius);
+        }
+
+        byte[]? sliceBuf = heroAspect < targetAspect - 0.04f
+            ? BuildHeroSliceBuffer(dst, OutWidth, OutHeight, targetAspect, heroAspect)
+            : null;
+        return new PendingBgPixels(gen, key, dst, OutWidth, OutHeight, sliceBuf, sliceBuf != null ? 576 : 0, sliceBuf != null ? 960 : 0, debugName);
+    }
+
+    private static byte[] BuildHeroSliceBuffer(
+        byte[] srcRgba,
+        int srcW,
+        int srcH,
+        float stageAspect,
+        float heroAspect)
+    {
+        const int sliceW = 576;
+        const int sliceH = 960;
+        var frac = Math.Clamp(heroAspect / stageAspect, 0.25f, 1.0f);
+        var u0 = 0.5f - frac * 0.5f;
+
+        var sliceBuf = new byte[sliceW * sliceH * 4];
+        for (var y = 0; y < sliceH; y++)
+        {
+            var v = y / (float)(sliceH - 1);
+            var sy = Math.Clamp(v * (srcH - 1f), 0f, srcH - 1.001f);
+            var y0 = (int)sy;
+            var y1 = Math.Min(y0 + 1, srcH - 1);
+            var fy = sy - y0;
+            var row0 = y0 * srcW * 4;
+            var row1 = y1 * srcW * 4;
+            var dstRow = y * sliceW * 4;
+
+            for (var x = 0; x < sliceW; x++)
+            {
+                var u = u0 + (x / (float)(sliceW - 1)) * frac;
+                var sx = Math.Clamp(u * (srcW - 1f), 0f, srcW - 1.001f);
+                var x0 = (int)sx;
+                var x1 = Math.Min(x0 + 1, srcW - 1);
+                var fx = sx - x0;
+
+                var i00 = row0 + x0 * 4;
+                var i10 = row0 + x1 * 4;
+                var i01 = row1 + x0 * 4;
+                var i11 = row1 + x1 * 4;
+
+                var w00 = (1f - fx) * (1f - fy);
+                var w10 = fx * (1f - fy);
+                var w01 = (1f - fx) * fy;
+                var w11 = fx * fy;
+
+                var dIdx = dstRow + x * 4;
+                sliceBuf[dIdx + 0] = (byte)Math.Clamp((int)MathF.Round(srcRgba[i00 + 0] * w00 + srcRgba[i10 + 0] * w10 + srcRgba[i01 + 0] * w01 + srcRgba[i11 + 0] * w11), 0, 255);
+                sliceBuf[dIdx + 1] = (byte)Math.Clamp((int)MathF.Round(srcRgba[i00 + 1] * w00 + srcRgba[i10 + 1] * w10 + srcRgba[i01 + 1] * w01 + srcRgba[i11 + 1] * w11), 0, 255);
+                sliceBuf[dIdx + 2] = (byte)Math.Clamp((int)MathF.Round(srcRgba[i00 + 2] * w00 + srcRgba[i10 + 2] * w10 + srcRgba[i01 + 2] * w01 + srcRgba[i11 + 2] * w11), 0, 255);
+                sliceBuf[dIdx + 3] = 255;
+            }
+        }
+
+        return sliceBuf;
+    }
+
+    /// <summary>
+    /// Fast O(W*H) 3-pass separable sliding-window Gaussian approximation blur on RGBA32 pixels.
+    /// Produces buttery photographic Depth-of-Field blur in ~10ms once per background change (0ms per frame!).
+    /// </summary>
+    private static void ApplyGaussianBlurRgba(byte[] rgba, int width, int height, int radius)
+    {
+        var temp = new byte[rgba.Length];
+        var r = Math.Clamp(radius, 1, 24);
+        var diam = r * 2 + 1;
+
+        for (var pass = 0; pass < 3; pass++)
+        {
+            // Horizontal pass: rgba -> temp
+            for (var y = 0; y < height; y++)
+            {
+                var row = y * width * 4;
+                int sumR = 0, sumG = 0, sumB = 0;
+                for (var k = -r; k <= r; k++)
+                {
+                    var cx = Math.Clamp(k, 0, width - 1);
+                    var idx = row + cx * 4;
+                    sumR += rgba[idx];
+                    sumG += rgba[idx + 1];
+                    sumB += rgba[idx + 2];
+                }
+
+                for (var x = 0; x < width; x++)
+                {
+                    var outIdx = row + x * 4;
+                    temp[outIdx] = (byte)(sumR / diam);
+                    temp[outIdx + 1] = (byte)(sumG / diam);
+                    temp[outIdx + 2] = (byte)(sumB / diam);
+                    temp[outIdx + 3] = 255;
+
+                    var remX = Math.Clamp(x - r, 0, width - 1);
+                    var addX = Math.Clamp(x + r + 1, 0, width - 1);
+                    var remIdx = row + remX * 4;
+                    var addIdx = row + addX * 4;
+                    sumR += rgba[addIdx] - rgba[remIdx];
+                    sumG += rgba[addIdx + 1] - rgba[remIdx + 1];
+                    sumB += rgba[addIdx + 2] - rgba[remIdx + 2];
+                }
+            }
+
+            // Vertical pass: temp -> rgba
+            for (var x = 0; x < width; x++)
+            {
+                int sumR = 0, sumG = 0, sumB = 0;
+                for (var k = -r; k <= r; k++)
+                {
+                    var cy = Math.Clamp(k, 0, height - 1);
+                    var idx = (cy * width + x) * 4;
+                    sumR += temp[idx];
+                    sumG += temp[idx + 1];
+                    sumB += temp[idx + 2];
+                }
+
+                for (var y = 0; y < height; y++)
+                {
+                    var outIdx = (y * width + x) * 4;
+                    rgba[outIdx] = (byte)(sumR / diam);
+                    rgba[outIdx + 1] = (byte)(sumG / diam);
+                    rgba[outIdx + 2] = (byte)(sumB / diam);
+                    rgba[outIdx + 3] = 255;
+
+                    var remY = Math.Clamp(y - r, 0, height - 1);
+                    var addY = Math.Clamp(y + r + 1, 0, height - 1);
+                    var remIdx = (remY * width + x) * 4;
+                    var addIdx = (addY * width + x) * 4;
+                    sumR += temp[addIdx] - temp[remIdx];
+                    sumG += temp[addIdx + 1] - temp[remIdx + 1];
+                    sumB += temp[addIdx + 2] - temp[remIdx + 2];
+                }
+            }
+        }
+    }
+
+    private static byte[] RenderGradientPixels(StageTheme theme)
+    {
+        var data = new byte[GradWidth * GradHeight * 4];
+
+        var (skyTop, skyMid, mistCol, groundCol, glowCol, accentCol, _, _) = theme switch
+        {
+            StageTheme.DarkForest => (
+                new Vector3(0.03f, 0.08f, 0.11f),
+                new Vector3(0.05f, 0.18f, 0.18f),
+                new Vector3(0.11f, 0.34f, 0.30f),
+                new Vector3(0.03f, 0.07f, 0.06f),
+                new Vector3(0.24f, 0.68f, 0.58f),
+                new Vector3(0.95f, 0.72f, 0.30f),
+                new Vector3(0.16f, 0.20f, 0.21f),
+                new Vector3(0.32f, 0.76f, 0.64f)),
+
+            StageTheme.AetherGold => (
+                new Vector3(0.06f, 0.05f, 0.10f),
+                new Vector3(0.14f, 0.11f, 0.08f),
+                new Vector3(0.28f, 0.21f, 0.12f),
+                new Vector3(0.05f, 0.04f, 0.05f),
+                new Vector3(0.98f, 0.78f, 0.36f),
+                new Vector3(0.38f, 0.74f, 0.96f),
+                new Vector3(0.19f, 0.17f, 0.15f),
+                new Vector3(0.96f, 0.78f, 0.38f)),
+
+            StageTheme.VoidAbyss => (
+                new Vector3(0.05f, 0.02f, 0.10f),
+                new Vector3(0.14f, 0.04f, 0.22f),
+                new Vector3(0.28f, 0.08f, 0.32f),
+                new Vector3(0.04f, 0.02f, 0.06f),
+                new Vector3(0.72f, 0.28f, 0.96f),
+                new Vector3(0.96f, 0.24f, 0.48f),
+                new Vector3(0.14f, 0.11f, 0.19f),
+                new Vector3(0.78f, 0.36f, 0.98f)),
+
+            StageTheme.IshgardFrost => (
+                new Vector3(0.03f, 0.06f, 0.13f),
+                new Vector3(0.08f, 0.16f, 0.28f),
+                new Vector3(0.18f, 0.34f, 0.48f),
+                new Vector3(0.04f, 0.07f, 0.12f),
+                new Vector3(0.46f, 0.80f, 1.00f),
+                new Vector3(0.84f, 0.94f, 1.00f),
+                new Vector3(0.17f, 0.22f, 0.28f),
+                new Vector3(0.56f, 0.88f, 1.00f)),
+
+            _ => ( // InfernoEmber
+                new Vector3(0.07f, 0.02f, 0.03f),
+                new Vector3(0.24f, 0.06f, 0.04f),
+                new Vector3(0.46f, 0.14f, 0.05f),
+                new Vector3(0.09f, 0.03f, 0.02f),
+                new Vector3(1.00f, 0.46f, 0.12f),
+                new Vector3(1.00f, 0.80f, 0.26f),
+                new Vector3(0.18f, 0.12f, 0.11f),
+                new Vector3(1.00f, 0.54f, 0.18f)),
+        };
+
+        for (var y = 0; y < GradHeight; y++)
+        {
+            var v = y / (float)(GradHeight - 1);
+            var rowOff = y * GradWidth * 4;
+
+            for (var x = 0; x < GradWidth; x++)
+            {
+                var u = x / (float)(GradWidth - 1);
+
+                Vector3 col;
+                if (v < 0.62f)
+                {
+                    var t = v / 0.62f;
+                    col = Vector3.Lerp(skyTop, skyMid, t * t * (3f - 2f * t));
+                }
+                else
+                {
+                    var t = (v - 0.62f) / 0.38f;
+                    col = Vector3.Lerp(skyMid, groundCol, t);
+                }
+
+                var fog1 = Fbm3(u * 4.2f + 1.3f, v * 5.0f + 0.7f);
+                var fog2 = Fbm3(u * 8.5f - 2.1f, v * 9.0f + 3.4f);
+                var mistBand = MathF.Exp(-MathF.Pow((v - 0.56f) / 0.26f, 2f));
+                col += mistCol * (fog1 * 0.42f + fog2 * 0.18f) * mistBand;
+
+                var dx = (u - 0.50f) * 1.15f;
+                var dy = (v - 0.42f) * 1.35f;
+                var mainGlow = MathF.Exp(-(dx * dx + dy * dy) * 3.8f);
+                col += glowCol * mainGlow * 0.34f;
+
+                var adx = (u - 0.62f) * 1.4f;
+                var ady = (v - 0.34f) * 1.6f;
+                var accentGlow = MathF.Exp(-(adx * adx + ady * ady) * 5.5f);
+                col += accentCol * accentGlow * 0.16f;
+
+                var vy = (v - 0.5f) * 2.0f;
+                var edgeFadeY = MathF.Max(0f, MathF.Abs(vy) - 0.80f) / 0.20f;
+                var vig = Math.Clamp(1f - edgeFadeY * edgeFadeY * 0.52f, 0.35f, 1.0f);
+                col *= vig;
+
+                var idx = rowOff + x * 4;
+                data[idx + 0] = (byte)Math.Clamp((int)(col.X * 255f), 0, 255);
+                data[idx + 1] = (byte)Math.Clamp((int)(col.Y * 255f), 0, 255);
+                data[idx + 2] = (byte)Math.Clamp((int)(col.Z * 255f), 0, 255);
+                data[idx + 3] = 255;
+            }
+        }
+
+        return data;
+    }
+
+    private static float Hash(int x, int y)
+    {
+        var n = x * 374761393 + y * 668265263;
+        n = (n ^ (n >> 13)) * 1274126177;
+        return ((n ^ (n >> 16)) & 0x7FFFFFFF) / (float)0x7FFFFFFF;
+    }
+
+    private static float ValueNoise(float x, float y)
+    {
+        var ix = (int)MathF.Floor(x);
+        var iy = (int)MathF.Floor(y);
+        var fx = x - ix;
+        var fy = y - iy;
+        var ux = fx * fx * (3f - 2f * fx);
+        var uy = fy * fy * (3f - 2f * fy);
+
+        var a = Hash(ix, iy);
+        var b = Hash(ix + 1, iy);
+        var c = Hash(ix, iy + 1);
+        var d = Hash(ix + 1, iy + 1);
+
+        return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    }
+
+    private static float Fbm3(float x, float y)
+    {
+        var sum = 0.50f * ValueNoise(x, y);
+        sum += 0.25f * ValueNoise(x * 2.03f, y * 2.03f);
+        sum += 0.125f * ValueNoise(x * 4.07f, y * 4.07f);
+        return sum * 1.14f;
+    }
+
+    private void ReleaseTexturesOnly()
+    {
+        if (_heroSliceKernelTex != null)
+        {
+            try
+            {
+                _heroSliceKernelTex->DecRef();
+            }
+            catch (Exception ex)
+            {
+                _log.Warning(ex, "Aviso ao liberar KernelTexture do recorte central");
+            }
+            finally
+            {
+                _heroSliceKernelTex = null;
+            }
+        }
+
+        _heroSliceWrap?.Dispose();
+        _heroSliceWrap = null;
+
+        if (_currentKernelTex != null)
+        {
+            try
+            {
+                _currentKernelTex->DecRef();
+            }
+            catch (Exception ex)
+            {
+                _log.Warning(ex, "Aviso ao liberar KernelTexture de fundo");
+            }
+            finally
+            {
+                _currentKernelTex = null;
+            }
+        }
+
+        _currentWrap?.Dispose();
+        _currentWrap = null;
+        _cachedKey = null;
+    }
+
+    public void ReleaseCurrent()
+    {
+        lock (_asyncLock)
+        {
+            _buildGen++;
+            _inFlightKey = null;
+            _readyPixels = null;
+        }
+
+        ReleaseTexturesOnly();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        ReleaseCurrent();
+    }
+}

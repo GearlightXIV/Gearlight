@@ -1,0 +1,37 @@
+name: Release
+
+# Push a tag like v0.1.0 to build the plugin and publish latest.zip as a GitHub release
+# (published by github-actions, so no personal account shows up on the release).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Download Dalamud reference assemblies
+        shell: pwsh
+        run: |
+          $dir = "$env:APPDATA\XIVLauncher\addon\Hooks\dev"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Invoke-WebRequest https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
+          Expand-Archive dalamud.zip -DestinationPath $dir -Force
+
+      - name: Build
+        run: dotnet build Gearlight.csproj -c Release
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: bin/Release/Gearlight/latest.zip
+          generate_release_notes: false
