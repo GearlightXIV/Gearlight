@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag like v0.1.0 to build the plugin and publish latest.zip as a GitHub release
-# (published by github-actions, so no personal account shows up on the release).
+# Push a tag like v0.1.2 to build the plugin, publish latest.zip as a GitHub release (published by github-actions,
+# so no personal account shows up on it) and update repo.json (version, date, changelog) for the Dalamud installer.
+# Release notes come from the matching "## x.y.z" section of CHANGELOG.md.
 on:
   push:
     tags: ["v*"]
@@ -14,6 +15,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -30,8 +33,36 @@ jobs:
       - name: Build
         run: dotnet build Gearlight.csproj -c Release
 
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $text = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($text, "(?ms)^## $([regex]::Escape($version))\s*\r?\n(.*?)(?=^## |\z)")
+          $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "Gearlight $version" }
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+
       - name: Publish release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: bin/Release/Gearlight/latest.zip
-          generate_release_notes: false
+          body_path: notes.md
+
+      - name: Update repo.json
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $repo = Get-Content repo.json -Raw | ConvertFrom-Json
+          $entry = @($repo)[0]
+          $entry.AssemblyVersion = "$version.0"
+          $entry | Add-Member -Force NoteProperty LastUpdate ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+          $entry | Add-Member -Force NoteProperty Changelog ((Get-Content notes.md -Raw).Trim())
+          ConvertTo-Json @($entry) -Depth 5 | Set-Content repo.json -Encoding utf8
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repo.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "Update repo.json for $version"
+            git push origin HEAD:main
+          }

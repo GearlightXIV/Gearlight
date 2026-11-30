@@ -1,0 +1,37 @@
+name: Bug report
+description: Something doesn't work or looks wrong
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Gearlight version
+      description: Shown in /xlplugins.
+      placeholder: "0.1.1"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you saw. Screenshots help a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open /gearlight
+        2. ...
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Other plugins
+      description: Penumbra, Glamourer, Customize+, Brio, sync plugins... (the stage shares the game with them)
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Attach %APPDATA%\XIVLauncher\dalamud.log (drag the file here), or paste the lines with [Gearlight].
+      render: text
