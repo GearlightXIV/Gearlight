@@ -60,7 +60,20 @@ public sealed class Plugin : IDalamudPlugin
             config = migrated;
             config.Save();
         }
-        config ??= new Configuration();
+        if (config == null)
+        {
+            // First run: start in the game client's language when we have it (English otherwise).
+            config = new Configuration
+            {
+                UiLanguage = clientState.ClientLanguage switch
+                {
+                    Dalamud.Game.ClientLanguage.Japanese => "ja",
+                    Dalamud.Game.ClientLanguage.German => "de",
+                    Dalamud.Game.ClientLanguage.French => "fr",
+                    _ => "en",
+                },
+            };
+        }
         config.CharaViewSlotId = 3; // internal: DyePreview slot (native Penumbra support); no longer user-facing
         if (config.Version < 12)
         {
@@ -87,6 +100,15 @@ public sealed class Plugin : IDalamudPlugin
             // v13: native 2x CharaView supersampling (real geometric AA instead of only post-process filtering).
             config.CharaViewSupersampleScale = 2.0f;
             config.Version = 13;
+            config.Save();
+        }
+
+        if (config.Version < 14)
+        {
+            // v14: the shortcut became configurable. Configs from before keep the Ctrl+C they had; new ones get Alt+C.
+            config.HotkeyModifier = 0;
+            config.HotkeyKey = 0x43;
+            config.Version = 14;
             config.Save();
         }
 
@@ -120,7 +142,8 @@ public sealed class Plugin : IDalamudPlugin
             HelpMessage = Loc.T("Abre a Gearlight (Visualizador 3D de Personagem, Gearsets e Equipamentos). Use /gearlight <job> (ex.: /gearlight war) para abrir direto num job."),
         };
         _commandManager.AddHandler(CommandPrimary, cmdInfo);
-        _commandManager.AddHandler(CommandAlias, cmdInfo);
+        // /armory is the old name, kept working but hidden from the command list so it isn't listed twice.
+        _commandManager.AddHandler(CommandAlias, new CommandInfo(OnCommand) { ShowInHelp = false });
 
         pluginInterface.UiBuilder.Draw += _windowSystem.Draw;
         pluginInterface.UiBuilder.Draw += _armoryWindow.DrawFileDialogs;

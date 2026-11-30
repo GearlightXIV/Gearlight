@@ -30,10 +30,10 @@ full-screen stage inspired by modern RPG showcases.
 
 | Command | |
 | :--- | :--- |
-| `/gearlight` (or `/armory`) | Open / close |
+| `/gearlight` | Open / close |
 | `/gearlight <job>` | Open on a job or gearset, e.g. `/gearlight war` |
 
-Optional **Ctrl+C** shortcut: Studio 3D → Settings.
+Optional keyboard shortcut (Alt+C by default, any modifier + key): Studio 3D → Settings.
 
 ## Compatibility
 
@@ -51,8 +51,8 @@ until the plugin is updated.
 
 ## Translations
 
-The UI ships in English and Brazilian Portuguese. Drop a `Localization/<code>.json` (see `Localization/README.md`)
-to add a language.
+The UI ships in English, Japanese, German, French and Brazilian Portuguese, and starts in your game client's
+language. Corrections and new languages are welcome: see `Localization/README.md`.
 
 ## License
 

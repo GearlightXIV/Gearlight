@@ -55,7 +55,7 @@ public class StageSceneSnapshot
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 13;
+    public int Version { get; set; } = 14;
 
     public StageTheme Theme { get; set; } = StageTheme.FfxivRegion;
     public LightingPreset Lighting { get; set; } = LightingPreset.NaturalStudio;
@@ -84,7 +84,11 @@ public class Configuration : IPluginConfiguration
     public bool SeenWelcomeTips { get; set; }
     /// <summary>Examine (Inspect) opens in Gearlight instead of the game's window.</summary>
     public bool UseGearlightInspect { get; set; } = true;
-    public bool EnableOpenHotkey { get; set; } = false; // Ctrl+C toggles the window (opt-in: Ctrl+C is "copy" for other plugins too)
+    public bool EnableOpenHotkey { get; set; } = false; // opt-in shortcut that toggles the window
+    /// <summary>Shortcut modifier: 0 = Ctrl, 1 = Shift, 2 = Alt (Alt+C for new installs; Ctrl+C is "copy" elsewhere).</summary>
+    public int HotkeyModifier { get; set; } = 2;
+    /// <summary>Shortcut key (Dalamud VirtualKey value); C by default.</summary>
+    public int HotkeyKey { get; set; } = 0x43;
     public bool HideHeadgearOverride { get; set; } = false;
     public bool UseHeadgearOverride { get; set; } = false;
     public bool CloseVisorOverride { get; set; } = false;

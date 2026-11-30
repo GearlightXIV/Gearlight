@@ -6,11 +6,30 @@ using FFXIVClientStructs.FFXIV.Client.UI;
 namespace Gearlight.Services;
 
 /// <summary>
-/// Global Ctrl+C shortcut that toggles the Gearlight window. Ignored while typing (game chat / any text field or
-/// ImGui input), so Ctrl+C keeps copying text normally there.
+/// Global shortcut that toggles the Gearlight window: a modifier (Ctrl / Shift / Alt) + a key, both chosen in
+/// Settings (<c>HotkeyModifier</c>, <c>HotkeyKey</c>; Alt+C for new installs). Exactly that modifier must be held.
+/// Ignored while typing (game chat / any text field or ImGui input), so e.g. Ctrl+C keeps copying text there.
 /// </summary>
 public sealed unsafe class HotkeyService
 {
+    public static readonly (string Name, VirtualKey Key)[] Modifiers =
+        [("Ctrl", VirtualKey.CONTROL), ("Shift", VirtualKey.SHIFT), ("Alt", VirtualKey.MENU)];
+
+    /// <summary>Keys offered in Settings: A–Z, 0–9 and F1–F12.</summary>
+    public static readonly VirtualKey[] Keys =
+        Enumerable.Range((int)VirtualKey.A, 26).Concat(Enumerable.Range((int)VirtualKey.KEY_0, 10))
+            .Concat(Enumerable.Range((int)VirtualKey.F1, 12)).Select(k => (VirtualKey)k).ToArray();
+
+    public static string KeyName(VirtualKey k) => k switch
+    {
+        >= VirtualKey.KEY_0 and <= VirtualKey.KEY_9 => ((int)k - (int)VirtualKey.KEY_0).ToString(),
+        >= VirtualKey.F1 and <= VirtualKey.F12 => $"F{(int)k - (int)VirtualKey.F1 + 1}",
+        _ => ((char)k).ToString(),
+    };
+
+    public static string Describe(Configuration c) =>
+        $"{Modifiers[Math.Clamp(c.HotkeyModifier, 0, Modifiers.Length - 1)].Name}+{KeyName((VirtualKey)c.HotkeyKey)}";
+
     private readonly IKeyState _keyState;
     private readonly Configuration _config;
     private readonly Action _toggle;
@@ -25,8 +44,9 @@ public sealed unsafe class HotkeyService
 
     public void Update()
     {
-        var cDown = _keyState[VirtualKey.C];
-        if (!cDown)
+        var key = (VirtualKey)_config.HotkeyKey;
+        if (!_keyState.IsVirtualKeyValid(key)) return;
+        if (!_keyState[key])
         {
             _latched = false;
             return;
@@ -34,12 +54,13 @@ public sealed unsafe class HotkeyService
 
         if (_latched || !_config.EnableOpenHotkey) return;
 
-        var ctrl = _keyState[VirtualKey.CONTROL];
-        if (!ctrl || _keyState[VirtualKey.SHIFT] || _keyState[VirtualKey.MENU]) return;
+        var wanted = Modifiers[Math.Clamp(_config.HotkeyModifier, 0, Modifiers.Length - 1)].Key;
+        foreach (var (_, mod) in Modifiers)
+            if (_keyState[mod] != (mod == wanted)) return; // exactly the chosen modifier
         if (IsTyping()) return;
 
         _latched = true;
-        _keyState[VirtualKey.C] = false; // consume so the game's own C keybind doesn't also react
+        _keyState[key] = false; // consume so the game's own keybind for that key doesn't also react
         _toggle();
     }
 

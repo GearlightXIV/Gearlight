@@ -13,14 +13,22 @@ namespace Gearlight.Rendering;
 /// </summary>
 public sealed class FfFonts : IDisposable
 {
-    public IFontHandle JupiterDial { get; }
-    public IFontHandle JupiterTitle { get; }
-    public IFontHandle JupiterMenu { get; }
-    public IFontHandle JupiterHeader { get; }
-    public IFontHandle MiedingerLarge { get; }
-    public IFontHandle MiedingerHeader { get; }
-    public IFontHandle MiedingerMedium { get; }
-    public IFontHandle MiedingerSmall { get; }
+    // Jupiter and Miedinger only have Latin glyphs: with a CJK UI language (Japanese) every handle that would use them
+    // returns the Axis font of the closest size instead (the game's Axis has the Japanese glyphs), so text never
+    // turns into empty boxes. Switching language at runtime takes effect on the next frame.
+    private static bool LatinOnlyFontsUnusable => Gearlight.Localization.Loc.CurrentCode is "ja" or "zh" or "ko";
+
+    private readonly IFontHandle _jupiterDial, _jupiterTitle, _jupiterMenu, _jupiterHeader;
+    private readonly IFontHandle _miedingerLarge, _miedingerHeader, _miedingerMedium, _miedingerSmall;
+
+    public IFontHandle JupiterDial => LatinOnlyFontsUnusable ? AxisLarge : _jupiterDial;
+    public IFontHandle JupiterTitle => LatinOnlyFontsUnusable ? AxisLarge : _jupiterTitle;
+    public IFontHandle JupiterMenu => LatinOnlyFontsUnusable ? AxisMedium : _jupiterMenu;
+    public IFontHandle JupiterHeader => LatinOnlyFontsUnusable ? AxisMedium : _jupiterHeader;
+    public IFontHandle MiedingerLarge => LatinOnlyFontsUnusable ? AxisLarge : _miedingerLarge;
+    public IFontHandle MiedingerHeader => LatinOnlyFontsUnusable ? AxisMedium : _miedingerHeader;
+    public IFontHandle MiedingerMedium => LatinOnlyFontsUnusable ? AxisBody : _miedingerMedium;
+    public IFontHandle MiedingerSmall => LatinOnlyFontsUnusable ? AxisSmall : _miedingerSmall;
     public IFontHandle AxisLarge { get; }
     public IFontHandle AxisMedium { get; }
     public IFontHandle AxisBody { get; }
@@ -29,14 +37,14 @@ public sealed class FfFonts : IDisposable
     public FfFonts(IDalamudPluginInterface pi)
     {
         var atlas = pi.UiBuilder.FontAtlas;
-        JupiterDial = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter90));
-        JupiterTitle = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter45));
-        JupiterMenu = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter23));
-        JupiterHeader = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter20));
-        MiedingerLarge = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid36));
-        MiedingerHeader = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid18));
-        MiedingerMedium = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid14));
-        MiedingerSmall = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid12));
+        _jupiterDial = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter90));
+        _jupiterTitle = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter45));
+        _jupiterMenu = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter23));
+        _jupiterHeader = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter20));
+        _miedingerLarge = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid36));
+        _miedingerHeader = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid18));
+        _miedingerMedium = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid14));
+        _miedingerSmall = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid12));
         AxisLarge = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Axis36));
         AxisMedium = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Axis18));
         AxisBody = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Axis14));
@@ -65,14 +73,14 @@ public sealed class FfFonts : IDisposable
 
     public void Dispose()
     {
-        JupiterDial.Dispose();
-        JupiterTitle.Dispose();
-        JupiterMenu.Dispose();
-        JupiterHeader.Dispose();
-        MiedingerLarge.Dispose();
-        MiedingerHeader.Dispose();
-        MiedingerMedium.Dispose();
-        MiedingerSmall.Dispose();
+        _jupiterDial.Dispose();
+        _jupiterTitle.Dispose();
+        _jupiterMenu.Dispose();
+        _jupiterHeader.Dispose();
+        _miedingerLarge.Dispose();
+        _miedingerHeader.Dispose();
+        _miedingerMedium.Dispose();
+        _miedingerSmall.Dispose();
         AxisLarge.Dispose();
         AxisMedium.Dispose();
         AxisBody.Dispose();

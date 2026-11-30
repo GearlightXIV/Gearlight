@@ -38,98 +38,9 @@ public sealed partial class ArmoryWindow
             if (DrawFf80ActionButton("##OpenLightingGallery", Loc.T("Abrir iluminação & câmera"), new Vector2(ImGui.GetContentRegionAvail().X, MathF.Round(ImGui.GetFrameHeight())), primaryGold: true, dScale))
                 _activeDrawer = OverlayDrawer.Lighting;
 
-            DrawFf80SectionDivider(Loc.T("POSE & EXPRESSÃO"), dScale);
-
-            DrawFacialExpressionCombo();
-
-            // 3 sleek underline tabs: Retratos (BannerTimeline) | Emotes (Mods Penumbra) | .pose (Brio/Anamnesis/Ktisis)
-            var dlStudio = ImGui.GetWindowDrawList();
+            // Portrait poses, emotes and expressions live in the bottom pose picker; only .pose files are set up here.
+            DrawFf80SectionDivider(Loc.T("POSE PERSONALIZADA (.pose)"), dScale);
             var tabAvailW = ImGui.GetContentRegionAvail().X;
-            string[] poseTabs = [Loc.T("Retratos"), Loc.T("Emotes (Mods)"), ".pose (Brio/Ana)"];
-            var pTabW = MathF.Floor(tabAvailW / poseTabs.Length);
-            var pTabH = MathF.Round(ImGui.GetTextLineHeight() + 8f * dScale);
-            for (var ti = 0; ti < poseTabs.Length; ti++)
-            {
-                if (ti > 0) ImGui.SameLine(0, 0);
-                var tPos = ImGui.GetCursorScreenPos();
-                var w = ti == poseTabs.Length - 1 ? Math.Max(pTabW, tabAvailW - pTabW * (poseTabs.Length - 1)) : pTabW;
-                if (ImGui.InvisibleButton($"##poseModeTab_{ti}", new Vector2(w, pTabH)))
-                    _poseTabMode = ti;
-                var hov = ImGui.IsItemHovered();
-                var act = _poseTabMode == ti;
-                if (act || hov)
-                {
-                    dlStudio.AddRectFilled(tPos, tPos + new Vector2(w, pTabH),
-                        ImGui.ColorConvertFloat4ToU32(new Vector4(ColGold.X, ColGold.Y, ColGold.Z, act ? 0.14f : 0.08f)), 4f);
-                }
-                var ts = ImGui.CalcTextSize(poseTabs[ti]);
-                dlStudio.AddText(new Vector2(tPos.X + (w - ts.X) * 0.5f, tPos.Y + (pTabH - ts.Y) * 0.5f - 1f),
-                    ImGui.ColorConvertFloat4ToU32(act ? ColGold : hov ? ColIvory : ColTextDim), poseTabs[ti]);
-                if (act)
-                {
-                    var lineY = tPos.Y + pTabH - 1.5f;
-                    dlStudio.AddLine(new Vector2(tPos.X + 5f * dScale, lineY), new Vector2(tPos.X + w - 5f * dScale, lineY),
-                        ImGui.ColorConvertFloat4ToU32(ColGold), 2.0f);
-                }
-            }
-
-            if (_poseTabMode == 0)
-            {
-                var animTime = _stageRenderer.CurrentAnimTime;
-                ImGui.SetNextItemWidth(-1);
-                if (ImGui.SliderFloat("##AnimTime", ref animTime, 0f, 6.0f, Loc.T("Frame da Pose: %.2fs")))
-                    _stageRenderer.SetPoseTime(animTime);
-
-                ImGui.SetNextItemWidth(-1);
-                ImGui.InputTextWithHint("##PoseSearch", Loc.T("Filtrar poses de batalha / retratos..."), ref _poseSearch, 48);
-
-                var jobId = selectedGearset?.ClassJobId ?? _stageRenderer.ActiveClassJobId;
-                var poses = _gameData.GetPosesForJob(jobId);
-                ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
-                ImGui.PushStyleColor(ImGuiCol.Border, ColBorder);
-                if (ImGui.BeginChild("##PoseList", new Vector2(0, MathF.Round(122f * dScale)), true))
-                {
-                    foreach (var p in poses)
-                    {
-                        if (!string.IsNullOrWhiteSpace(_poseSearch) && !p.Name.Contains(_poseSearch, StringComparison.OrdinalIgnoreCase)) continue;
-                        var label = p.IsBattleRelated ? Loc.T("[Batalha] {0}", p.Name) : p.Name;
-                        var selected = _stageRenderer.ActiveEmoteTimelineId == 0
-                                       && !_customPose.HasActivePose
-                                       && p.RowId == _stageRenderer.ActivePoseId;
-                        if (ImGui.Selectable($"{label}##pose_{p.RowId}", selected))
-                            _stageRenderer.SetPose(p.RowId);
-                    }
-                }
-                ImGui.EndChild();
-                ImGui.PopStyleColor(2);
-            }
-            else if (_poseTabMode == 1)
-            {
-                ImGui.TextColored(ColTextDim, Loc.T("Mods do Penumbra (.pap/.tmb) em emotes funcionam aqui:"));
-                ImGui.SetNextItemWidth(-1);
-                ImGui.InputTextWithHint("##EmoteSearch", Loc.T("Buscar emote (/dance, /beesknees, /sit)..."), ref _poseSearch, 48);
-
-                ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
-                ImGui.PushStyleColor(ImGuiCol.Border, ColBorder);
-                if (ImGui.BeginChild("##EmoteModList", new Vector2(0, MathF.Round(140f * dScale)), true))
-                {
-                    foreach (var em in _gameData.EmoteTimelines)
-                    {
-                        if (!string.IsNullOrWhiteSpace(_poseSearch)
-                            && !em.Name.Contains(_poseSearch, StringComparison.OrdinalIgnoreCase)
-                            && !em.Command.Contains(_poseSearch, StringComparison.OrdinalIgnoreCase))
-                            continue;
-
-                        var label = string.IsNullOrWhiteSpace(em.Command) ? em.Name : $"{em.Name}  ({em.Command})";
-                        var selected = _stageRenderer.ActiveEmoteTimelineId == em.TimelineId && !_customPose.HasActivePose;
-                        if (ImGui.Selectable($"{label}##em_{em.TimelineId}", selected))
-                            _stageRenderer.SetEmoteTimeline(em.TimelineId);
-                    }
-                }
-                ImGui.EndChild();
-                ImGui.PopStyleColor(2);
-            }
-            else
             {
                 ImGui.TextColored(_customPose.IsHookActive ? ColGold : new Vector4(1f, 0.45f, 0.42f, 1f),
                     _customPose.IsHookActive
@@ -294,9 +205,25 @@ public sealed partial class ArmoryWindow
             ImGui.SetTooltip(Loc.T("Ao examinar alguém, a Gearlight mostra o personagem em 3D com os equipamentos no lugar da janela do jogo."));
 
         var hotkey = _config.EnableOpenHotkey;
-        if (ImGui.Checkbox(Loc.T("Atalho Ctrl+C para abrir/fechar"), ref hotkey)) { _config.EnableOpenHotkey = hotkey; _config.Save(); }
+        if (ImGui.Checkbox(Loc.T("Atalho para abrir/fechar"), ref hotkey)) { _config.EnableOpenHotkey = hotkey; _config.Save(); }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(Loc.T("Ctrl+C abre ou fecha a Gearlight. Ignorado enquanto você digita no chat, então copiar texto continua funcionando.\nDesligado por padrão: outros plugins também usam Ctrl+C."));
+            ImGui.SetTooltip(Loc.T("Abre ou fecha a Gearlight. Ignorado enquanto você digita no chat ou em qualquer campo de texto."));
+        if (_config.EnableOpenHotkey)
+        {
+            var mods = HotkeyService.Modifiers.Select(m => m.Name).ToArray();
+            var modIdx = Math.Clamp(_config.HotkeyModifier, 0, mods.Length - 1);
+            var keys = HotkeyService.Keys;
+            var keyIdx = Math.Max(0, Array.IndexOf(keys, (Dalamud.Game.ClientState.Keys.VirtualKey)_config.HotkeyKey));
+            var half = MathF.Floor((ImGui.GetContentRegionAvail().X - 6f) * 0.5f);
+            ImGui.SetNextItemWidth(half);
+            if (ImGui.Combo("##HotkeyMod", ref modIdx, mods, mods.Length)) { _config.HotkeyModifier = modIdx; _config.Save(); }
+            ImGui.SameLine(0, 6f);
+            ImGui.SetNextItemWidth(half);
+            var keyNames = keys.Select(HotkeyService.KeyName).ToArray();
+            if (ImGui.Combo("##HotkeyKey", ref keyIdx, keyNames, keyNames.Length)) { _config.HotkeyKey = (int)keys[keyIdx]; _config.Save(); }
+            if (_config.HotkeyModifier == 0 && keys[keyIdx] is Dalamud.Game.ClientState.Keys.VirtualKey.C or Dalamud.Game.ClientState.Keys.VirtualKey.V or Dalamud.Game.ClientState.Keys.VirtualKey.X)
+                ImGui.TextColored(ColTextDim, Loc.T("Ctrl+C/V/X também copiam e colam (fora do chat, o atalho tem prioridade)."));
+        }
 
         var fxaa = _config.EnableFxaa;
         if (ImGui.Checkbox(Loc.T("Anti-Serrilhado & Upscale HD (FXAA + FSR)"), ref fxaa))

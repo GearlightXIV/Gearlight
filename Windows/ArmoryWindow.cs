@@ -65,7 +65,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     private int _selectedGearsetId = -1;
     private int _meldSelectedSlot = 0;
     private byte _previewingPlateNumber;
-    private int _poseTabMode = 0;
     private int _profileTabMode = 0;
     private int _repFilterMode = 0;
     private string _gearsetSearch = string.Empty;

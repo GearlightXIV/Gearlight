@@ -55,6 +55,11 @@ jobs:
           $repo = Get-Content repo.json -Raw | ConvertFrom-Json
           $entry = @($repo)[0]
           $entry.AssemblyVersion = "$version.0"
+          # the installer text always follows the plugin manifest, so it never goes stale
+          $manifest = Get-Content Gearlight.json -Raw | ConvertFrom-Json
+          $entry.Punchline = $manifest.Punchline
+          $entry.Description = $manifest.Description
+          $entry.Tags = $manifest.Tags
           $entry | Add-Member -Force NoteProperty LastUpdate ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
           $entry | Add-Member -Force NoteProperty Changelog ((Get-Content notes.md -Raw).Trim())
           ConvertTo-Json @($entry) -Depth 5 | Set-Content repo.json -Encoding utf8

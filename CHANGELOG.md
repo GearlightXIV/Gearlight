@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4
+
+- Japanese, German and French translations; the UI starts in your game client's language.
+- The open/close shortcut is configurable (Ctrl, Shift or Alt + any letter, number or F-key); Alt+C by default.
+- Studio 3D no longer repeats the pose, emote and expression lists of the bottom picker (only .pose files remain there).
+- /armory still works but is no longer listed twice in the command help.
+
 ## 0.1.3
 
 - The HP bar turns amber below 50% and red (pulsing) below 25%.
