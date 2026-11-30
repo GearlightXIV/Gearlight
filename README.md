@@ -13,18 +13,25 @@ full-screen stage inspired by modern RPG showcases.
 ## Features
 
 - **3D stage**: your character in a portrait pose, emote or custom `.pose`, with drag-to-orbit camera, lighting
-  presets, region artwork backdrops and native supersampling (no jagged edges).
-- **Gearsets & jobs**: preview any gearset in 3D, equip it, and save changes when your gear differs from the saved set.
-  Linked Glamour Plates show automatically.
-- **Glamour Plates**: browse all plates and preview them on your character.
+  presets, region artwork backdrops and native supersampling (no jagged edges). Live HP/MP bars on top.
 - **Photo**: one click saves a high-resolution PNG of the character without the UI (`Pictures/Gearlight`).
 - **Saved scenes & undo**: save pose, paused frame, expression, camera, light and background per job; Ctrl+Z undoes
   stage changes.
+- **Gearsets & jobs**: preview any gearset in 3D, equip it, save it when your gear changes (the button glows), or
+  create one for a job that has none. A stored soul crystal can be equipped in one click.
+- **Swap gear from the stage**: click a worn piece to see every piece for that slot in your inventory and Armoury
+  Chest, with the item level difference, materia and a BiS mark, and equip it.
+- **Gear at a glance**: materia diamonds and a durability bar on every slot; repair and spiritbond warnings.
+- **Glamour Plates**: browse all plates and preview them on your character.
 - **Dyes**: preview any dye on a piece live on the stage; "Dye for real" opens the game's own dye window on that piece.
 - **Try on stage**: put BiS items (or the real item under a glamour) on your character.
+- **CLASSES**: every job of the account on one screen, combat jobs and crafters/gatherers, with level and EXP.
+- **Status**: crit chance and damage, direct hit, determination, GCD, tenacity and mitigation, with tier hints
+  (points wasted and needed for the next tier) and a short explanation of every attribute.
 - **BiS**: The Balance / XivGear / Etro sets, base-stat comparison with what you wear and where you already own each
   piece (inventory, Armoury Chest, saddlebag, retainer, Glamour Dresser, Armoire).
-- **Materia, extraction, repair**, gear-care warnings on the HUD, profile, titles and allied society reputation.
+- **Examine in 3D**: examining someone opens them in Gearlight with their gear (can be turned off).
+- **Materia, extraction, repair**, profile, titles and allied society reputation.
 
 ## Commands
 
