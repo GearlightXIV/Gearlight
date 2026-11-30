@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12
+
+- Portrait backdrops are now built by Gearlight from the portrait image, like the plate artworks: the character is no longer squashed and the backdrop fills the whole window (brightness, blur and framing apply too).
+
 ## 0.1.11
 
 - Custom background images and Portrait backdrops no longer leave the stage stuck on "Loading 3D model..." in widescreen; custom images now fill the whole window like the game's paintings (very large images are scaled down to 4096 px).

@@ -439,12 +439,6 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var orm = OffscreenRenderingManager.Instance();
         if (orm == null || idx < 0 || idx >= orm->BackgroundTextures.Length) return;
 
-        if (_config.Theme == StageTheme.InGameBannerBg)
-        {
-            // Handled natively via CharaViewPortrait.SetBackground
-            return;
-        }
-
         var desiredHeroAspect = ExpectsSplitHeroColumn
             ? HeroColumnAspect
             : _stageAspect;
@@ -499,19 +493,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (_charaView == null || !_isSetup) return;
 
-        if (_config.Theme == StageTheme.InGameBannerBg)
-        {
-            ClearOffscreenBackgroundSlot();
-            _bgTexture.ReleaseCurrent();
-            if (_config.SelectedBannerBgId > 0)
-                _charaView->SetBackground(_config.SelectedBannerBgId);
-        }
-        else
-        {
-            _charaView->BackgroundState = 0;
-            _charaView->BannerBg = 0;
-            ApplyOffscreenBackground();
-        }
+        // every theme (portrait backdrops included) goes through our offscreen background texture
+        _charaView->BackgroundState = 0;
+        _charaView->BannerBg = 0;
+        ApplyOffscreenBackground();
     }
 
     /// <summary>True while the stage shows an inspected player (Gearlight Inspect) instead of the local character.</summary>

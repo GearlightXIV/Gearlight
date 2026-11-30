@@ -367,9 +367,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 dl.AddImageRounded(fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
                     StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
 
-            // Portrait backdrops are drawn by the game inside the CharaView itself (no split painting to wait for)
-            var splitReady = _stageRenderer.UsesSplitHeroColumn || _config.Theme == StageTheme.InGameBannerBg;
-            if (splitReady && _stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
+            if (_stageRenderer.UsesSplitHeroColumn && _stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
             {
                 var heroW = MathF.Min(size.X, size.Y * _stageRenderer.LayoutHeroAspect);
                 var heroMin = new Vector2(min.X + (size.X - heroW) * 0.5f, min.Y);

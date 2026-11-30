@@ -93,12 +93,6 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
     {
         if (_disposed) return null;
 
-        if (config.Theme == StageTheme.InGameBannerBg)
-        {
-            ReleaseCurrent();
-            return null;
-        }
-
         // Resolve effective aspect ratio (when WidescreenStage is off, CharaView shows native 576/960 = 0.60)
         var effStageAspect = config.WidescreenStage
             ? Math.Clamp(stageAspect, 0.55f, 3.60f)
@@ -119,6 +113,12 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
             effectiveSubId = autoId > 0 ? autoId : config.SelectedRegionBgId;
             if (effectiveSubId == 0 && _gameData.RegionBackgrounds.Count > 0)
                 effectiveSubId = _gameData.RegionBackgrounds[0].RowId;
+        }
+        else if (config.Theme == StageTheme.InGameBannerBg)
+        {
+            effectiveSubId = config.SelectedBannerBgId;
+            if (effectiveSubId == 0 && _gameData.BannerBackgrounds.Count > 0)
+                effectiveSubId = _gameData.BannerBackgrounds[0].RowId;
         }
         else if (config.Theme == StageTheme.FfxivCharaCard)
         {
@@ -239,13 +239,15 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                 srcH = _customH;
                 debugName = "Gearlight_Custom";
             }
-            else if (config.Theme == StageTheme.FfxivCharaCard)
+            else if (config.Theme is StageTheme.FfxivCharaCard or StageTheme.InGameBannerBg)
             {
-                var card = _gameData.CharaCardBackgrounds.FirstOrDefault(c => c.RowId == effectiveSubId)
-                           ?? _gameData.CharaCardBackgrounds.FirstOrDefault();
-                if (card != null)
+                // Plate artworks and portrait backdrops are both game icons: build them like the region paintings
+                // (the game's own portrait backdrop is drawn at the portrait's narrow aspect and got stretched).
+                var iconId = config.Theme == StageTheme.InGameBannerBg
+                    ? (_gameData.BannerBackgrounds.FirstOrDefault(b => b.RowId == effectiveSubId) ?? _gameData.BannerBackgrounds.FirstOrDefault())?.ImageIconId ?? 0
+                    : (_gameData.CharaCardBackgrounds.FirstOrDefault(c => c.RowId == effectiveSubId) ?? _gameData.CharaCardBackgrounds.FirstOrDefault())?.ImageIconId ?? 0;
+                if (iconId != 0)
                 {
-                    var iconId = card.ImageIconId;
                     var hrPath = $"ui/icon/{iconId / 1000 * 1000:D6}/{iconId:D6}_hr1.tex";
                     var stdPath = $"ui/icon/{iconId / 1000 * 1000:D6}/{iconId:D6}.tex";
                     var tex = _dataManager.GetFile<TexFile>(hrPath) ?? _dataManager.GetFile<TexFile>(stdPath);
@@ -255,7 +257,7 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                         srcPixels = tex.ImageData;
                         srcW = tex.Header.Width;
                         srcH = tex.Header.Height;
-                        debugName = $"Gearlight_Card_{card.RowId}";
+                        debugName = $"Gearlight_{config.Theme}_{effectiveSubId}";
                     }
                 }
             }
