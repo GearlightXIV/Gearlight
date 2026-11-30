@@ -36,6 +36,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         Profile = 10,
         Backgrounds = 11,
         Lighting = 12,
+        ClassOverview = 13, // not a drawer: the full class overview panel (left menu "CLASSES")
     }
 
     private readonly Configuration _config;
@@ -202,6 +203,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
+        _classOverviewOpen = false;
         if (_inspect != null)
         {
             _inspect = null;
@@ -324,7 +326,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             // Worn gear vs. the saved gearset: drives the "save gearset" mini button, and refreshes the slots when
             // a piece is swapped through the game's own UI.
             var (changedSlots, liveSig) = _gameData.GetUnsavedGearsetChanges(currentGsId);
-            _unsavedGearsetSlots = changedSlots;
+            // the gearset index can be another job's (weapon swapped by hand): then there's nothing to "save", only to create
+            _unsavedGearsetSlots = _gearsets.Any(g => g.IsEquipped && g.Id != GameDataService.NoGearsetId) ? changedSlots : 0;
             if (_lastLiveGearSignature != 0 && liveSig != 0 && liveSig != _lastLiveGearSignature)
                 RefreshData(selectEquipped: false);
             _lastLiveGearSignature = liveSig;
@@ -507,7 +510,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         // === LAYER 9: BOTTOM-LEFT CLOSE (✕) & BOTTOM-RIGHT STUDIO GEAR (⚙) CIRCLE BUTTONS ===
         DrawCornerCircleButtons(dl, min, max, uiScale);
-        if (_inspect == null) DrawWelcomeTips(dl, min, size, uiScale);
+        if (_inspect == null) DrawClassOverview(dl, min, size, uiScale);
+        if (_inspect == null && !_classOverviewOpen) DrawWelcomeTips(dl, min, size, uiScale);
 
         // === LAYER 10: TOAST — only for things the screen doesn't already show (errors, saved file, copied text) ===
         // Small and quiet, just above the bottom pose bar, fading out.
@@ -545,6 +549,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         (OverlayDrawer Drawer, string Label, int Count)[] items =
         [
             (OverlayDrawer.Jobs, "JOBS", _gearsets.Count),
+            (OverlayDrawer.ClassOverview, Loc.T("CLASSES"), -1),
             (OverlayDrawer.Plates, "GLAMOUR", -1),
             (OverlayDrawer.Stats, "STATUS", -1),
             (OverlayDrawer.Profile, Loc.T("PERFIL"), -1),
@@ -558,7 +563,12 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             for (var i = 0; i < items.Length; i++)
             {
                 var (drawer, label, count) = items[i];
-                var active = drawer == OverlayDrawer.Jobs ? _jobsOpen : _activeDrawer == drawer;
+                var active = drawer switch
+                {
+                    OverlayDrawer.Jobs => _jobsOpen,
+                    OverlayDrawer.ClassOverview => _classOverviewOpen,
+                    _ => _activeDrawer == drawer,
+                };
                 var pos = startPos + new Vector2(0f, i * rowStep);
                 var dim = new Vector2(MeasureTitleWithCount(label, count, fontSize), fontSize);
                 if (drawer == OverlayDrawer.Plates) _navGlamourCenterY = pos.Y + fontSize * 0.5f;
@@ -569,8 +579,18 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 if (clicked)
                 {
-                    if (drawer == OverlayDrawer.Jobs) _jobsOpen = !_jobsOpen; // Jobs stays open beside the others
-                    else _activeDrawer = active ? OverlayDrawer.None : drawer;
+                    if (drawer == OverlayDrawer.ClassOverview)
+                    {
+                        // the overview takes the whole stage: close the drawers around it
+                        _classOverviewOpen = !_classOverviewOpen;
+                        if (_classOverviewOpen) { _jobsOpen = false; _activeDrawer = OverlayDrawer.None; }
+                    }
+                    else
+                    {
+                        _classOverviewOpen = false;
+                        if (drawer == OverlayDrawer.Jobs) _jobsOpen = !_jobsOpen; // Jobs stays open beside the others
+                        else _activeDrawer = active ? OverlayDrawer.None : drawer;
+                    }
                 }
 
                 var textCol = active
@@ -810,6 +830,121 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
     }
 
+    /// <summary>
+    /// Thin durability bar along the bottom of a slot capsule (worn gear only: previews have no real condition).
+    /// Green above 50%, amber down to 20%, red below.
+    /// </summary>
+    private static void DrawSlotCondition(ImDrawListPtr dl, Vector2 capMin, Vector2 capMax, GearSlotInfo slot, bool isEquipped, float uiScale)
+    {
+        if (!isEquipped || slot.ItemId == 0) return;
+        var pct = Math.Clamp(slot.Condition / 300f, 0f, 100f);
+        var col = pct > 50f ? new Vector4(0.56f, 0.86f, 0.38f, 1f)
+            : pct > 20f ? new Vector4(1.00f, 0.74f, 0.30f, 1f)
+            : new Vector4(1.00f, 0.34f, 0.30f, 1f);
+        var inset = MathF.Round(5f * uiScale);
+        var h = MathF.Max(2f, MathF.Round(2.5f * uiScale));
+        var y = capMax.Y - h - 1f;
+        var x0 = capMin.X + inset;
+        var x1 = capMax.X - inset;
+        dl.AddRectFilled(new Vector2(x0, y), new Vector2(x1, y + h), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.55f)), h * 0.5f);
+        dl.AddRectFilled(new Vector2(x0, y), new Vector2(x0 + (x1 - x0) * pct / 100f, y + h), ImGui.ColorConvertFloat4ToU32(col), h * 0.5f);
+    }
+
+    /// <summary>
+    /// Row of small diamonds under a slot capsule: one per materia slot. Filled = melded (colour follows the stat,
+    /// gold outline when it's an overmeld), hollow = free safe slot.
+    /// </summary>
+    private void DrawSlotMateria(ImDrawListPtr dl, Vector2 capMin, Vector2 capMax, GearSlotInfo slot, bool isLeftSide, float uiScale)
+    {
+        if (slot.ItemId == 0) return;
+        var safe = _gameData.GetMateriaSlotCount(slot.ItemId);
+        var total = Math.Max(safe, slot.Materias.Count);
+        if (total == 0) return;
+
+        var r = 3.4f * uiScale;
+        var step = MathF.Round(10f * uiScale);
+        var y = capMax.Y + MathF.Round(6f * uiScale);
+        var width = (total - 1) * step;
+        // aligned with the capsule edge that faces the character (where the eye already is)
+        var x = isLeftSide ? capMax.X - 6f * uiScale - width : capMin.X + 6f * uiScale;
+        for (var i = 0; i < total; i++)
+        {
+            var c = new Vector2(MathF.Round(x + i * step), y);
+            if (i < slot.Materias.Count)
+            {
+                var m = slot.Materias[i];
+                StageBackdropRenderer.DrawDiamondFilled(dl, c, r + 1f, ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.6f)));
+                StageBackdropRenderer.DrawDiamondFilled(dl, c, r, ImGui.ColorConvertFloat4ToU32(MateriaColor(m.StatName)));
+                if (m.IsOvermeld)
+                    dl.AddQuad(c + new Vector2(0, -r - 1.5f), c + new Vector2(r + 1.5f, 0), c + new Vector2(0, r + 1.5f), c + new Vector2(-r - 1.5f, 0),
+                        ImGui.ColorConvertFloat4ToU32(ColGold), 1f);
+            }
+            else
+            {
+                dl.AddQuad(c + new Vector2(0, -r), c + new Vector2(r, 0), c + new Vector2(0, r), c + new Vector2(-r, 0),
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(0.94f, 0.95f, 0.98f, 0.55f)), 1f);
+            }
+        }
+    }
+
+    private static readonly Vector4[] MateriaPalette =
+    [
+        new(0.96f, 0.42f, 0.40f, 1f), new(0.40f, 0.72f, 1.00f, 1f), new(0.56f, 0.88f, 0.46f, 1f), new(1.00f, 0.80f, 0.36f, 1f),
+        new(0.80f, 0.56f, 1.00f, 1f), new(0.36f, 0.90f, 0.86f, 1f), new(1.00f, 0.58f, 0.82f, 1f), new(0.96f, 0.96f, 0.96f, 1f),
+    ];
+
+    /// <summary>Stable colour per materia stat (the same stat always gets the same colour), whatever the client language.</summary>
+    private static Vector4 MateriaColor(string statName)
+    {
+        var h = 0u;
+        foreach (var ch in statName) h = h * 31 + ch;
+        return MateriaPalette[h % (uint)MateriaPalette.Length];
+    }
+
+    /// <summary>Bright pulsing golden halo around a mini button that needs attention (save / create gearset).</summary>
+    private static void DrawAttentionGlow(ImDrawListPtr dl, Vector2 pos, float size, float uiScale, Vector2? rectSize = null)
+    {
+        if (rectSize is { } rs)
+        {
+            var p2 = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 4f);
+            var rr = rs.Y * 0.5f;
+            for (var i = 3; i >= 1; i--)
+            {
+                var g = (i * 2.5f + p2 * 3f) * uiScale;
+                dl.AddRectFilled(pos - new Vector2(g), pos + rs + new Vector2(g), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.05f + 0.06f * p2 }), rr + g);
+            }
+            return;
+        }
+        var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 4f);
+        var round = MathF.Round(size * 0.28f);
+        for (var i = 4; i >= 1; i--) // soft outer glow, breathing
+        {
+            var grow = (i * 2.5f + pulse * 3f) * uiScale;
+            dl.AddRectFilled(pos - new Vector2(grow), pos + new Vector2(size + grow), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.05f + 0.06f * pulse }), round + grow);
+        }
+        dl.AddRectFilled(pos, pos + new Vector2(size), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.18f + 0.22f * pulse }), round);
+        dl.AddRect(pos - new Vector2(2f * uiScale), pos + new Vector2(size + 2f * uiScale), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.55f + 0.45f * pulse }), round + 2f * uiScale, ImDrawFlags.None, 1.6f * uiScale);
+    }
+
+    private static void DrawPlusGlyph(ImDrawListPtr dl, Vector2 c, float size, uint col)
+    {
+        var h = size * 0.26f;
+        dl.AddLine(c - new Vector2(h, 0), c + new Vector2(h, 0), col, MathF.Max(1.6f, size * 0.09f));
+        dl.AddLine(c - new Vector2(0, h), c + new Vector2(0, h), col, MathF.Max(1.6f, size * 0.09f));
+    }
+
+    private void CreateGearsetFromWorn()
+    {
+        var id = _gameData.CreateGearsetFromWorn();
+        if (id < 0)
+        {
+            ShowToast(Loc.T("Não foi possível criar o gearset (limite de gearsets atingido?)."));
+            return;
+        }
+        _selectedGearsetId = id;
+        RefreshData(selectEquipped: true);
+    }
+
     private void DrawSingleRadialGearNode(
         ImDrawListPtr dl,
         Vector2 capMin,
@@ -827,8 +962,16 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var isEquipped = gearset.IsEquipped;
 
         ImGui.SetCursorScreenPos(capMin);
-        ImGui.InvisibleButton($"##radSlot_{slot.SlotIndex}", capSize);
+        var slotClicked = ImGui.InvisibleButton($"##radSlot_{slot.SlotIndex}", capSize);
         var hovered = ImGui.IsItemHovered();
+        // left click: swap the piece (worn gear only; previews and inspected players aren't yours to change)
+        if (slotClicked && isEquipped && _inspect == null && slot.SlotIndex != 13)
+        {
+            _equipPickerSlot = slot.SlotIndex;
+            _equipPickerCandidates = null;
+            ImGui.OpenPopup("##EquipPicker");
+        }
+        if (_equipPickerSlot == slot.SlotIndex) DrawEquipPicker(slot, gearset, bisComp, uiScale, capMin, capMin + capSize, isLeftSide);
 
         if (slot.ItemId > 0 && ImGui.BeginPopupContextItem($"##radCtx_{slot.SlotIndex}"))
         {
@@ -926,10 +1069,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 {
                     var saveTip = Loc.T("Salvar gearset '{0}': {1} peça(s) diferente(s) do que está salvo.", gearset.Name, _unsavedGearsetSlots);
                     var savePos = new Vector2(cursorX - miniSz - miniGap, miniY);
-                    // soft pulsing halo so the new button catches the eye
-                    var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3.2f);
-                    dl.AddRect(savePos - new Vector2(2f, 2f) * uiScale, savePos + new Vector2(miniSz + 2f * uiScale, miniSz + 2f * uiScale),
-                        ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.25f + 0.45f * pulse }), MathF.Round(miniSz * 0.28f), ImDrawFlags.None, 1.4f * uiScale);
+                    DrawAttentionGlow(dl, savePos, miniSz, uiScale);
                     if (DrawSlotMiniToggle(dl, "##inlineSaveGs", savePos, miniSz, true, saveTip, DrawSaveGlyph))
                     {
                         if (_gameData.UpdateGearset(gearset.Id))
@@ -939,6 +1079,16 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                         }
                         else ShowToast(Loc.T("Não foi possível salvar o gearset."));
                     }
+                }
+
+                // This job has no gearset yet (e.g. just unlocked): offer to create one from what is worn.
+                if (gearset.Id == GameDataService.NoGearsetId)
+                {
+                    var createPos = new Vector2(cursorX - miniSz - miniGap, miniY);
+                    DrawAttentionGlow(dl, createPos, miniSz, uiScale);
+                    if (DrawSlotMiniToggle(dl, "##inlineCreateGs", createPos, miniSz, true,
+                            Loc.T("{0} ainda não tem gearset. Clique para criar um com o que você está vestindo.", gearset.JobName), DrawPlusGlyph))
+                        CreateGearsetFromWorn();
                 }
             }
         }
@@ -1002,6 +1152,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     ilvSz, ImGui.ColorConvertFloat4ToU32(ColIvory), txt, 0.65f);
             }
         }
+
+        DrawSlotCondition(dl, capMin, capMax, slot, isEquipped, uiScale);
+        DrawSlotMateria(dl, capMin, capMax, slot, isLeftSide, uiScale);
 
         // Item Icon
         dl.AddRectFilled(iconMin, iconMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, 0.85f)), 3f * uiScale);

@@ -66,12 +66,21 @@ public sealed record MateriaInfo(string Name, string StatName, int Value, bool I
 public sealed record StatLine(string Name, int Value);
 
 public sealed record StainOption(byte Id, string Name, Vector4 Color, byte Shade, byte SubOrder);
+
+/// <summary>A piece in the inventory / Armoury Chest that can go into an equipment slot.</summary>
+public sealed record EquipCandidate(InventoryType Container, int Slot, uint ItemId, bool IsHq, string Name, uint IconId,
+    uint ItemLevel, byte Rarity, string Location, List<MateriaInfo> Materias, int SafeSlots);
 public sealed record PoseOption(ushort RowId, string Name, byte Category, bool IsBattleRelated, uint IconId = 0);
 public sealed record ExpressionOption(byte RowId, string Name, uint IconId = 0);
 public sealed record BannerBgOption(ushort RowId, string Name, uint ImageIconId);
 public sealed record RegionBgOption(ushort RowId, string Name, string TexPath);
 public sealed record CharaCardBgOption(ushort RowId, string Name, uint ImageIconId);
 public sealed record JobExpInfo(int Level, int MaxLevel, bool CanGainExp, int CurrentExp, int ExpToNext, uint RestedExp);
+
+/// <summary>Group of a job in the class overview (left = combat, right = crafters / gatherers).</summary>
+public enum JobOverviewGroup { Tank, Healer, Melee, Ranged, Caster, Crafter, Gatherer }
+
+public sealed record JobOverviewEntry(uint ClassJobId, string Name, string Abbreviation, uint IconId, JobOverviewGroup Group, int Level, JobExpInfo? Exp);
 
 public sealed record RepairSlotStatus(
     int SlotIndex,
@@ -622,6 +631,36 @@ public sealed class GameDataService
         return new JobExpInfo(level, maxLevel, true, Math.Max(0, currentExp), expToNext, ps->BaseRestedExperience);
     }
 
+    /// <summary>
+    /// Every job of the account for the class overview: combat jobs (rows with a JobIndex) plus crafters and gatherers,
+    /// with their shared class/job level and EXP. Ordered like the game's own lists (UIPriority).
+    /// </summary>
+    public List<JobOverviewEntry> GetJobsOverview()
+    {
+        var list = new List<JobOverviewEntry>();
+        if (_classJobs == null) return list;
+        foreach (var row in _classJobs.OrderBy(r => r.UIPriority))
+        {
+            var id = row.RowId;
+            if (row.ExpArrayIndex < 0) continue;
+            JobOverviewGroup group;
+            if (id is >= 8 and <= 15) group = JobOverviewGroup.Crafter;
+            else if (id is >= 16 and <= 18) group = JobOverviewGroup.Gatherer;
+            else if (row.JobIndex == 0) continue; // base classes share their job's level: show the job only
+            else group = row.Role switch
+            {
+                1 => JobOverviewGroup.Tank,
+                4 => JobOverviewGroup.Healer,
+                2 => JobOverviewGroup.Melee,
+                _ => row.PrimaryStat == 2 ? JobOverviewGroup.Ranged : JobOverviewGroup.Caster,
+            };
+            var exp = GetJobExpInfo(id);
+            list.Add(new JobOverviewEntry(id, Capitalize(row.Name.ExtractText()), row.Abbreviation.ExtractText().ToUpperInvariant(),
+                GetJobIconId(id), group, exp?.Level ?? 0, exp));
+        }
+        return list;
+    }
+
     public static JobRoleCategory GetRoleCategory(uint classJobId, byte role)
     {
         // DoH (8..15) and DoL (16..18)
@@ -838,6 +877,7 @@ public sealed class GameDataService
 
         var playerState = PlayerState.Instance();
         var currentId = module->CurrentGearsetIndex;
+        var liveJob = playerState != null ? playerState->CurrentClassJobId : (byte)0;
 
         for (var i = 0; i < 100; i++)
         {
@@ -865,7 +905,8 @@ public sealed class GameDataService
             var nativeIcon = module->GetClassJobIconForGearset(i);
             if (nativeIcon > 0) iconId = (uint)nativeIcon;
 
-            var isEquipped = i == currentId;
+            // equipping another job's weapon by hand keeps the old gearset index: it only counts as worn on its own job
+            var isEquipped = i == currentId && (liveJob == 0 || classJobId == liveJob);
             var slots = isEquipped ? ReadLiveEquippedSlots() : ReadGearsetSlots(entry);
 
             var glasses0 = entry->GlassesIds.Length > 0 ? entry->GlassesIds[0] : (ushort)0;
@@ -891,7 +932,56 @@ public sealed class GameDataService
                 GlassesId1: glasses1));
         }
 
+        // Playing a job that has no gearset (e.g. a freshly unlocked one): show the worn gear as a provisional entry
+        // so the stage, HUD and "create gearset" button reflect what the player is actually wearing.
+        if (liveJob > 0 && !list.Any(g => g.IsEquipped))
+        {
+            var (jobName, jobAbbr, iconId, role) = GetJobInfo(liveJob);
+            var slots = ReadLiveEquippedSlots();
+            var gear = slots.Where(sl => sl.ItemId != 0 && sl.SlotIndex != 5 && sl.SlotIndex != 13).ToList();
+            var ilv = gear.Sum(sl => (int)sl.ItemLevel);
+            if (!slots.Any(sl => sl.SlotIndex == 1 && sl.ItemId != 0))
+                ilv += (int)(slots.FirstOrDefault(sl => sl.SlotIndex == 0)?.ItemLevel ?? 0);
+            list.Add(new GearsetInfo(
+                Id: NoGearsetId,
+                Name: Loc.T("Sem gearset"),
+                ClassJobId: liveJob,
+                JobAbbreviation: jobAbbr,
+                JobName: jobName,
+                JobLevel: playerState->GetClassJobLevel(liveJob, false),
+                ItemLevel: (short)(ilv / 12),
+                JobIconId: iconId,
+                Role: role,
+                GlamourPlateLink: 0,
+                IsEquipped: true,
+                HeadgearVisible: true,
+                WeaponsVisible: true,
+                VisorEnabled: false,
+                Slots: slots,
+                GlassesId0: 0,
+                GlassesId1: 0));
+        }
+
         return list;
+    }
+
+    /// <summary>Id of the provisional entry shown when the current job has no gearset.</summary>
+    public const int NoGearsetId = -200;
+
+    /// <summary>Creates a gearset from the worn gear (like the game's "+" button). Returns the new id or -1.</summary>
+    public unsafe int CreateGearsetFromWorn()
+    {
+        try
+        {
+            var module = RaptureGearsetModule.Instance();
+            if (module == null) return -1;
+            return module->CreateGearset();
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao criar gearset");
+            return -1;
+        }
     }
 
     public unsafe bool EquipGearset(int gearsetId, byte glamourPlateLink = 0)
@@ -1272,11 +1362,99 @@ public sealed class GameDataService
         if (c.Wrists == 1) return 10;
         if (c.FingerR == 1) return 11;
         if (c.FingerL == 1) return 12;
+        if (c.SoulCrystal == 1) return 13;
         return -1;
     }
 
     /// <summary>Main model of an item (armor: id = low 16 bits, variant = next 8 bits); 0 if unknown.</summary>
     public ulong GetItemModelMain(uint itemId) => _items?.GetRowOrDefault(itemId % 1_000_000)?.ModelMain ?? 0;
+
+    private static InventoryType? ArmouryFor(int equipSlot) => equipSlot switch
+    {
+        0 => InventoryType.ArmoryMainHand, 1 => InventoryType.ArmoryOffHand, 2 => InventoryType.ArmoryHead,
+        3 => InventoryType.ArmoryBody, 4 => InventoryType.ArmoryHands, 6 => InventoryType.ArmoryLegs,
+        7 => InventoryType.ArmoryFeets, 8 => InventoryType.ArmoryEar, 9 => InventoryType.ArmoryNeck,
+        10 => InventoryType.ArmoryWrist, 11 or 12 => InventoryType.ArmoryRings, _ => null,
+    };
+
+    /// <summary>
+    /// Pieces the player could put in <paramref name="equipSlot"/> right now: from the inventory and that slot's
+    /// Armoury Chest page, fitting the slot, usable by the job and allowed at the current level. Highest item level first.
+    /// </summary>
+    public unsafe List<EquipCandidate> GetEquipCandidates(int equipSlot, uint classJobId, int level)
+    {
+        var result = new List<EquipCandidate>();
+        var inv = InventoryManager.Instance();
+        if (inv == null) return result;
+        var containers = new List<(InventoryType Type, string Label)>
+        {
+            (InventoryType.Inventory1, "Inventário"), (InventoryType.Inventory2, "Inventário"),
+            (InventoryType.Inventory3, "Inventário"), (InventoryType.Inventory4, "Inventário"),
+        };
+        if (ArmouryFor(equipSlot) is { } armoury) containers.Insert(0, (armoury, "Armoury Chest"));
+
+        foreach (var (type, label) in containers)
+        {
+            var c = inv->GetInventoryContainer(type);
+            if (c == null || !c->IsLoaded) continue;
+            for (var i = 0; i < c->Size; i++)
+            {
+                var it = c->GetInventorySlot(i);
+                if (it == null || it->ItemId == 0) continue;
+                var id = it->ItemId % 1_000_000;
+                var target = GetEquipSlotIndex(id);
+                var fits = target == equipSlot || (equipSlot is 11 or 12 && target is 11 or 12);
+                if (!fits) continue;
+                var row = _items?.GetRowOrDefault(id);
+                if (row is not { } r || r.LevelEquip > level || !IsItemEquippableByJob(id, classJobId)) continue;
+                var materias = new List<MateriaInfo>();
+                for (byte m = 0; m < 5; m++)
+                {
+                    var matId = it->GetMateriaId(m);
+                    if (matId != 0) materias.Add(BuildMateriaInfo(matId, it->GetMateriaGrade(m), m >= r.MateriaSlotCount));
+                }
+                result.Add(new EquipCandidate(type, i, id, it->IsHighQuality(), r.Name.ExtractText(), r.Icon, r.LevelItem.RowId, r.Rarity,
+                    Loc.T(label), materias, r.MateriaSlotCount));
+            }
+        }
+        return result.OrderByDescending(x => x.ItemLevel).ThenBy(x => x.Name).ToList();
+    }
+
+    /// <summary>
+    /// Playing a base class (Archer, Marauder...) while that class's job soul crystal sits in the Armoury Chest or the
+    /// inventory: the job it unlocks and where the crystal is. Null otherwise (already a job, DoH/DoL, or no crystal).
+    /// </summary>
+    public unsafe (uint JobId, string JobName, InventoryType Container, int Slot)? FindUnequippedSoulCrystal()
+    {
+        var ps = PlayerState.Instance();
+        var inv = InventoryManager.Instance();
+        if (ps == null || inv == null || _classJobs == null) return null;
+        var current = (uint)ps->CurrentClassJobId;
+        var currentRow = _classJobs.GetRowOrDefault(current);
+        if (currentRow is not { } cur || cur.JobIndex != 0 || current is >= 8 and <= 18) return null; // not a base combat class
+
+        foreach (var job in _classJobs)
+        {
+            if (job.JobIndex == 0 || job.ClassJobParent.RowId != current || job.RowId == current) continue;
+            var crystal = job.ItemSoulCrystal.RowId;
+            if (crystal == 0) continue;
+            foreach (var type in new[] { InventoryType.ArmorySoulCrystal, InventoryType.Inventory1, InventoryType.Inventory2, InventoryType.Inventory3, InventoryType.Inventory4 })
+            {
+                var c = inv->GetInventoryContainer(type);
+                if (c == null || !c->IsLoaded) continue;
+                for (var i = 0; i < c->Size; i++)
+                {
+                    var it = c->GetInventorySlot(i);
+                    if (it != null && it->ItemId % 1_000_000 == crystal)
+                        return (job.RowId, Capitalize(job.Name.ExtractText()), type, i);
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Safe materia slots of an item (0 when it can't take materia).</summary>
+    public int GetMateriaSlotCount(uint itemId) => _items?.GetRowOrDefault(itemId % 1_000_000)?.MateriaSlotCount ?? 0;
 
     /// <summary>How many dye channels the item has (0, 1 or 2).</summary>
     public int GetItemDyeCount(uint itemId) => _items?.GetRowOrDefault(itemId % 1_000_000)?.DyeCount ?? 0;

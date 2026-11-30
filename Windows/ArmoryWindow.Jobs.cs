@@ -159,7 +159,12 @@ public sealed partial class ArmoryWindow
         var btnH = MathF.Round(24f * dScale);
         ImGui.SetCursorScreenPos(new Vector2(tx, max.Y - btnH - 10f * dScale));
         var btnW = max.X - tx - 10f * dScale;
-        if (gs.IsEquipped)
+        if (gs.Id == GameDataService.NoGearsetId)
+        {
+            if (DrawFf80ActionButton("##CreateGsBtn", Loc.T("Criar gearset com o equipamento atual"), new Vector2(btnW, btnH), primaryGold: true, dScale))
+                CreateGearsetFromWorn();
+        }
+        else if (gs.IsEquipped)
         {
             if (DrawFf80ActionButton("##SaveGsBtn", Loc.T("Salvar Mudanças no Gearset"), new Vector2(btnW, btnH), primaryGold: false, dScale)
                 && _gameData.UpdateGearset(gs.Id))

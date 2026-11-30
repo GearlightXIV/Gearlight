@@ -139,6 +139,33 @@ public sealed class GearActionService : IDisposable
 
     // ==================== INSTANT NATIVE ACTIONS ====================
 
+    /// <summary>
+    /// Equips a piece from the inventory / Armoury Chest into an equipment slot — the same game call as dragging it onto
+    /// the character (the old piece goes back where the game puts it). Not in combat or while busy.
+    /// </summary>
+    public unsafe bool EquipItem(InventoryType container, int slot, int equipSlot)
+    {
+        if (!CanActNow(out var reason))
+        {
+            OnActionCompleted?.Invoke(reason, false);
+            return false;
+        }
+        try
+        {
+            var inv = InventoryManager.Instance();
+            if (inv == null) return false;
+            var r = inv->MoveItemSlot(container, (ushort)slot, InventoryType.EquippedItems, (ushort)equipSlot, true);
+            _log.Information($"[Gearlight] Equipar: {container}[{slot}] -> slot {equipSlot} (resultado {r}).");
+            ScheduleDelayedRefresh(0.8f, reload3D: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "[Gearlight] Falha ao equipar a peça.");
+            return false;
+        }
+    }
+
     public unsafe bool RepairSlot(int equippedSlot)
     {
         if (!CanActNow(out var reason))

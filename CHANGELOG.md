@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.6
+
+- Swap gear from the stage: click a worn piece to list every piece for that slot in your inventory and Armoury Chest (item level difference, location, materia, BiS mark) and equip it.
+- Gear slots show their materia as small diamonds and a durability bar on your equipped gear.
+- New CLASSES screen: every job of the account at a glance, combat jobs on the left, crafters and gatherers on the right, with level and EXP.
+- Status: derived values (crit chance and damage, direct hit, determination, GCD, tenacity, piety, mitigation), tier hints (points wasted / needed for the next tier) and a short description of every attribute.
+- Playing a job without a gearset shows your current gear and a glowing button to create one; the save-gearset button now glows when a new piece is equipped.
+- Playing a base class with its job's soul crystal stored shows a "BECOME <JOB>" button that equips it.
+
 ## 0.1.5
 
 - Examine: the game's own window no longer flashes behind Gearlight.

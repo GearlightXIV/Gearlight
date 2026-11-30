@@ -213,6 +213,213 @@ public sealed partial class ArmoryWindow
         }
     }
 
+    private int _equipPickerSlot = -1;
+    private float _equipPickerMaxListH = 330f;
+    private List<EquipCandidate>? _equipPickerCandidates;
+
+    /// <summary>
+    /// "Swap this piece" popup: every piece from the inventory / Armoury Chest that fits the slot, highest item level
+    /// first, with the item level difference to the worn piece, where it is, and a BiS mark. Clicking equips it.
+    /// </summary>
+    private void DrawEquipPicker(GearSlotInfo slot, GearsetInfo gearset, SlotBisComparison? bisComp, float uiScale,
+        Vector2 capMin, Vector2 capMax, bool isLeftSide)
+    {
+        var s = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        // Open beside the slot, towards the character, and always inside the plugin window (the list scrolls when
+        // there isn't room for every piece).
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        var w = MathF.Round(380f * s);
+        var margin = MathF.Round(10f * s);
+        var maxH = MathF.Max(160f * s, winMax.Y - winMin.Y - margin * 2f);
+        var count = _equipPickerCandidates?.Count ?? 6;
+        var estH = MathF.Min(maxH, 120f * s + MathF.Max(1, count) * 50f * s);
+        var x = isLeftSide ? capMax.X + 14f * s : capMin.X - w - 14f * s;
+        x = Math.Clamp(x, winMin.X + margin, winMax.X - w - margin);
+        var y = Math.Clamp(capMin.Y - 8f * s, winMin.Y + margin, winMax.Y - estH - margin);
+        _equipPickerMaxListH = MathF.Max(60f * s, estH - 120f * s);
+        ImGui.SetNextWindowPos(new Vector2(x, y), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new Vector2(w, 0f), ImGuiCond.Always);
+        ImGui.SetNextWindowSizeConstraints(Vector2.Zero, new Vector2(w, maxH));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f, 10f) * s);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
+        if (!ImGui.BeginPopup("##EquipPicker"))
+        {
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar(2);
+            if (_equipPickerSlot == slot.SlotIndex) _equipPickerSlot = -1;
+            return;
+        }
+
+        _equipPickerCandidates ??= _gameData.GetEquipCandidates(slot.SlotIndex, gearset.ClassJobId, gearset.JobLevel);
+        var list = _equipPickerCandidates;
+        var bisId = bisComp?.ExpectedSlot?.ItemId ?? 0;
+
+        // header: diamond + slot name, then the worn piece as a small "EQUIPPED" card to compare against
+        var dl0 = ImGui.GetWindowDrawList();
+        var hp = ImGui.GetCursorScreenPos();
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var th = ImGui.GetTextLineHeight();
+            StageBackdropRenderer.DrawDiamondFilled(dl0, new Vector2(hp.X + 3.5f * s, hp.Y + th * 0.5f), 2.8f * s, ImGui.ColorConvertFloat4ToU32(ColGold));
+            dl0.AddText(new Vector2(MathF.Round(hp.X + 11f * s), MathF.Round(hp.Y)), ImGui.ColorConvertFloat4ToU32(ColGold), slot.SlotName.ToUpperInvariant());
+            var hint = Loc.T("ESCOLHA UMA PEÇA");
+            var hw = ImGui.CalcTextSize(hint).X;
+            dl0.AddText(new Vector2(MathF.Round(hp.X + ImGui.GetContentRegionAvail().X - hw), MathF.Round(hp.Y)), ImGui.ColorConvertFloat4ToU32(ColTextDim), hint);
+            ImGui.Dummy(new Vector2(1f, th + 6f * s));
+        }
+        if (slot.ItemId > 0)
+            DrawEquipPickerCard("##eqCur", slot.IconId, slot.IsHq, slot.ItemName, slot.Rarity, slot.ItemLevel, 0, null, slot.Materias,
+                _gameData.GetMateriaSlotCount(slot.ItemId), slot.ItemId == bisId, current: true, s);
+        var lp = ImGui.GetCursorScreenPos();
+        var lw = ImGui.GetContentRegionAvail().X;
+        dl0.AddLine(new Vector2(lp.X, lp.Y + 3f * s), new Vector2(lp.X + lw * 0.6f, lp.Y + 3f * s), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.45f }), 1f);
+        dl0.AddLine(new Vector2(lp.X + lw * 0.6f, lp.Y + 3f * s), new Vector2(lp.X + lw, lp.Y + 3f * s), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.10f)), 1f);
+        ImGui.Dummy(new Vector2(1f, 8f * s));
+
+        if (list.Count == 0)
+        {
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + 340f * s);
+            ImGui.TextColored(ColTextDim, Loc.T("Nenhuma outra peça para este slot no inventário ou no Armoury Chest."));
+            ImGui.PopTextWrapPos();
+        }
+        else
+        {
+            // EndChild must follow BeginChild even when it returns false (ImGui asserts otherwise)
+            if (ImGui.BeginChild("##EquipPickerList", new Vector2(0, MathF.Min(list.Count * 50f * s, _equipPickerMaxListH)), false))
+            {
+                foreach (var c in list)
+                {
+                    if (DrawEquipPickerCard($"##eq_{c.Container}_{c.Slot}", c.IconId, c.IsHq, c.Name, c.Rarity, c.ItemLevel,
+                            (int)c.ItemLevel - (int)slot.ItemLevel, c.Location, c.Materias, c.SafeSlots, c.ItemId == bisId, current: false, s))
+                    {
+                        _gearActions.EquipItem(c.Container, c.Slot, slot.SlotIndex);
+                        _equipPickerSlot = -1;
+                        ImGui.CloseCurrentPopup();
+                    }
+                }
+            }
+            ImGui.EndChild();
+        }
+        ImGui.EndPopup();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(2);
+    }
+
+    /// <summary>
+    /// One glass card of the swap picker: rarity accent + framed icon, name, item level with a ▲/▼ difference badge,
+    /// a location chip, materia diamonds and a BIS badge. Returns true when clicked (never for the worn piece).
+    /// </summary>
+    private bool DrawEquipPickerCard(string id, uint iconId, bool hq, string name, byte rarity, uint ilvl, int diff, string? location,
+        List<MateriaInfo> materias, int safeSlots, bool isBis, bool current, float s)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var pos = ImGui.GetCursorScreenPos();
+        var w = ImGui.GetContentRegionAvail().X;
+        var h = MathF.Round(46f * s);
+        var max = pos + new Vector2(w, h);
+        var clicked = ImGui.InvisibleButton(id, new Vector2(w, h)) && !current;
+        var hov = ImGui.IsItemHovered() && !current;
+        ImGui.Dummy(new Vector2(1f, 4f * s));
+        var rarityCol = GameDataService.GetRarityColor(rarity);
+
+        dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(current ? new Vector4(0.10f, 0.12f, 0.18f, 0.70f)
+            : hov ? new Vector4(0.30f, 0.24f, 0.12f, 0.45f) : new Vector4(0.08f, 0.10f, 0.15f, 0.55f)), 6f * s);
+        dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(hov ? ColGold : current ? ColGold with { W = 0.30f } : new Vector4(1f, 1f, 1f, 0.08f)),
+            6f * s, ImDrawFlags.None, hov ? 1.4f : 1f);
+        dl.AddRectFilled(new Vector2(pos.X, pos.Y + 7f * s), new Vector2(pos.X + 3f * s, max.Y - 7f * s), ImGui.ColorConvertFloat4ToU32(rarityCol), 1.5f * s);
+
+        var iconSz = h - 10f * s;
+        var iMin = new Vector2(pos.X + 9f * s, pos.Y + 5f * s);
+        dl.AddRectFilled(iMin - new Vector2(2f * s), iMin + new Vector2(iconSz + 2f * s), ImGui.ColorConvertFloat4ToU32(rarityCol with { W = 0.20f }), 5f * s);
+        if (_textureProvider.TryGetIcon(iconId, hq, true) is { } icon)
+            dl.AddImageRounded(icon.Handle, iMin, iMin + new Vector2(iconSz), Vector2.Zero, Vector2.One, 0xFFFFFFFF, 4f * s, ImDrawFlags.RoundCornersAll);
+        dl.AddRect(iMin, iMin + new Vector2(iconSz), ImGui.ColorConvertFloat4ToU32(rarityCol with { W = 0.85f }), 4f * s);
+
+        var tx = iMin.X + iconSz + 10f * s;
+        var right = max.X - 8f * s;
+        float badgeW = 0f;
+        float locationX = tx, locationY = max.Y;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var lineH = ImGui.GetTextLineHeight();
+            // top right: EQUIPPED / BIS badge
+            var badge = current ? Loc.T("EQUIPADO") : isBis ? "BIS" : null;
+            if (badge != null)
+            {
+                var bs = ImGui.CalcTextSize(badge);
+                var bMin = new Vector2(MathF.Round(right - bs.X - 12f * s), MathF.Round(pos.Y + 5f * s));
+                var bMax = bMin + new Vector2(bs.X + 12f * s, bs.Y + 2f * s);
+                var bcol = isBis ? ColGold : ColIvory;
+                dl.AddRectFilled(bMin, bMax, ImGui.ColorConvertFloat4ToU32(isBis ? new Vector4(0.36f, 0.27f, 0.08f, 0.85f) : new Vector4(0.15f, 0.17f, 0.22f, 0.85f)), 4f * s);
+                dl.AddRect(bMin, bMax, ImGui.ColorConvertFloat4ToU32(bcol with { W = 0.6f }), 4f * s);
+                dl.AddText(new Vector2(bMin.X + 6f * s, bMin.Y + 1f * s), ImGui.ColorConvertFloat4ToU32(bcol), badge);
+                badgeW = bMax.X - bMin.X + 6f * s;
+            }
+
+            // bottom row: ilvl, ▲/▼ diff badge, location chip
+            var by = MathF.Round(max.Y - lineH - 5f * s);
+            var ilvTxt = $"ILV {ilvl}";
+            dl.AddText(new Vector2(MathF.Round(tx), by), ImGui.ColorConvertFloat4ToU32(ColIvory), ilvTxt);
+            var x = tx + ImGui.CalcTextSize(ilvTxt).X + 8f * s;
+            if (diff != 0)
+            {
+                var up = diff > 0;
+                var col = up ? new Vector4(0.50f, 0.92f, 0.56f, 1f) : new Vector4(1f, 0.52f, 0.46f, 1f);
+                var dt = up ? $"+{diff}" : $"{diff}";
+                var ds = ImGui.CalcTextSize(dt);
+                var tri = 4f * s;
+                var dMin = new Vector2(MathF.Round(x), by - 1f);
+                var dMax = dMin + new Vector2(ds.X + tri * 2f + 12f * s, ds.Y + 2f);
+                dl.AddRectFilled(dMin, dMax, ImGui.ColorConvertFloat4ToU32(col with { W = 0.16f }), (dMax.Y - dMin.Y) * 0.5f);
+                var tc = new Vector2(dMin.X + 6f * s + tri, (dMin.Y + dMax.Y) * 0.5f);
+                if (up) dl.AddTriangleFilled(tc + new Vector2(0, -tri), tc + new Vector2(tri, tri * 0.7f), tc + new Vector2(-tri, tri * 0.7f), ImGui.ColorConvertFloat4ToU32(col));
+                else dl.AddTriangleFilled(tc + new Vector2(-tri, -tri * 0.7f), tc + new Vector2(tri, -tri * 0.7f), tc + new Vector2(0, tri), ImGui.ColorConvertFloat4ToU32(col));
+                dl.AddText(new Vector2(tc.X + tri + 4f * s, dMin.Y + 1f), ImGui.ColorConvertFloat4ToU32(col), dt);
+                x = dMax.X + 8f * s;
+            }
+            locationX = x;
+            locationY = by;
+        }
+        if (location != null)
+        {
+            // small and quiet, in the regular font, ending before the materia diamonds
+            var room = right - Math.Max(safeSlots, materias.Count) * 9f * s - 8f * s - locationX;
+            if (room > 30f * s)
+                dl.AddText(new Vector2(MathF.Round(locationX), MathF.Round(locationY + 1f)), ImGui.ColorConvertFloat4ToU32(ColTextDim), TruncateText(location, room));
+        }
+
+        // name (rarity colour), then materia diamonds at the right of the bottom row
+        var nameMax = right - badgeW - tx;
+        dl.AddText(new Vector2(MathF.Round(tx), MathF.Round(pos.Y + 5f * s)), ImGui.ColorConvertFloat4ToU32(rarityCol), TruncateText(name, nameMax));
+        var total = Math.Max(safeSlots, materias.Count);
+        var r = 3.2f * s;
+        var step = 9f * s;
+        var mx = right - (total - 1) * step;
+        var my = MathF.Round(max.Y - 11f * s);
+        for (var i = 0; i < total; i++)
+        {
+            var c = new Vector2(MathF.Round(mx + i * step), my);
+            if (i < materias.Count)
+            {
+                StageBackdropRenderer.DrawDiamondFilled(dl, c, r + 1f, ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.6f)));
+                StageBackdropRenderer.DrawDiamondFilled(dl, c, r, ImGui.ColorConvertFloat4ToU32(MateriaColor(materias[i].StatName)));
+            }
+            else
+                dl.AddQuad(c + new Vector2(0, -r), c + new Vector2(r, 0), c + new Vector2(0, r), c + new Vector2(-r, 0), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.45f)), 1f);
+        }
+
+        if (hov)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            if (materias.Count > 0)
+                ImGui.SetTooltip(string.Join("\n", materias.Select(m => $"{m.StatName} +{m.Value}")));
+        }
+        return clicked;
+    }
+
     private void DrawGearSlotTooltip(GearSlotInfo slot, bool isEquipped, SlotBisComparison? bisComp)
     {
         var rarityCol = GameDataService.GetRarityColor(slot.Rarity);
@@ -288,6 +495,8 @@ public sealed partial class ArmoryWindow
         }
 
         ImGui.Spacing();
+        if (isEquipped && _inspect == null)
+            ImGui.TextColored(new Vector4(0.55f, 0.60f, 0.68f, 0.9f), Loc.T("Clique: trocar por outra peça do inventário"));
         ImGui.TextColored(new Vector4(0.55f, 0.60f, 0.68f, 0.9f), Loc.T("Clique direito: Menu de ações do item"));
         ImGui.EndTooltip();
         ImGui.PopStyleVar();

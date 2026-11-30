@@ -42,6 +42,7 @@ public sealed partial class ArmoryWindow
     // ---------- gear care chips (live equipped gear) ----------
 
     private List<GearSlotInfo>? _careSlots;
+    private (uint JobId, string JobName, FFXIVClientStructs.FFXIV.Client.Game.InventoryType Container, int Slot)? _unequippedSoul;
     private DateTime _careReadAt = DateTime.MinValue;
     private const int RepairWarnPercent = 20;
 
@@ -55,6 +56,7 @@ public sealed partial class ArmoryWindow
         {
             _careReadAt = DateTime.UtcNow;
             _careSlots = _gameData.ReadLiveEquippedSlots();
+            _unequippedSoul = _gameData.FindUnequippedSoulCrystal();
         }
         if (_careSlots == null) return;
 
@@ -63,6 +65,10 @@ public sealed partial class ArmoryWindow
         var ready = _careSlots.Count(s => s.ItemId > 0 && s.Spiritbond >= 10000);
 
         var chips = new List<(string Id, string Label, Vector4 Col, string Tip, OverlayDrawer Drawer)>();
+        // A base class with its job's soul crystal unequipped (e.g. Archer with the Soul of the Bard in the Armoury)
+        if (_unequippedSoul is { } soul)
+            chips.Add(("##careSoul", Loc.T("VIRAR {0}", soul.JobName.ToUpperInvariant()), new Vector4(1f, 0.84f, 0.42f, 1f),
+                Loc.T("Você tem a soul crystal de {0} guardada.\nClique para equipá-la e virar {0}.", soul.JobName), OverlayDrawer.None));
         if (minCond <= RepairWarnPercent)
             chips.Add(("##careRepair", Loc.T("REPARO {0}%", minCond),
                 minCond <= 10 ? new Vector4(1f, 0.45f, 0.40f, 1f) : new Vector4(1f, 0.74f, 0.36f, 1f),
@@ -95,7 +101,16 @@ public sealed partial class ArmoryWindow
                     ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
                     ImGui.SetTooltip(tip);
                 }
-                if (clicked) _activeDrawer = _activeDrawer == drawer ? OverlayDrawer.None : drawer;
+                if (id == "##careSoul") DrawAttentionGlow(dl, pMin, 0f, uiScale, pMax - pMin);
+                if (clicked)
+                {
+                    if (id == "##careSoul" && _unequippedSoul is { } sc)
+                    {
+                        _gearActions.EquipItem(sc.Container, sc.Slot, 13);
+                        _unequippedSoul = null;
+                    }
+                    else _activeDrawer = _activeDrawer == drawer ? OverlayDrawer.None : drawer;
+                }
                 right = pMin.X - 6f * uiScale;
             }
         }

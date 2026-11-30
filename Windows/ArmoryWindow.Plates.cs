@@ -28,7 +28,8 @@ public sealed partial class ArmoryWindow
         if (_autoPlateLoadTried || PlateLoadInProgress || !_clientState.IsLoggedIn) return;
         _autoPlateLoadTried = true;
         if (_gameData.GetGlamourPlatesInfo().Loaded) return;
-        var gs = _gearsets.FirstOrDefault(g => g.IsEquipped) ?? _gearsets.FirstOrDefault();
+        var real = _gearsets.Where(g => g.Id >= 0).ToList(); // the provisional "no gearset" entry can't open plates
+        var gs = real.FirstOrDefault(g => g.IsEquipped) ?? real.FirstOrDefault();
         if (gs != null) StartHiddenPlateLoad(gs);
     }
 
