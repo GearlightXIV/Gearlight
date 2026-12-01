@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.21
+
+- Examine: the examined model now loads with that player's mods from the start, custom skeletons included (e.g. IVCS hands no longer come out broken), instead of keeping the previously examined player's.
+- Examine: the default framing is applied immediately, so the examined player never shows at your own character's camera angle.
+
 ## 0.1.20
 
 - Examine: the examined player's synced mods now show completely: modded hairstyle, Glamourer outfit and weapon glamour included (taken from their character in the world when they're nearby).

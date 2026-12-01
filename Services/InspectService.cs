@@ -80,6 +80,9 @@ public sealed unsafe class InspectService : IDisposable
     /// <summary>Raised on the framework thread with a fresh snapshot.</summary>
     public event Action<InspectSnapshot>? Inspected;
 
+    /// <summary>The game's Examine window was created or received a player's data: its 3D model is about to load.</summary>
+    public event Action? GameWindowLoading;
+
     public InspectService(IGameGui gameGui, IObjectTable objectTable, ITargetManager targets, IAddonLifecycle lifecycle, GameDataService gameData, Configuration config, IPluginLog log)
     {
         _gameGui = gameGui;
@@ -120,6 +123,7 @@ public sealed unsafe class InspectService : IDisposable
         var c = InventoryManager.Instance()->GetInventoryContainer(InventoryType.Examine);
         _sigAtSetup = c != null && c->IsLoaded ? Signature(c) : 0;
         _log.Debug("[Gearlight] Inspect: janela do jogo criada.");
+        GameWindowLoading?.Invoke();
     }
 
     private void OnWindowData(AddonEvent type, AddonArgs args)
@@ -128,6 +132,7 @@ public sealed unsafe class InspectService : IDisposable
         if (DateTime.UtcNow - _windowSetupAt < TimeSpan.FromMilliseconds(50)) return;
         _dataRefreshAt = DateTime.UtcNow;
         _log.Debug($"[Gearlight] Inspect: janela do jogo atualizada ({type}).");
+        GameWindowLoading?.Invoke();
     }
 
     public void Update()

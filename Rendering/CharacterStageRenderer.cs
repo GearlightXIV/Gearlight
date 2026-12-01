@@ -607,7 +607,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         // the camera too: orbiting / panning the examined player must not move our own character's camera
         _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera);
-        _userCamera = null; // the examined player starts on the camera preset, not on your character's angle
+        // the examined player starts on the camera preset, not on your character's angle: right now (the game's Examine
+        // view follows this camera and can show before our own actor finishes loading and recalibrates)
+        if (_cameraCalibrated) ApplyCameraPreset(_config.CameraPreset);
+        _userCamera = null;
         _isPaused = true; // neutral and still: paused on the pose's first frame
         _expressionId = 0;
         _facialTimelineId = 0;
