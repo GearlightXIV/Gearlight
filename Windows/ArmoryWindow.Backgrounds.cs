@@ -200,8 +200,7 @@ public sealed partial class ArmoryWindow
             var dark = ImGui.ColorConvertFloat4ToU32(new Vector4(0.01f, 0.015f, 0.03f, 0.82f));
             dl.AddRectFilledMultiColor(new Vector2(pos.X, max.Y - stripH * 1.6f), new Vector2(max.X, max.Y - stripH), clear, clear, dark, dark);
             dl.AddRectFilled(new Vector2(pos.X, max.Y - stripH), max, dark, round, ImDrawFlags.RoundCornersBottom);
-            var text = TruncateText(label, colW - 10f * dScale);
-            dl.AddText(new Vector2(pos.X + 5f * dScale, max.Y - stripH + 3f * dScale), ImGui.ColorConvertFloat4ToU32(selected ? ColGold : ColIvory), text);
+            AddTextFit(dl, new Vector2(pos.X + 5f * dScale, max.Y - stripH + 3f * dScale), ImGui.ColorConvertFloat4ToU32(selected ? ColGold : ColIvory), label, colW - 10f * dScale);
 
             var borderCol = selected ? ColGold : hov ? new Vector4(0.97f, 0.97f, 0.95f, 0.75f) : new Vector4(0.92f, 0.85f, 0.66f, 0.22f);
             dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(borderCol), round, ImDrawFlags.None, selected ? 2.2f : 1f);
@@ -432,31 +431,11 @@ public sealed partial class ArmoryWindow
     private void DrawBackgroundGalleryCornerButton(ImDrawListPtr dl, Vector2 min, Vector2 max, float cScale, float r)
     {
         var c = new Vector2(min.X + 32f * cScale, max.Y - 30f * cScale);
-        ImGui.SetCursorScreenPos(c - new Vector2(r));
-        var click = ImGui.InvisibleButton("##CornerBackgrounds", new Vector2(r * 2f));
-        var hov = ImGui.IsItemHovered();
         var open = _activeDrawer == OverlayDrawer.Backgrounds;
-        if (click)
+        if (DrawGlassIconButton(dl, "##CornerBackgrounds", c, CornerButtonSize(cScale), open, Loc.T("Galeria de fundos"), DrawLandscapeGlyph))
         {
             _activeDrawer = open ? OverlayDrawer.None : OverlayDrawer.Backgrounds;
             _bgCategorySynced = false;
         }
-        if (hov) ImGui.SetTooltip(Loc.T("Galeria de fundos"));
-
-        dl.AddCircleFilled(c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, hov || open ? 0.88f : 0.62f)), 32);
-        dl.AddCircle(c, r, ImGui.ColorConvertFloat4ToU32(hov || open ? ColGold : new Vector4(0.92f, 0.94f, 0.98f, 0.65f)), 32, 1.3f * cScale);
-
-        // landscape glyph: frame + mountains + sun
-        var col = ImGui.ColorConvertFloat4ToU32(hov || open ? ColGold : ColIvory);
-        var fMin = c + new Vector2(-8f, -6f) * cScale;
-        var fMax = c + new Vector2(8f, 6f) * cScale;
-        dl.AddRect(fMin, fMax, col, 2f, ImDrawFlags.None, 1.4f * cScale);
-        var pts = new[]
-        {
-            new Vector2(fMin.X + 1f, fMax.Y - 1f), c + new Vector2(-3f, -1f) * cScale, c + new Vector2(0f, 2f) * cScale,
-            c + new Vector2(3f, -2f) * cScale, new Vector2(fMax.X - 1f, fMax.Y - 1f),
-        };
-        dl.AddPolyline(ref pts[0], pts.Length, col, ImDrawFlags.None, 1.4f * cScale);
-        dl.AddCircleFilled(c + new Vector2(4f, -3f) * cScale, 1.6f * cScale, col, 8);
     }
 }

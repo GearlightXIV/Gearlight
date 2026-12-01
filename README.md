@@ -26,7 +26,11 @@ full-screen stage inspired by modern RPG showcases.
 - **Facewear**: see what you wear and pick any unlocked facewear from a slot next to the head.
 - **Glamour Plates**: browse all plates and preview them on your character.
 - **Dyes**: preview any dye on a piece live on the stage; "Dye for real" opens the game's own dye window on that piece.
-- **Try on stage**: put BiS items (or the real item under a glamour) on your character.
+- **Try On**: the gear slots turn blank; click one to browse every item of the game for that slot, see it on your
+  character just by hovering, dye it, and save whole looks. Shows where each item comes from (craft, vendors,
+  exchange shops, Grand Company, quests, achievements) and whether you already own it.
+- **Cleanup**: how full each Armoury Chest page is, and the pieces no gearset uses (outdated, for jobs without a
+  gearset, or better than a gearset), with Armoire / materia / duplicate marks and the game's own Discard.
 - **CLASSES**: every job of the account on one screen, combat jobs and crafters/gatherers, with level and EXP; click a
   job to switch to it.
 - **Status**: crit chance and damage, direct hit, determination, GCD, tenacity and mitigation, with tier hints
@@ -59,6 +63,9 @@ until the plugin is updated.
 - Actions that touch the game (equip, apply plates, extract materia, repair, open the dye window) only happen when
   you click them. Dyeing itself is always confirmed in the game's own window.
 - Supersampling uses about 160 / 290 / 650 MB of VRAM at 1.5× / 2× / 3× while the window is open.
+- Online requests: BiS sets come from The Balance / XivGear / Etro. Try On's "Find drops online" (off by default)
+  asks Garland Tools where an item drops (only the item's number is sent) and reads Teamcraft's public Mog Station
+  list from GitHub. Nothing about you or your character is sent.
 
 ## Translations
 

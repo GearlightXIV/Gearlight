@@ -1,0 +1,723 @@
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility;
+using Gearlight.Localization;
+using Gearlight.Rendering;
+using Gearlight.Services;
+
+namespace Gearlight.Windows;
+
+/// <summary>
+/// TRY ON mode (main nav "PROVADOR"): the gear slots around the character turn blank and show only tried pieces.
+/// Left-click a slot: every wearable item of the game for it (search, sources, "you have it"); the pick goes on the 3D
+/// stage as a preview (<see cref="CharacterStageRenderer.TryOnStage"/>). Right-click: dye / undo / Garland-Teamcraft.
+/// A bar at the top holds saved looks (<see cref="Configuration.WardrobeLooks"/>), undo all and exit. Leaving the mode
+/// (bar, nav, ESC or closing the window) undoes everything that was tried on.
+/// </summary>
+public sealed partial class ArmoryWindow
+{
+    private static readonly int[] WardrobeSlots = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12];
+
+    private bool _tryOnMode;
+    private int _wardrobePickerSlot = -1;
+    private string _wardrobePickerSearch = string.Empty;
+    private List<WardrobeItem>? _wardrobeResults;
+    private string? _wardrobeResultsKey;
+    private Dictionary<uint, WardrobeItem>? _wardrobeById;
+    private int _wardrobeDyeChannel;
+    private string _wardrobeLookName = string.Empty;
+    private (string Key, List<GearSlotInfo> Slots)? _tryOnSlotsCache;
+
+    private static string WardrobeSlotName(int slot) => slot switch
+    {
+        0 => Loc.T("Arma Principal"),
+        1 => Loc.T("Arma Secundária"),
+        2 => Loc.T("Cabeça"),
+        3 => Loc.T("Peito"),
+        4 => Loc.T("Mãos"),
+        6 => Loc.T("Pernas"),
+        7 => Loc.T("Pés"),
+        8 => Loc.T("Brincos"),
+        9 => Loc.T("Colar"),
+        10 => Loc.T("Pulseira"),
+        11 => Loc.T("Anel Dir."),
+        12 => Loc.T("Anel Esq."),
+        _ => "?",
+    };
+
+    // ---------- mode ----------
+
+    private double _tryOnEnteredAt;
+
+    private void EnterTryOnMode()
+    {
+        _tryOnMode = true;
+        _tryOnEnteredAt = ImGui.GetTime();
+        // the slots only show on the clean stage
+        _activeDrawer = OverlayDrawer.None;
+        _jobsOpen = false;
+        _classOverviewOpen = false;
+        _gameData.GetWardrobeIndex(); // start building the item list now
+        _stageRenderer.LogStageItems();
+    }
+
+    private void ExitTryOnMode()
+    {
+        _tryOnMode = false;
+        _wardrobePickerSlot = -1;
+        _hover = null;
+        _hoverThisFrame = null;
+        if (_stageRenderer.TryOnCount > 0) _stageRenderer.RevertAllTryOn();
+    }
+
+    /// <summary>The gearset as Try On shows it: same job, but each slot holds only the tried piece (blank otherwise).</summary>
+    private GearsetInfo BuildTryOnGearset(GearsetInfo gs)
+    {
+        var parts = new List<(int Slot, uint Item, byte S0, byte S1)>();
+        foreach (var s in WardrobeSlots)
+            if (_stageRenderer.GetTriedItem(s) is { } t)
+                parts.Add((s, t.Item, t.Stain0, t.Stain1));
+        var key = string.Join(";", parts.Select(p => $"{p.Slot}:{p.Item}:{p.S0}:{p.S1}"));
+        if (_tryOnSlotsCache is not { } cache || cache.Key != key)
+        {
+            var slots = WardrobeSlots.Select(s => parts.FirstOrDefault(p => p.Slot == s) is { Item: > 0 } p
+                    ? _gameData.BuildPreviewSlot(s, p.Item, p.S0, p.S1)
+                    : _gameData.BuildPreviewSlot(s, 0, 0, 0))
+                .ToList();
+            _tryOnSlotsCache = cache = (key, slots);
+        }
+        return gs with { Slots = cache.Slots, IsEquipped = false };
+    }
+
+    // ---------- top bar ----------
+
+    /// <summary>Bar centred above the character: "TRY ON" + saved looks, undo all, exit.</summary>
+    private void DrawTryOnBar(ImDrawListPtr dl, Vector2 min, Vector2 size, GearsetInfo gs, float uiScale)
+    {
+        TickHoverPreview(); // the slot list (drawn just before) reported which row the mouse is on
+        var s = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        // at the top, where the HP/MP bars are (hidden in Try On mode)
+        var cy = MathF.Round(min.Y + 40f * uiScale);
+        var btnH = MathF.Round(22f * s);
+
+        string title, looks, undo, exit;
+        float titleW;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            title = Loc.T("PROVADOR");
+            looks = Loc.T("Looks").ToUpperInvariant();
+            undo = Loc.T("Desfazer tudo").ToUpperInvariant();
+            exit = Loc.T("Sair").ToUpperInvariant();
+            titleW = ImGui.CalcTextSize(title).X;
+        }
+        float BtnW(string t)
+        {
+            using (_fonts.MiedingerSmall.Push()) return MathF.Round(ImGui.CalcTextSize(t).X + 20f * s);
+        }
+        var gap = MathF.Round(6f * s);
+        var canUndo = _stageRenderer.TryOnCount > 0;
+        var totalW = titleW + 14f * s + BtnW(looks) + gap + (canUndo ? BtnW(undo) + gap : 0f) + BtnW(exit);
+        var pad = MathF.Round(8f * s);
+        var barMin = new Vector2(MathF.Round(min.X + size.X * 0.5f - totalW * 0.5f - pad), MathF.Round(cy - btnH * 0.5f - pad * 0.6f));
+        var barMax = new Vector2(barMin.X + totalW + pad * 2f, MathF.Round(cy + btnH * 0.5f + pad * 0.6f));
+        dl.AddRectFilled(barMin, barMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.06f, 0.70f)), 8f * s);
+        dl.AddRect(barMin, barMax, ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.35f }), 8f * s);
+
+        var x = barMin.X + pad;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var th = ImGui.GetTextLineHeight();
+            dl.AddText(new Vector2(MathF.Round(x), MathF.Round(cy - th * 0.5f)), ImGui.ColorConvertFloat4ToU32(ColGold), title);
+        }
+        x += titleW + 14f * s;
+        var y = MathF.Round(cy - btnH * 0.5f);
+
+        ImGui.SetCursorScreenPos(new Vector2(x, y));
+        if (DrawFf80MiedingerButton("##tryOnLooks", looks, new Vector2(BtnW(looks), btnH), false, s))
+            ImGui.OpenPopup("##TryOnLooksPopup");
+        DrawTryOnLooksPopup(gs.ClassJobId);
+        x += BtnW(looks) + gap;
+
+        if (canUndo)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(x, y));
+            if (DrawFf80MiedingerButton("##tryOnUndoAll", undo, new Vector2(BtnW(undo), btnH), false, s))
+                _stageRenderer.RevertAllTryOn();
+            x += BtnW(undo) + gap;
+        }
+
+        ImGui.SetCursorScreenPos(new Vector2(x, y));
+        if (DrawFf80MiedingerButton("##tryOnExit", exit, new Vector2(BtnW(exit), btnH), true, s))
+            ExitTryOnMode();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Sai do Provador e desfaz as peças experimentadas (ESC também)."));
+
+        // just entered the mode: say what to do for a few seconds, then fade out
+        var shown = ImGui.GetTime() - _tryOnEnteredAt;
+        if (!canUndo && shown < 6.0)
+        {
+            var alpha = (float)Math.Clamp((6.0 - shown) / 1.5, 0.0, 1.0);
+            var hint = Loc.T("Clique num slot para escolher uma peça · botão direito: tingir / desfazer");
+            using (_fonts.AxisSmall.Push())
+            {
+                var hs = ImGui.CalcTextSize(hint);
+                var hp = new Vector2(MathF.Round(min.X + size.X * 0.5f - hs.X * 0.5f), MathF.Round(barMax.Y + 6f * s));
+                // soft shadow only: a hard 1 px dark copy made small text look smeared
+                dl.AddText(hp + new Vector2(0f, 1f), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.35f * alpha)), hint);
+                dl.AddText(hp, ImGui.ColorConvertFloat4ToU32(ColIvory with { W = 0.85f * alpha }), hint);
+            }
+        }
+    }
+
+    private void DrawTryOnLooksPopup(uint jobId)
+    {
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        if (!ImGui.BeginPopup("##TryOnLooksPopup"))
+        {
+            ImGui.PopStyleColor();
+            return;
+        }
+        var w = MathF.Round(300f * ImGuiHelpers.GlobalScale);
+        var btnW = MathF.Round(ImGui.CalcTextSize(Loc.T("Salvar look")).X + ImGui.GetStyle().FramePadding.X * 2f + 4f);
+        ImGui.SetNextItemWidth(w - btnW - ImGui.GetStyle().ItemSpacing.X);
+        ImGui.InputTextWithHint("##WardrobeLookName", Loc.T("Nome do look..."), ref _wardrobeLookName, 40);
+        ImGui.SameLine();
+        if (ImGui.Button(Loc.T("Salvar look"), new Vector2(btnW, 0f)))
+            SaveWardrobeLook();
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Salva tudo o que o palco mostra agora (peças e tinturas)."));
+        ImGui.Separator();
+
+        if (_config.WardrobeLooks.Count == 0)
+            ImGui.TextColored(ColTextDim, Loc.T("Nenhum look salvo ainda."));
+        WardrobeLook? remove = null;
+        for (var i = 0; i < _config.WardrobeLooks.Count; i++)
+        {
+            var look = _config.WardrobeLooks[i];
+            if (ImGui.Selectable($"{look.Name}##look{i}", false, ImGuiSelectableFlags.DontClosePopups, new Vector2(w, 0f)))
+                ApplyWardrobeLook(look, jobId);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Clique para vestir no palco. Botão direito: mais opções."));
+            if (ImGui.BeginPopupContextItem($"##lookCtx{i}"))
+            {
+                if (ImGui.MenuItem(Loc.T("Substituir pelo look do palco")))
+                {
+                    look.Pieces = CaptureWardrobePieces();
+                    _config.Save();
+                    ShowToast(Loc.T("Look \"{0}\" atualizado.", look.Name));
+                }
+                if (ImGui.MenuItem(Loc.T("Excluir"))) remove = look;
+                ImGui.EndPopup();
+            }
+        }
+        if (remove != null)
+        {
+            _config.WardrobeLooks.Remove(remove);
+            _config.Save();
+        }
+        ImGui.Separator();
+        DrawOnlineSourcesToggle();
+        ImGui.EndPopup();
+        ImGui.PopStyleColor();
+    }
+
+    // ---------- slot picker ----------
+
+    /// <summary>
+    /// Every wearable item for one slot, beside it (like the equip picker): search, "(nothing)" for armor, a
+    /// virtualised list. Picking a piece closes it.
+    /// </summary>
+    private void DrawWardrobePicker(int slot, uint jobId, float uiScale, Vector2 capMin, Vector2 capMax, bool isLeftSide)
+    {
+        var s = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        var w = MathF.Round(320f * s);
+        var margin = MathF.Round(10f * s);
+        var h = MathF.Min(MathF.Round(370f * s), winMax.Y - winMin.Y - margin * 2f);
+        // over the slot's own column, hugging the slot (its inner edge lines up with the capsule) and centred on it:
+        // opening towards the middle covered the character and hid the hover preview
+        var x = isLeftSide ? capMax.X + 8f * s - w : capMin.X - 8f * s;
+        x = Math.Clamp(x, winMin.X + margin, winMax.X - w - margin);
+        var y = Math.Clamp((capMin.Y + capMax.Y) * 0.5f - h * 0.5f, winMin.Y + margin, winMax.Y - h - margin);
+        ImGui.SetNextWindowPos(new Vector2(x, y), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new Vector2(w, h), ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f, 10f) * s);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
+        if (!ImGui.BeginPopup("##WardrobePicker"))
+        {
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar(2);
+            if (_wardrobePickerSlot == slot) _wardrobePickerSlot = -1;
+            return;
+        }
+
+        // header: slot name
+        var dl0 = ImGui.GetWindowDrawList();
+        var hp = ImGui.GetCursorScreenPos();
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var th = ImGui.GetTextLineHeight();
+            StageBackdropRenderer.DrawDiamondFilled(dl0, new Vector2(hp.X + 3.5f * s, hp.Y + th * 0.5f), 2.8f * s, ImGui.ColorConvertFloat4ToU32(ColGold));
+            dl0.AddText(new Vector2(MathF.Round(hp.X + 11f * s), MathF.Round(hp.Y)), ImGui.ColorConvertFloat4ToU32(ColGold), WardrobeSlotName(slot).ToUpperInvariant());
+            ImGui.Dummy(new Vector2(1f, th + 6f * s));
+        }
+
+        // the game's Axis font: Dalamud's default font looked soft/low-res at this size next to the game fonts
+        var axis = _fonts.AxisSmall.Push();
+        var index = _gameData.GetWardrobeIndex();
+        if (index == null)
+        {
+            ImGui.TextColored(ColTextDim, Loc.T("Carregando a lista de itens..."));
+        }
+        else
+        {
+            _wardrobeById ??= index.ToDictionary(x => x.Id);
+            if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputTextWithHint("##WardrobeSearch", Loc.T("Buscar item..."), ref _wardrobePickerSearch, 64);
+
+            DrawWardrobeFilters(s);
+
+            var sex = _gameData.GetLocalSex();
+            var owned = _filterOwned ? _gameData.GetOwnedItemIds() : null;
+            var key = $"{_wardrobePickerSearch}|{slot}|{jobId}|{sex}|{index.Count}|{_filterOwned}|{_filterDyeable}|{_filterMyJob}|{_wardrobeSort}|{owned?.Count}";
+            if (key != _wardrobeResultsKey)
+            {
+                _wardrobeResultsKey = key;
+                var q = _wardrobePickerSearch.Trim().ToLowerInvariant();
+                IEnumerable<WardrobeItem> query = index.Where(it =>
+                        (slot is 11 or 12 ? it.Slot is 11 or 12 : it.Slot == slot)
+                        && (q.Length == 0 || it.NameLower.Contains(q))
+                        && GameDataService.FitsSex(it.EquipRestriction, sex)
+                        // weapons of another job don't fit the stage character's skeleton/pose
+                        && (it.Slot > 1 || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
+                        && (!_filterDyeable || it.DyeCount > 0)
+                        && (!_filterMyJob || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
+                        && (owned == null || owned.Contains(it.Id)));
+                query = _wardrobeSort switch
+                {
+                    1 => query.OrderByDescending(it => it.ItemLevel).ThenByDescending(it => it.Id),
+                    2 => query.OrderBy(it => it.Name, StringComparer.CurrentCultureIgnoreCase),
+                    _ => query, // the index is newest first
+                };
+                _wardrobeResults = query.ToList();
+            }
+            var results = _wardrobeResults!;
+            ImGui.TextColored(ColTextDim, Loc.T("{0} itens", results.Count));
+
+            ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
+            if (ImGui.BeginChild("##WardrobeList", new Vector2(0f, 0f), false))
+                DrawWardrobeList(results, slot, MathF.Round(34f * s), s);
+            ImGui.EndChild();
+            ImGui.PopStyleColor();
+        }
+        axis.Dispose();
+        if (_closeWardrobePicker)
+        {
+            _closeWardrobePicker = false;
+            _wardrobePickerSlot = -1;
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.EndPopup();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(2);
+    }
+
+    // list filters (kept for the session)
+    private bool _filterOwned;
+    private bool _filterDyeable;
+    private bool _filterMyJob;
+    private int _wardrobeSort; // 0 = newest, 1 = item level, 2 = name
+
+    /// <summary>Filter chips (owned / dyeable / my job) and the sort order, under the search box.</summary>
+    private void DrawWardrobeFilters(float s)
+    {
+        var chipH = MathF.Round(ImGui.GetFrameHeight() * 0.9f);
+        var gap = MathF.Round(4f * s);
+        bool Chip(string id, string label, bool on, string tip)
+        {
+            float cw;
+            using (_fonts.MiedingerSmall.Push()) cw = MathF.Round(ImGui.CalcTextSize(label.ToUpperInvariant()).X + 16f * s);
+            var clicked = DrawFf80TabButton(id, label, new Vector2(cw, chipH), s, on);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(tip);
+            ImGui.SameLine(0, gap);
+            return clicked;
+        }
+        if (Chip("##fOwned", Loc.T("Tenho"), _filterOwned, Loc.T("Só itens que você tem (inventário, Armoury, saddlebag, Glamour Dresser, Armoire).")))
+            _filterOwned = !_filterOwned;
+        if (Chip("##fDye", Loc.T("Tingível"), _filterDyeable, Loc.T("Só itens que aceitam tintura.")))
+            _filterDyeable = !_filterDyeable;
+        if (Chip("##fJob", Loc.T("Meu job"), _filterMyJob, Loc.T("Só o que o job atual pode vestir (o jogo só aplica glamour com peças que o job usa).")))
+            _filterMyJob = !_filterMyJob;
+
+        string[] sorts = [Loc.T("Mais novos"), Loc.T("ILV"), Loc.T("Nome")];
+        if (ImGui.GetContentRegionAvail().X < 90f * s) ImGui.NewLine(); // no room beside the chips (long translations)
+        ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X);
+        if (ImGui.BeginCombo("##wSort", sorts[_wardrobeSort]))
+        {
+            for (var i = 0; i < sorts.Length; i++)
+                if (ImGui.Selectable(sorts[i], i == _wardrobeSort)) _wardrobeSort = i;
+            ImGui.EndCombo();
+        }
+    }
+
+    /// <summary>Virtualised item list: only the visible rows are drawn (and only their icons requested).</summary>
+    private void DrawWardrobeList(List<WardrobeItem> results, int slot, float rowH, float dScale)
+    {
+        // "no piece" row: an armor slot can be left empty on the stage
+        var emptyRow = slot >= 2;
+        var total = results.Count + (emptyRow ? 1 : 0);
+        if (results.Count == 0 && !emptyRow)
+        {
+            ImGui.TextColored(ColTextDim, Loc.T("Nenhum item encontrado."));
+            return;
+        }
+        var scrollY = ImGui.GetScrollY();
+        var viewH = ImGui.GetWindowHeight();
+        var first = Math.Max(0, (int)(scrollY / rowH) - 1);
+        var last = Math.Min(total, (int)((scrollY + viewH) / rowH) + 2);
+
+        ImGui.Dummy(new Vector2(1f, first * rowH));
+        var dl = ImGui.GetWindowDrawList();
+        var w = ImGui.GetContentRegionAvail().X;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, Vector2.Zero);
+        for (var i = first; i < last; i++)
+        {
+            if (emptyRow && i == 0)
+            {
+                DrawWardrobeEmptyRow(dl, slot, w, rowH, dScale);
+                continue;
+            }
+            DrawWardrobeRow(dl, results[i - (emptyRow ? 1 : 0)], slot, i, w, rowH, dScale);
+        }
+        ImGui.PopStyleVar();
+        ImGui.Dummy(new Vector2(1f, (total - last) * rowH));
+    }
+
+    private void DrawWardrobeEmptyRow(ImDrawListPtr dl, int slot, float w, float rowH, float dScale)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        if (ImGui.InvisibleButton("##wardrobeEmpty", new Vector2(w, rowH)))
+            CommitTryOn(0, slot);
+        var hov = ImGui.IsItemHovered();
+        if (hov) _hoverThisFrame = (slot, 0u);
+        if (hov) dl.AddRectFilled(pos, pos + new Vector2(w, rowH), ImGui.ColorConvertFloat4ToU32(new Vector4(0.30f, 0.24f, 0.12f, 0.40f)), 4f * dScale);
+        var lineH = ImGui.GetTextLineHeight();
+        dl.AddText(new Vector2(pos.X + 10f * dScale, MathF.Round(pos.Y + (rowH - lineH) * 0.5f)),
+            ImGui.ColorConvertFloat4ToU32(hov ? ColGold : ColTextDim), Loc.T("(Sem peça em {0})", WardrobeSlotName(slot)));
+    }
+
+    private void DrawWardrobeRow(ImDrawListPtr dl, WardrobeItem it, int slot, int rowIndex, float w, float rowH, float dScale)
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var clicked = ImGui.InvisibleButton($"##wardrobe{it.Id}_{rowIndex}", new Vector2(w, rowH));
+        var hov = ImGui.IsItemHovered();
+        var onStage = _stageRenderer.GetTriedItem(slot) is { } cur && cur.Item == it.Id;
+
+        if (clicked) WardrobeTryOn(it, slot);
+        if (ImGui.BeginPopupContextItem($"##wardrobeCtx{it.Id}_{rowIndex}"))
+        {
+            if (ImGui.MenuItem(Loc.T("Experimentar"))) WardrobeTryOn(it, slot);
+            DrawItemLinksMenu(it.Id);
+            ImGui.EndPopup();
+        }
+
+        var max = pos + new Vector2(w, rowH);
+        if (onStage || hov)
+            dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(onStage ? new Vector4(0.30f, 0.23f, 0.11f, 0.46f) : new Vector4(0.30f, 0.24f, 0.12f, 0.36f)), 4f * dScale);
+        var rarityCol = GameDataService.GetRarityColor(it.Rarity);
+        var iconSz = rowH - 6f * dScale;
+        var iMin = new Vector2(pos.X + 5f * dScale, pos.Y + 3f * dScale);
+        if (_textureProvider.TryGetIcon(it.Icon, false, false) is { } icon)
+            dl.AddImageRounded(icon.Handle, iMin, iMin + new Vector2(iconSz), Vector2.Zero, Vector2.One, 0xFFFFFFFF, 3f * dScale, ImDrawFlags.RoundCornersAll);
+        dl.AddRect(iMin, iMin + new Vector2(iconSz), ImGui.ColorConvertFloat4ToU32(rarityCol with { W = 0.7f }), 3f * dScale);
+
+        var tx = iMin.X + iconSz + 8f * dScale;
+        var lineH = ImGui.GetTextLineHeight();
+        var nameY = MathF.Round(pos.Y + rowH * 0.5f - lineH + 1f * dScale);
+        dl.PushClipRect(new Vector2(tx, pos.Y), max - new Vector2(6f * dScale, 0f), true);
+        dl.AddText(new Vector2(MathF.Round(tx), nameY), ImGui.ColorConvertFloat4ToU32(hov || onStage ? ColGold : rarityCol), it.Name);
+        var owned = _gameData.FindItemLocations(it.Id).Count > 0;
+        var sub = $"ILV {it.ItemLevel}" + (it.DyeCount > 0 ? $" · {Loc.T("tingível")}" : string.Empty);
+        dl.AddText(new Vector2(MathF.Round(tx), nameY + lineH), ImGui.ColorConvertFloat4ToU32(ColTextDim), sub);
+        dl.PopClipRect();
+        if (owned)
+        {
+            // "you have it" tag at the right end of the sub line
+            var tag = Loc.T("você tem");
+            var tw = ImGui.CalcTextSize(tag).X;
+            dl.AddText(new Vector2(MathF.Round(max.X - tw - 8f * dScale), nameY + lineH), ImGui.ColorConvertFloat4ToU32(new Vector4(0.55f, 0.90f, 0.55f, 0.95f)), tag);
+        }
+        if (hov)
+        {
+            _hoverThisFrame = (slot, it.Id);
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            DrawItemSourcesTooltip(it.Id, it.Name);
+        }
+    }
+
+    private void WardrobeTryOn(WardrobeItem it, int slot) => CommitTryOn(it.Id, slot);
+
+    /// <summary>A click in the list: keeps the piece (already on the stage when it was being previewed) and closes the list.</summary>
+    private void CommitTryOn(uint itemId, int slot)
+    {
+        var previewed = _hover is { } h && h.Slot == slot && h.Applied == itemId;
+        _hover = null; // committed: nothing to put back
+        if (!previewed && !_stageRenderer.TryOnStage(itemId, slot))
+            ShowToast(Loc.T("Não dá para experimentar este item no palco agora."));
+        _closeWardrobePicker = true; // a pick closes the list
+    }
+
+    // ---------- hover preview ----------
+
+    // Hovering a row in the slot list shows that piece on the character; leaving without a click puts back what the
+    // slot had. Armor changes at once; a weapon rebuilds the stage, so it waits until the mouse rests on it a moment.
+    private sealed class HoverPreview
+    {
+        public int Slot;
+        public (uint Item, byte Stain0, byte Stain1)? Previous; // what the slot had before (null = not tried on)
+        public uint Target = uint.MaxValue;                    // row under the mouse
+        public uint Applied = uint.MaxValue;                   // what the stage shows for the preview
+        public double Since;
+    }
+
+    private HoverPreview? _hover;
+    private (int Slot, uint Item)? _hoverThisFrame;
+    private const double WeaponHoverDelay = 0.6;
+
+    /// <summary>Once per frame in Try On mode, after the slot list was drawn.</summary>
+    private void TickHoverPreview()
+    {
+        var want = _hoverThisFrame;
+        _hoverThisFrame = null;
+        if (want is not { } w)
+        {
+            if (_hover != null) RestoreHoverPreview();
+            return;
+        }
+        if (_hover != null && _hover.Slot != w.Slot) RestoreHoverPreview();
+        _hover ??= new HoverPreview { Slot = w.Slot, Previous = _stageRenderer.GetTriedItem(w.Slot) };
+        var now = ImGui.GetTime();
+        if (_hover.Target != w.Item)
+        {
+            _hover.Target = w.Item;
+            _hover.Since = now;
+        }
+        var delay = w.Slot < 2 ? WeaponHoverDelay : 0.0;
+        if (_hover.Applied != _hover.Target && now - _hover.Since >= delay && _stageRenderer.TryOnStage(_hover.Target, w.Slot))
+            _hover.Applied = _hover.Target;
+    }
+
+    private void RestoreHoverPreview()
+    {
+        var h = _hover;
+        _hover = null;
+        if (h == null || h.Applied == uint.MaxValue) return;
+        if (h.Previous is { } p) _stageRenderer.TryOnStage(p.Item, h.Slot, p.Stain0, p.Stain1);
+        else _stageRenderer.RevertTryOn(h.Slot);
+    }
+
+    private bool _closeWardrobePicker;
+
+    // ---------- right-click on a slot ----------
+
+    private void DrawTryOnSlotMenu(GearSlotInfo slot)
+    {
+        ImGui.TextColored(ColGoldMuted, slot.ItemId > 0 ? slot.ItemName : WardrobeSlotName(slot.SlotIndex));
+        ImGui.Separator();
+        if (ImGui.MenuItem(Loc.T("Escolher peça...")))
+        {
+            _wardrobePickerSlot = slot.SlotIndex;
+            _wardrobePickerSearch = string.Empty;
+            ImGui.CloseCurrentPopup();
+            _openPickerNextFrame = true;
+        }
+        var tried = _stageRenderer.IsTriedOn(slot.SlotIndex);
+        if (slot.ItemId > 0 && _gameData.GetItemDyeCount(slot.ItemId) > 0 && ImGui.BeginMenu(Loc.T("Tingir")))
+        {
+            DrawWardrobeDyeContents(slot.SlotIndex, slot.ItemId, slot.Stain0Id, slot.Stain1Id);
+            ImGui.EndMenu();
+        }
+        if (tried && ImGui.MenuItem(Loc.T("Desfazer")))
+            _stageRenderer.RevertTryOn(slot.SlotIndex);
+        if (!tried) ImGui.TextColored(ColTextDim, Loc.T("Nenhuma peça experimentada."));
+        DrawItemLinksMenu(slot.ItemId);
+    }
+
+    private bool _openPickerNextFrame;
+
+    /// <summary>Dye palette for a tried piece (used inside the slot's right-click menu).</summary>
+    private void DrawWardrobeDyeContents(int slot, uint itemId, byte stain0, byte stain1)
+    {
+        if (_gameData.GetItemDyeCount(itemId) >= 2)
+        {
+            ImGui.RadioButton(Loc.T("Canal 1"), ref _wardrobeDyeChannel, 0);
+            ImGui.SameLine();
+            ImGui.RadioButton(Loc.T("Canal 2"), ref _wardrobeDyeChannel, 1);
+        }
+        else _wardrobeDyeChannel = 0;
+
+        var sw = MathF.Round(15f * ImGuiHelpers.GlobalScale);
+        const int perRow = 18;
+        var palette = _gameData.GetStainPalette();
+        byte lastShade = 255;
+        var col = 0;
+        var current = _wardrobeDyeChannel == 0 ? stain0 : stain1;
+        byte? pick = null;
+        string? hoverName = null;
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(2f, 2f));
+        foreach (var stain in palette)
+        {
+            if (stain.Shade != lastShade || col == perRow)
+            {
+                if (stain.Shade != lastShade && lastShade != 255) ImGui.Dummy(new Vector2(1f, 1f));
+                lastShade = stain.Shade;
+                col = 0;
+            }
+            else ImGui.SameLine(0, 2f);
+            var selected = current == stain.Id;
+            if (selected) ImGui.PushStyleColor(ImGuiCol.Border, ColGold);
+            if (ImGui.ColorButton($"{stain.Name}##wdye{stain.Id}", stain.Color,
+                    ImGuiColorEditFlags.NoTooltip | (selected ? ImGuiColorEditFlags.None : ImGuiColorEditFlags.NoBorder), new Vector2(sw)))
+                pick = stain.Id;
+            if (selected) ImGui.PopStyleColor();
+            if (ImGui.IsItemHovered()) hoverName = stain.Name;
+            col++;
+        }
+        ImGui.PopStyleVar();
+        ImGui.TextColored(ColGoldMuted, hoverName ?? palette.FirstOrDefault(x => x.Id == current)?.Name ?? Loc.T("Sem tintura"));
+        ImGui.Separator();
+        if (ImGui.Selectable(Loc.T("Sem tintura"), false, ImGuiSelectableFlags.DontClosePopups)) pick = 0;
+
+        if (pick is { } p)
+        {
+            var (s0, s1) = _wardrobeDyeChannel == 0 ? (p, stain1) : (stain0, p);
+            _stageRenderer.TryOnStage(itemId, slot, s0, s1);
+        }
+    }
+
+    // ---------- saved looks ----------
+
+    private List<WardrobePiece> CaptureWardrobePieces()
+    {
+        var pieces = new List<WardrobePiece>();
+        foreach (var slot in WardrobeSlots)
+        {
+            if (_stageRenderer.GetStageItem(slot) is not { } it) continue;
+            // a glamoured piece shows the glamour item; the base dyes win, the glamour's own dyes otherwise
+            var shown = it.GlamourItemId != 0 ? it.GlamourItemId : it.ItemId;
+            var (s0, s1) = it.Stain0Id != 0 || it.Stain1Id != 0 || it.GlamourItemId == 0
+                ? (it.Stain0Id, it.Stain1Id)
+                : (it.GlamourStain0Id, it.GlamourStain1Id);
+            pieces.Add(new WardrobePiece { Slot = slot, ItemId = shown % 1_000_000, Stain0 = s0, Stain1 = s1 });
+        }
+        return pieces;
+    }
+
+    private void SaveWardrobeLook()
+    {
+        var pieces = CaptureWardrobePieces();
+        if (pieces.Count == 0)
+        {
+            ShowToast(Loc.T("O palco ainda não está pronto."));
+            return;
+        }
+        var name = _wardrobeLookName.Trim();
+        if (name.Length == 0) name = Loc.T("Look {0}", _config.WardrobeLooks.Count + 1);
+        var existing = _config.WardrobeLooks.FirstOrDefault(l => string.Equals(l.Name, name, StringComparison.CurrentCultureIgnoreCase));
+        if (existing != null) existing.Pieces = pieces;
+        else _config.WardrobeLooks.Add(new WardrobeLook { Name = name, Pieces = pieces });
+        _config.Save();
+        _wardrobeLookName = string.Empty;
+        ShowToast(Loc.T("Look \"{0}\" salvo.", name));
+    }
+
+    private void ApplyWardrobeLook(WardrobeLook look, uint jobId)
+    {
+        var skippedWeapon = false;
+        var pieces = new List<(int Slot, uint Item, byte Stain0, byte Stain1)>();
+        foreach (var p in look.Pieces)
+        {
+            // weapons only when the current job can hold them (another job's weapon doesn't fit the pose)
+            if (p.Slot < 2 && jobId != 0 && p.ItemId != 0 && !_gameData.IsItemEquippableByJob(p.ItemId, jobId))
+            {
+                skippedWeapon = true;
+                continue;
+            }
+            var cur = _stageRenderer.GetStageItem(p.Slot);
+            var curShown = cur is { } c ? (c.GlamourItemId != 0 ? c.GlamourItemId : c.ItemId) % 1_000_000 : 0;
+            if (cur is { } c2 && curShown == p.ItemId && c2.Stain0Id == p.Stain0 && c2.Stain1Id == p.Stain1) continue;
+            pieces.Add((p.Slot, p.ItemId, p.Stain0, p.Stain1));
+        }
+        if (pieces.Count > 0) _stageRenderer.TryOnBatch(pieces);
+        if (skippedWeapon) ShowToast(Loc.T("A arma do look é de outro job e ficou de fora."));
+    }
+
+    // ---------- item sources ----------
+
+    /// <summary>Tooltip for an item: where the player has it and how to obtain it (game data), plus a right-click hint.</summary>
+    private void DrawItemSourcesTooltip(uint itemId, string name)
+    {
+        using var font = _fonts.AxisSmall.Push(); // crisp game font, like the rest of the window
+        if (itemId == 0) { ImGui.SetTooltip(name); return; }
+        ImGui.BeginTooltip();
+        ImGui.TextUnformatted(name);
+        var owned = _gameData.FindItemLocations(itemId);
+        if (owned.Count > 0)
+            ImGui.TextColored(new Vector4(0.55f, 0.90f, 0.55f, 1f), Loc.T("Você tem: {0}", string.Join(", ", owned)));
+        var sources = _gameData.GetItemSources(itemId);
+        if (sources == null)
+            ImGui.TextColored(ColTextDim, Loc.T("Carregando origens..."));
+        else if (sources.Count == 0)
+        {
+            var online = _config.FetchOnlineItemSources ? _onlineSources.Get(itemId) : ((OnlineItemSourceService.State, List<string>)?)null;
+            if (online is { Item1: OnlineItemSourceService.State.Done, Item2.Count: > 0 } found)
+                foreach (var line in found.Item2) ImGui.TextColored(ColGoldMuted, line);
+            else
+            {
+                // green gear with no shop/recipe/quest is what dungeons drop (the drop tables aren't in the game files)
+                _wardrobeById ??= _gameData.GetWardrobeIndex()?.ToDictionary(x => x.Id);
+                ImGui.TextColored(ColTextDim, _wardrobeById != null && _wardrobeById.TryGetValue(itemId % 1_000_000, out var wi) && wi.Rarity == 2
+                    ? Loc.T("Provavelmente drop de dungeon (os drops não estão nos dados do jogo).")
+                    : Loc.T("Origem fora dos dados do jogo (drop, Mog Station...)."));
+                ImGui.TextColored(ColTextDim, online?.Item1 switch
+                {
+                    OnlineItemSourceService.State.Loading => Loc.T("Buscando no Garland Tools..."),
+                    OnlineItemSourceService.State.Done => Loc.T("O Garland Tools também não tem a origem (item recente?)."),
+                    OnlineItemSourceService.State.Failed => Loc.T("Não foi possível consultar o Garland Tools."),
+                    _ => Loc.T("Ative \"Buscar drops online\" no Provador para ver a dungeon."),
+                });
+            }
+        }
+        else
+            foreach (var line in sources) ImGui.TextColored(ColGoldMuted, line);
+        ImGui.TextColored(ColTextDim, Loc.T("Botão direito: ver no Garland Tools / Teamcraft"));
+        ImGui.EndTooltip();
+    }
+
+    private readonly OnlineItemSourceService _onlineSources = new();
+
+    /// <summary>Opt-in checkbox: ask Garland Tools where items drop (the plugin otherwise never goes online for this).</summary>
+    private void DrawOnlineSourcesToggle()
+    {
+        var on = _config.FetchOnlineItemSources;
+        if (ImGui.Checkbox(Loc.T("Buscar drops online"), ref on))
+        {
+            _config.FetchOnlineItemSources = on;
+            _config.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Os drops de dungeon/raid não estão nos arquivos do jogo. Com esta opção, ao passar o mouse num item sem origem conhecida, a Gearlight consulta o Garland Tools (garlandtools.org) — só o número do item é enviado. A lista de itens da Mog Station vem dos dados públicos do Teamcraft (GitHub)."));
+    }
+
+    /// <summary>Context-menu entries opening the item's page on Garland Tools / Teamcraft (drops, NPCs, Mog Station).</summary>
+    private void DrawItemLinksMenu(uint itemId)
+    {
+        if (itemId == 0) return;
+        ImGui.Separator();
+        if (ImGui.MenuItem(Loc.T("Ver no Garland Tools")))
+            Dalamud.Utility.Util.OpenLink($"https://www.garlandtools.org/db/#item/{itemId}");
+        if (ImGui.MenuItem(Loc.T("Ver no Teamcraft")))
+            Dalamud.Utility.Util.OpenLink($"https://ffxivteamcraft.com/db/en/item/{itemId}");
+    }
+}

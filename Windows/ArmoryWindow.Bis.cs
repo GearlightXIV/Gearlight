@@ -111,8 +111,8 @@ public sealed partial class ArmoryWindow
                             dl.AddImage(foodWrap.Handle, fIconMin, fIconMin + new Vector2(fIconSz, fIconSz));
                             fx += fIconSz + MathF.Round(8f * dScale);
                         }
-                        var foodStr = TruncateText(Loc.T("Comida Ideal: {0} (HQ)", summary.ActiveSet.FoodName), Math.Max(40f, fPos.X + fW - fx - 8f));
-                        dl.AddText(new Vector2(fx, fPos.Y + (fH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(ColGold), foodStr);
+                        AddTextFit(dl, new Vector2(fx, fPos.Y + (fH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(ColGold),
+                            Loc.T("Comida Ideal: {0} (HQ)", summary.ActiveSet.FoodName), Math.Max(40f, fPos.X + fW - fx - 8f));
                         ImGui.Dummy(new Vector2(fW, fH + 2f));
                     }
 
@@ -260,9 +260,9 @@ public sealed partial class ArmoryWindow
         var tagW = DrawFf80BadgePill(dl, new Vector2(max.X - rightPad, line1Y - 1f), statusTag,
             tagFg, tagBg, new Vector4(tagFg.X, tagFg.Y, tagFg.Z, 0.52f), dScale);
         var maxNameW = Math.Max(50f, max.X - rightPad - tagW - 8f * dScale - textX);
-        dl.AddText(new Vector2(textX, line1Y), ImGui.ColorConvertFloat4ToU32(rarityCol), TruncateText(bisSlot.ItemName, maxNameW));
+        AddTextFit(dl, new Vector2(textX, line1Y), ImGui.ColorConvertFloat4ToU32(rarityCol), bisSlot.ItemName, maxNameW);
         var line2 = owned.Count > 0 ? $"{bisSlot.SlotName} • i{bisSlot.ItemLevel} • {string.Join(", ", owned)}" : $"{bisSlot.SlotName} • i{bisSlot.ItemLevel}";
-        dl.AddText(new Vector2(textX, line2Y), ImGui.ColorConvertFloat4ToU32(ColTextDim), TruncateText(line2, Math.Max(40f, max.X - rightPad - textX)));
+        AddTextFit(dl, new Vector2(textX, line2Y), ImGui.ColorConvertFloat4ToU32(ColTextDim), line2, Math.Max(40f, max.X - rightPad - textX));
 
         var meldsText = comp.MeldChecklist.Count > 0
             ? string.Join("  |  ", comp.MeldChecklist.Select(m => $"{(m.Equipped ? "✓" : "•")} {m.Materia.ShortStat}"))
@@ -270,8 +270,7 @@ public sealed partial class ArmoryWindow
         var meldsCol = comp.Status == BisMatchStatus.ItemAndMeldsBis
             ? new Vector4(0.45f, 0.92f, 0.62f, 1f)
             : new Vector4(0.88f, 0.80f, 0.58f, 1f);
-        dl.AddText(new Vector2(textX, line3Y), ImGui.ColorConvertFloat4ToU32(meldsCol),
-            TruncateText(meldsText, Math.Max(40f, max.X - rightPad - textX)));
+        AddTextFit(dl, new Vector2(textX, line3Y), ImGui.ColorConvertFloat4ToU32(meldsCol), meldsText, Math.Max(40f, max.X - rightPad - textX));
 
         if (hovered && !ImGui.IsPopupOpen($"##bisCtx_{bisSlot.SlotIndex}"))
         {

@@ -32,6 +32,19 @@ public sealed partial class ArmoryWindow
             ImGui.SameLine();
             var turn = _config.AutoTurntable;
             if (ImGui.Checkbox(Loc.T("Giro 360° Auto"), ref turn)) { _config.AutoTurntable = turn; _config.Save(); }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.T("O personagem gira devagar no palco. Arrastar a câmera pausa o giro por alguns segundos; ao desligar, a câmera volta ao ângulo anterior."));
+            if (_config.AutoTurntable)
+            {
+                var secs = Math.Clamp(_config.TurntableSecondsPerTurn, 5, 120);
+                ImGui.SetNextItemWidth(MathF.Round(ImGui.GetContentRegionAvail().X * 0.62f));
+                if (ImGui.SliderInt("##TurntableSpeed", ref secs, 5, 120, Loc.T("Uma volta a cada %d s")))
+                    _config.TurntableSecondsPerTurn = secs;
+                if (ImGui.IsItemDeactivatedAfterEdit()) _config.Save();
+                ImGui.SameLine();
+                var rev = _config.TurntableReverse;
+                if (ImGui.Checkbox(Loc.T("Inverter sentido"), ref rev)) { _config.TurntableReverse = rev; _config.Save(); }
+            }
 
 
             DrawFf80SectionDivider(Loc.T("ILUMINAÇÃO & CÂMERA"), dScale);

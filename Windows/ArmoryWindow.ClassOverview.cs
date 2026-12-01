@@ -40,7 +40,7 @@ public sealed partial class ArmoryWindow
         var jobs = _jobsOverview;
         var s = Math.Clamp(uiScale * 0.68f, 0.96f, 1.12f);
 
-        // dim the stage behind
+        // dim the stage behind (it is already blurred: DrawStageBlur right after the stage layer, under the UI)
         dl.AddRectFilled(min, min + size, ImGui.ColorConvertFloat4ToU32(new Vector4(0.01f, 0.02f, 0.04f, 0.55f)), StageBackdropRenderer.WindowCornerRadius);
 
         // Combat groups in two sub-columns: tanks, healers, ranged | melee, casters (14 / 15 rows with every job),
@@ -97,16 +97,11 @@ public sealed partial class ArmoryWindow
             var ts = ImGui.CalcTextSize(t);
             dl.AddText(new Vector2(MathF.Round(pMax.X - pad - 30f * s - ts.X), MathF.Round(pMin.Y + pad + 3f * s)), ImGui.ColorConvertFloat4ToU32(ColGoldMuted), t);
         }
-        var closeR = MathF.Round(10f * s);
-        var closeC = new Vector2(pMax.X - pad + 2f * s, pMin.Y + pad + 9f * s);
-        ImGui.SetCursorScreenPos(closeC - new Vector2(closeR));
-        if (ImGui.InvisibleButton("##ClassOverviewClose", new Vector2(closeR * 2f))) _classOverviewOpen = false;
-        var closeHov = ImGui.IsItemHovered();
-        var xCol = ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : ColIvory);
-        dl.AddCircle(closeC, closeR, ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : ColIvory with { W = 0.4f }), 24, 1f);
-        var xh = 3.3f * s;
-        dl.AddLine(closeC + new Vector2(-xh, -xh), closeC + new Vector2(xh, xh), xCol, 1.3f * s);
-        dl.AddLine(closeC + new Vector2(xh, -xh), closeC + new Vector2(-xh, xh), xCol, 1.3f * s);
+        // inside the panel's padding (it used to stick out past the right edge)
+        var closeSz = MathF.Round(22f * s);
+        var closeC = new Vector2(pMax.X - pad - closeSz * 0.5f, pMin.Y + pad + 9f * s);
+        if (DrawGlassIconButton(dl, "##ClassOverviewClose", closeC, closeSz, false, null, DrawCloseGlyph))
+            _classOverviewOpen = false;
 
         // body: combat (2 sub-columns) | divider | crafters & gatherers
         var top = pMin.Y + pad + headerH;
@@ -217,9 +212,9 @@ public sealed partial class ArmoryWindow
                 DrawPlateGlyph(dl, gMin, new Vector2(gw, gh), plateCol, s);
                 plateW = max.X - 4f * s - gMin.X;
             }
-            var name = TruncateText(job.Name.ToUpperInvariant(), max.X - tx - MathF.Max(ls.X, plateW) - 12f * s, "...");
-            dl.AddText(new Vector2(MathF.Round(tx), MathF.Round(pos.Y + 2f * s)),
-                ImGui.ColorConvertFloat4ToU32((hov && unlocked ? ColGold : Vector4.Lerp(ColIvory, roleCol, 0.25f)) with { W = alpha }), name);
+            AddTextFit(dl, new Vector2(MathF.Round(tx), MathF.Round(pos.Y + 2f * s)),
+                ImGui.ColorConvertFloat4ToU32((hov && unlocked ? ColGold : Vector4.Lerp(ColIvory, roleCol, 0.25f)) with { W = alpha }),
+                job.Name.ToUpperInvariant(), max.X - tx - MathF.Max(ls.X, plateW) - 12f * s, "...");
         }
 
         // EXP bar (full and gold at max level)

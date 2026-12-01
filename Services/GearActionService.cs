@@ -457,13 +457,23 @@ public sealed class GearActionService : IDisposable
     /// texts), which opens the game's dye window on that piece. Dyeing itself stays in the game's window (the player
     /// picks the dye and confirms). If the entry isn't found the context menu is simply left open.
     /// </summary>
-    public unsafe bool OpenDyeWindow(int equippedSlot, IEnumerable<string> dyeLabels)
+    public bool OpenDyeWindow(int equippedSlot, IEnumerable<string> dyeLabels)
+        => equippedSlot is >= 0 and < 14 && OpenItemMenuEntry(InventoryType.EquippedItems, equippedSlot, dyeLabels, "tintura");
+
+    private string _menuPurpose = string.Empty;
+
+    /// <summary>
+    /// Opens the game's item context menu for an item and picks the entry whose text is one of <paramref name="labels"/>
+    /// (the client's own texts). What happens next is the game's own flow (its window / confirmation).
+    /// </summary>
+    public unsafe bool OpenItemMenuEntry(InventoryType container, int slot, IEnumerable<string> labels, string purpose)
     {
-        if (equippedSlot is < 0 or >= 14) return false;
         var agent = AgentInventoryContext.Instance();
-        if (agent == null) return false;
-        _dyeLabels = dyeLabels.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        agent->OpenForItemSlot(InventoryType.EquippedItems, equippedSlot, 0, 0);
+        if (agent == null || slot < 0) return false;
+        _dyeLabels = labels.Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (_dyeLabels.Count == 0) return false;
+        _menuPurpose = purpose;
+        agent->OpenForItemSlot(container, slot, 0, 0);
         _dyeMenuWait = 1.5f;
         return true;
     }
@@ -490,7 +500,7 @@ public sealed class GearActionService : IDisposable
             values[3] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
             values[4] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
             menu->FireCallback(5, values, true);
-            _log.Information($"[Gearlight] Janela de tintura: entrada '{text}' ({i - 7}) acionada no menu do item.");
+            _log.Information($"[Gearlight] Menu do item ({_menuPurpose}): entrada '{text}' ({i - 7}) acionada.");
             _dyeMenuWait = 0f;
             return;
         }

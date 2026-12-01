@@ -118,8 +118,7 @@ public sealed partial class ArmoryWindow
         var ilvlW = ImGui.CalcTextSize(ilvlStr).X;
         dl.AddText(new Vector2(sumMax.X - MathF.Round(8f * dScale) - ilvlW, sumPos.Y + MathF.Round(6f * dScale)),
             ImGui.ColorConvertFloat4ToU32(ColGold), ilvlStr);
-        dl.AddText(new Vector2(tx, sumPos.Y + MathF.Round(6f * dScale)), ImGui.ColorConvertFloat4ToU32(activeRarity),
-            TruncateText(activeSlot.ItemName, Math.Max(50f, sumMax.X - ilvlW - MathF.Round(16f * dScale) - tx)));
+        AddTextFit(dl, new Vector2(tx, sumPos.Y + MathF.Round(6f * dScale)), ImGui.ColorConvertFloat4ToU32(activeRarity), activeSlot.ItemName, Math.Max(50f, sumMax.X - ilvlW - MathF.Round(16f * dScale) - tx));
 
         var capDesc = caps.MaxSlots == 0
             ? Loc.T("Sem slots de matéria")
@@ -151,8 +150,7 @@ public sealed partial class ArmoryWindow
                 var matLabel = $"{mat.StatName} +{mat.Value}  ({mat.Name})";
                 var matTxtX = rPos.X + 19f * dScale;
                 var textW = Math.Max(40f, availW - 26f * dScale - (isLast ? remSz + 6f * dScale : 0f));
-                dl.AddText(new Vector2(matTxtX, rPos.Y + (rowH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(ColIvory),
-                    TruncateText(matLabel, textW));
+                AddTextFit(dl, new Vector2(matTxtX, rPos.Y + (rowH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(ColIvory), matLabel, textW);
                 if (ImGui.IsMouseHoveringRect(rPos, new Vector2(matTxtX + textW, rMax.Y)) && ImGui.CalcTextSize(matLabel).X > textW)
                     ImGui.SetTooltip(matLabel);
 
@@ -190,7 +188,7 @@ public sealed partial class ArmoryWindow
             {
                 bisExpectedMelds = comp.ExpectedSlot.Materias;
                 var hint = "BiS: " + string.Join("  •  ", bisExpectedMelds.Select(m => m.ShortStat));
-                ImGui.TextColored(ColGold, TruncateText(hint, availW));
+                TextColoredFit(ColGold, hint, availW);
             }
         }
 
@@ -255,13 +253,10 @@ public sealed partial class ArmoryWindow
                     var maxTxtW = Math.Max(40f, max.X - btnW - 14f * dScale - mTxtX);
 
                     var topColor = blockedDeepOvermeld ? ColTextDim : isBisRec ? ColGold : ColIvory;
-                    cDl.AddText(new Vector2(mTxtX, pos.Y + MathF.Round(4f * dScale)),
-                        ImGui.ColorConvertFloat4ToU32(topColor), TruncateText(mat.Name, maxTxtW));
+                    AddTextFit(cDl, new Vector2(mTxtX, pos.Y + MathF.Round(4f * dScale)), ImGui.ColorConvertFloat4ToU32(topColor), mat.Name, maxTxtW);
 
                     var tagExtra = blockedDeepOvermeld ? Loc.T(" • Só 1º Overmeld") : isBisRec ? " • BiS" : "";
-                    cDl.AddText(new Vector2(mTxtX, max.Y - lineH - MathF.Round(4f * dScale)),
-                        ImGui.ColorConvertFloat4ToU32(ColTextDim),
-                        TruncateText($"{mat.StatName} +{mat.StatValue}  (x{mat.Quantity}){tagExtra}", maxTxtW));
+                    AddTextFit(cDl, new Vector2(mTxtX, max.Y - lineH - MathF.Round(4f * dScale)), ImGui.ColorConvertFloat4ToU32(ColTextDim), $"{mat.StatName} +{mat.StatValue}  (x{mat.Quantity}){tagExtra}", maxTxtW);
 
                     ImGui.SetCursorScreenPos(new Vector2(max.X - btnW - MathF.Round(6f * dScale), pos.Y + (cardH - btnH) * 0.5f));
                     var actionLbl = isOvermeldNext ? "Overmeld" : Loc.T("Engastar");
@@ -340,8 +335,7 @@ public sealed partial class ArmoryWindow
                 var txtX = iconMin.X + iconSz + MathF.Round(8f * dScale);
                 var maxTxtW = Math.Max(45f, max.X - (ready ? btnW + 14f * dScale : 10f * dScale) - txtX);
 
-                cDl.AddText(new Vector2(txtX, pos.Y + MathF.Round(5f * dScale)),
-                    ImGui.ColorConvertFloat4ToU32(ready ? ColGold : ColIvory), TruncateText(slot.ItemName, maxTxtW));
+                AddTextFit(cDl, new Vector2(txtX, pos.Y + MathF.Round(5f * dScale)), ImGui.ColorConvertFloat4ToU32(ready ? ColGold : ColIvory), slot.ItemName, maxTxtW);
 
                 // Sleek Spiritbond progress bar
                 var barW = Math.Max(50f, maxTxtW - 44f * dScale);
@@ -438,8 +432,7 @@ public sealed partial class ArmoryWindow
                 var txtX = iconMin.X + iconSz + MathF.Round(8f * dScale);
                 var maxTxtW = Math.Max(45f, max.X - (showBtn ? btnW + 14f * dScale : 10f * dScale) - txtX);
 
-                cDl.AddText(new Vector2(txtX, pos.Y + MathF.Round(4f * dScale)),
-                    ImGui.ColorConvertFloat4ToU32(ColIvory), TruncateText(item.ItemName, maxTxtW));
+                AddTextFit(cDl, new Vector2(txtX, pos.Y + MathF.Round(4f * dScale)), ImGui.ColorConvertFloat4ToU32(ColIvory), item.ItemName, maxTxtW);
 
                 var pctCol = low ? new Vector4(1f, 0.42f, 0.40f, 1f) : item.NeedsRepair ? ColGold : new Vector4(0.45f, 0.96f, 0.62f, 1f);
                 var barW = MathF.Round(72f * dScale);
@@ -452,8 +445,7 @@ public sealed partial class ArmoryWindow
                     ImGui.ColorConvertFloat4ToU32(pctCol), barH * 0.5f);
 
                 var reqStr = $"{item.ConditionPct}% • {item.RepairJobAbbr} Lv.{item.RequiredJobLevel}";
-                cDl.AddText(new Vector2(txtX + barW + 7f * dScale, barY - lineH * 0.45f),
-                    ImGui.ColorConvertFloat4ToU32(pctCol), TruncateText(reqStr, Math.Max(30f, maxTxtW - barW - 7f * dScale)));
+                AddTextFit(cDl, new Vector2(txtX + barW + 7f * dScale, barY - lineH * 0.45f), ImGui.ColorConvertFloat4ToU32(pctCol), reqStr, Math.Max(30f, maxTxtW - barW - 7f * dScale));
 
                 if (showBtn)
                 {

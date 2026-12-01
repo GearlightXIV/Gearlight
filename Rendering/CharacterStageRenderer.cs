@@ -88,6 +88,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private float _orbitYaw = 0.22f;
     private float _frontYaw; // yaw at which the camera looks at the character's face (presets are relative to it)
     private float _orbitPitch = 0.02f;
+    // Auto turntable: pauses for a few seconds after the user drags the camera; turning it off returns to the home angle.
+    private bool _turntableOn;
+    private float _turntableHomeYaw;
+    private DateTime _lastManualOrbitUtc = DateTime.MinValue;
     private float _orbitDistance = 1.45f;
     private float _cameraZoom = 96f; // 0 = farthest, 200 = closest (FFXIV native CharaViewPortrait zoom!)
     private float _panX;
@@ -451,9 +455,23 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                         _charaView->SetPose(_emoteBannerPose);
                     }
 
+                    TickPendingModels();
+
                     if (_config.AutoTurntable)
                     {
-                        _orbitYaw += Math.Clamp(deltaTime, 0f, 0.05f) * 0.45f;
+                        if (!_turntableOn) { _turntableOn = true; _turntableHomeYaw = _orbitYaw; }
+                        if (DateTime.UtcNow - _lastManualOrbitUtc > TimeSpan.FromSeconds(3))
+                        {
+                            var secondsPerTurn = Math.Clamp(_config.TurntableSecondsPerTurn, 5, 120);
+                            var dir = _config.TurntableReverse ? -1f : 1f;
+                            _orbitYaw += Math.Clamp(deltaTime, 0f, 0.05f) * MathF.Tau / secondsPerTurn * dir;
+                            PushSphericalCamera();
+                        }
+                    }
+                    else if (_turntableOn)
+                    {
+                        _turntableOn = false;
+                        _orbitYaw = _turntableHomeYaw;
                         PushSphericalCamera();
                     }
 
@@ -663,6 +681,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void LoadLocalPlayer()
     {
+        NoteLoad(LoadLocalPlayer);
         RestoreFromInspect();
         _previewingGearsetId = null;
         if (IsSafeToRender())
@@ -675,6 +694,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void LoadGearsetPreview(GearsetInfo gearset)
     {
         if (!IsSafeToRender()) return;
+        NoteLoad(() => LoadGearsetPreview(gearset));
         RestoreFromInspect();
 
         if (gearset.IsEquipped)
@@ -777,6 +797,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void LoadGlamourPlatePreview(GearsetInfo gearset, GlamourPlateInfo plate)
     {
         if (!IsSafeToRender()) return;
+        NoteLoad(() => LoadGlamourPlatePreview(gearset, plate));
         RestoreFromInspect();
 
         _previewingGearsetId = gearset.Id;
@@ -812,6 +833,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private void LoadLocalPlayerInternal()
     {
+        NoteLoad(LoadLocalPlayer); // also reached from automatic reloads (job change, Glamourer/Penumbra changes)
         try
         {
             var local = _objectTable.LocalPlayer;
@@ -897,6 +919,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (!inspect) SwitchJobStage(classJobId); // must run before headgear/visor overrides are read below
         _tryOnSlots.Clear();
+        _triedItems.Clear();
+        _tryOnOriginals.Clear();
+        _tryOnModelOriginals.Clear();
+        _pendingModels.Clear();
+        _stageBaseArmor = null;
+        if (inspect) { _weaponTryOn.Clear(); _reloadCurrent = null; }
         var data = CharaViewCharacterData.CreateFromLocalPlayer();
         if (data == null) return null;
 
@@ -945,6 +973,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _weaponDrawn,
                 appearanceOnly: glamourerAppearanceOnly,
                 liveAppearance: _previewingGearsetId == null && !glamourerAppearanceOnly); // worn look: Glamourer's live face/hair
+        }
+
+        // weapons tried on in the Try On drawer (they can't be swapped live, see _weaponTryOn)
+        foreach (var (wslot, w) in _weaponTryOn)
+        {
+            itemIds[wslot] = w.Item;
+            stain0[wslot] = w.Stain0;
+            stain1[wslot] = w.Stain1;
+            _tryOnSlots.Add(wslot);
+            _triedItems[wslot] = w;
         }
 
         var itemsDiag = string.Join(",", itemIds.ToArray());
@@ -1177,6 +1215,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
 
         _charaView->SetCameraZoom((byte)Math.Clamp((int)_cameraZoom, 0, 200));
+        _turntableHomeYaw = _orbitYaw;
         PushSphericalCamera();
     }
 
@@ -1334,6 +1373,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (_charaView == null || !IsReady) return;
         _orbitYaw -= deltaYaw;
+        _lastManualOrbitUtc = DateTime.UtcNow;
+        _turntableHomeYaw = _orbitYaw;
         _orbitPitch = Math.Clamp(_orbitPitch + deltaPitch, -0.78f, 0.88f);
         PushSphericalCamera();
         _userCamera = CaptureCamera();
@@ -1688,6 +1729,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _panX = Math.Clamp(c.PanX, -1.2f, 1.2f);
         _panY = Math.Clamp(c.PanYRatio * _charHeight, 0.05f, _charHeight * 1.35f);
         _charaView->SetCameraZoom((byte)Math.Clamp((int)_cameraZoom, 0, 200));
+        _turntableHomeYaw = _orbitYaw;
         PushSphericalCamera();
     }
 
@@ -1884,18 +1926,263 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// with <c>SetItemSlotData</c>, no rebuild. Only a preview: the next reload shows the real dyes again.
     /// </summary>
     private readonly HashSet<int> _tryOnSlots = new();
+    // what each tried-on armor slot showed before the first try-on (restored by RevertTryOn); cleared with _tryOnSlots
+    private readonly Dictionary<int, CharaViewItem> _tryOnOriginals = new();
+    private readonly Dictionary<int, EquipmentModelId> _tryOnModelOriginals = new();
+    // the stage's own armor models, read once per stage load before the first try-on: re-reading a slot later can catch
+    // the vanilla item the game put back on an undo, and a second undo then "restored" vanilla (tested)
+    private EquipmentModelId[]? _stageBaseArmor;
+
+    // Weapons can't be swapped live: the new weapon object loads with the right model but CharaView never draws it
+    // (stays invisible whatever we toggle, tested). A tried weapon goes into the character data and the stage is
+    // rebuilt (like a Glamour Plate preview); the armor pieces tried on before are put back once it is ready.
+    private readonly Dictionary<int, (uint Item, byte Stain0, byte Stain1)> _weaponTryOn = new();
+    private Action? _reloadCurrent;        // re-runs the last Load* call (live player / gearset / plate preview)
+    private bool _tryOnRebuild;            // true while that reload runs for a weapon try-on (keeps _weaponTryOn)
+    private List<(int Slot, uint Item, byte Stain0, byte Stain1, uint Glamour)>? _reapplyTryOns;
+
+    /// <summary>Called by every Load*: remembers how to rebuild this preview; a new preview drops tried weapons.</summary>
+    private void NoteLoad(Action reload)
+    {
+        _reloadCurrent = reload;
+        if (!_tryOnRebuild) _weaponTryOn.Clear();
+    }
+
+    /// <summary>
+    /// A model the stage actor must show. SetItemSlotData only queues its own model change (applied a few frames later),
+    /// which would wipe a model loaded right away; so these are applied once the game's change lands and re-checked for
+    /// a while. Key = DrawData equipment index (0..9).
+    /// </summary>
+    private sealed class PendingModel
+    {
+        public EquipmentModelId Armor;
+        public int Watch = 60;   // frames it stays enforced
+        public int Loads;
+    }
+    private readonly Dictionary<int, PendingModel> _pendingModels = new();
+
+    /// <summary>CharaView equipment slot (2..12, no belt) -> DrawDataContainer equipment slot index; -1 for weapons.</summary>
+    private static int ArmorModelIndex(int slot) => slot switch
+    {
+        >= 2 and <= 4 => slot - 2,
+        >= 6 and <= 12 => slot - 3,
+        _ => -1,
+    };
 
     /// <summary>Slots currently showing a "try on" item instead of the loaded look (cleared by any reload).</summary>
     public int TryOnCount => _tryOnSlots.Count;
 
-    /// <summary>Puts an item on the stage character (live, no reload) — our own Try On instead of the game's window.</summary>
-    public bool TryOnStage(uint itemId, int slot)
+    public bool IsTriedOn(int slot) => _tryOnSlots.Contains(slot);
+
+    // What was tried on each slot (item, dyes), kept by us: CharaView's own item list isn't laid out by slot index
+    // (reading it showed a helmet in the main-hand slot), so the Try On UI and the rebuild re-apply use this.
+    private readonly Dictionary<int, (uint Item, byte Stain0, byte Stain1)> _triedItems = new();
+
+    public (uint Item, byte Stain0, byte Stain1)? GetTriedItem(int slot)
+        => _tryOnSlots.Contains(slot) && _triedItems.TryGetValue(slot, out var t) ? t : null;
+
+    /// <summary>Diagnostic: how CharaView lays out its item list (index, SlotId, item, glamour).</summary>
+    public void LogStageItems()
     {
-        if (_charaView == null || !IsReady || slot is < 0 or > 12 || itemId == 0) return false;
-        _charaView->SetItemSlotData((byte)slot, itemId % 1_000_000, 0, 0, 0, false);
+        if (_charaView == null || !IsReady) return;
+        var items = _charaView->Items;
+        var parts = new List<string>();
+        for (var i = 0; i < items.Length; i++)
+            parts.Add($"{i}:s{items[i].SlotId}/{items[i].ItemId}/{items[i].GlamourItemId}");
+        _log.Information($"[Gearlight] Provador: itens do CharaView = [{string.Join(", ", parts)}]");
+    }
+
+    /// <summary>CharaView's entry for an equipment slot: the one whose SlotId matches, else the slot's index.</summary>
+    private CharaViewItem ItemForSlot(int slot)
+    {
+        var items = _charaView->Items;
+        for (var i = 0; i < items.Length; i++)
+            if (items[i].SlotId == slot && (items[i].ItemId != 0 || items[i].GlamourItemId != 0)) return items[i];
+        return items[slot];
+    }
+
+    /// <summary>
+    /// Puts an item on the stage character — our own Try On instead of the game's window. Armor changes live;
+    /// itemId 0 leaves an armor slot empty. A weapon rebuilds the stage (armor pieces tried on are kept).
+    /// </summary>
+    public bool TryOnStage(uint itemId, int slot, byte stain0 = 0, byte stain1 = 0, uint glamourId = 0)
+        => TryOnBatch([(slot, glamourId != 0 ? glamourId : itemId, stain0, stain1)]);
+
+    /// <summary>Several pieces at once (a saved look): at most one stage rebuild for the weapons.</summary>
+    public bool TryOnBatch(IReadOnlyList<(int Slot, uint Item, byte Stain0, byte Stain1)> pieces)
+    {
+        var weapons = pieces.Where(p => p.Slot is 0 or 1 && p.Item != 0).ToList();
+        var armor = pieces.Where(p => p.Slot is >= 2 and <= 12 && p.Slot != 5).ToList();
+
+        // a rebuild is already on its way: queue the armor for when it is ready
+        if (_reapplyTryOns != null && weapons.Count == 0)
+        {
+            foreach (var a in armor)
+            {
+                _reapplyTryOns.RemoveAll(x => x.Slot == a.Slot);
+                _reapplyTryOns.Add((a.Slot, a.Item, a.Stain0, a.Stain1, 0));
+            }
+            return armor.Count > 0;
+        }
+        if (_charaView == null || !IsReady) return false;
+
+        if (weapons.Count > 0)
+        {
+            if (_reloadCurrent == null) return false;
+            foreach (var w in weapons) _weaponTryOn[w.Slot] = (w.Item % 1_000_000, w.Stain0, w.Stain1);
+            var keep = CurrentArmorTryOns();
+            foreach (var a in armor)
+            {
+                keep.RemoveAll(x => x.Slot == a.Slot);
+                keep.Add((a.Slot, a.Item, a.Stain0, a.Stain1, 0));
+            }
+            RebuildForTryOn(keep);
+            return true;
+        }
+
+        var any = false;
+        foreach (var a in armor) any |= TryOnArmor(a.Item, a.Slot, a.Stain0, a.Stain1, 0);
+        return any;
+    }
+
+    private List<(int Slot, uint Item, byte Stain0, byte Stain1, uint Glamour)> CurrentArmorTryOns()
+    {
+        var list = new List<(int, uint, byte, byte, uint)>();
+        if (_charaView == null) return list;
+        foreach (var (slot, t) in _triedItems)
+            if (slot >= 2 && _tryOnSlots.Contains(slot))
+                list.Add((slot, t.Item, t.Stain0, t.Stain1, 0));
+        return list;
+    }
+
+    private void RebuildForTryOn(List<(int Slot, uint Item, byte Stain0, byte Stain1, uint Glamour)> reapply)
+    {
+        if (_reloadCurrent == null) return;
+        _log.Information($"[Gearlight] Provador: palco remontado para a arma ({string.Join(", ", _weaponTryOn.Select(w => $"{w.Key}:{w.Value.Item}"))}), {reapply.Count} peça(s) reaplicada(s) depois.");
+        _tryOnRebuild = true;
+        try { _reloadCurrent(); }
+        finally { _tryOnRebuild = false; }
+        _reapplyTryOns = reapply;
+    }
+
+    /// <summary>Per frame once the stage is ready: puts back the armor tried on before a weapon rebuild.</summary>
+    private void TickReapplyTryOns()
+    {
+        if (_reapplyTryOns == null || _charaView == null || !IsReady) return;
+        var list = _reapplyTryOns;
+        _reapplyTryOns = null;
+        foreach (var p in list) TryOnArmor(p.Item, p.Slot, p.Stain0, p.Stain1, p.Glamour);
+    }
+
+    private bool TryOnArmor(uint itemId, int slot, byte stain0, byte stain1, uint glamourId)
+    {
+        if (_charaView == null || !IsReady || slot is < 2 or > 12 || slot == 5) return false;
+        var ch = _charaView->GetCharacter();
+        if (ch != null && _stageBaseArmor == null)
+        {
+            _stageBaseArmor = new EquipmentModelId[10];
+            for (var i = 0; i < 10; i++) _stageBaseArmor[i] = ShownArmor(ch, i);
+        }
+        if (!_tryOnOriginals.ContainsKey(slot))
+        {
+            _tryOnOriginals[slot] = ItemForSlot(slot);
+            if (_stageBaseArmor != null && ArmorModelIndex(slot) is >= 0 and var mi)
+                _tryOnModelOriginals[slot] = _stageBaseArmor[mi];
+        }
+        _charaView->SetItemSlotData((byte)slot, itemId % 1_000_000, stain0, stain1, glamourId % 1_000_000, false);
+        _pendingModels.Remove(ArmorModelIndex(slot)); // the item's own model is wanted now
         _tryOnSlots.Add(slot);
+        _triedItems[slot] = (itemId % 1_000_000, stain0, stain1);
         return true;
     }
+
+    /// <summary>
+    /// The armor model the actor's 3D model really shows. Glamourer changes the model (Human.EquipmentModels), not the
+    /// game object's DrawData: a design that leaves the legs empty under a full-body outfit still reads as the leg item
+    /// there, or the other way around.
+    /// </summary>
+    private static EquipmentModelId ShownArmor(Character* ch, int index)
+    {
+        var model = (CharacterBase*)ch->GameObject.DrawObject;
+        return model != null && model->GetModelType() == CharacterBase.ModelType.Human
+            ? ((Human*)model)->EquipmentModels[index]
+            : ch->DrawData.EquipmentModelIds[index];
+    }
+
+    private static bool SameArmor(EquipmentModelId a, EquipmentModelId b)
+        => a.Id == b.Id && a.Variant == b.Variant && a.Stain0 == b.Stain0 && a.Stain1 == b.Stain1;
+
+    /// <summary>Per frame: puts the original (modded) armor model back once the game's own undo change lands.</summary>
+    private void TickPendingModels()
+    {
+        TickReapplyTryOns();
+        if (_pendingModels.Count == 0 || _charaView == null) return;
+        var ch = _charaView->GetCharacter();
+        if (ch == null) return;
+        foreach (var (key, p) in _pendingModels.ToArray())
+        {
+            if (--p.Watch <= 0 || p.Loads >= 4)
+            {
+                _pendingModels.Remove(key);
+                if (p.Loads >= 4)
+                {
+                    // the model didn't stick: rebuild the stage (keeps the other tried pieces), like the undo arrow
+                    _log.Warning($"[Gearlight] Provador: o modelo {key} não ficou no palco após {p.Loads} tentativas; remontando o palco.");
+                    if (_reloadCurrent != null) { RebuildForTryOn(CurrentArmorTryOns()); return; }
+                }
+                continue;
+            }
+            if (SameArmor(ShownArmor(ch, key), p.Armor)) continue;
+            var model = p.Armor;
+            ch->DrawData.LoadEquipment((DrawDataContainer.EquipmentSlot)key, &model, true);
+            p.Loads++;
+            _log.Information($"[Gearlight] Provador: modelo original recolocado no slot {key}: {model.Id}/{model.Variant} (tentativa {p.Loads}).");
+        }
+    }
+
+    /// <summary>Puts back what the slot showed before it was tried on.</summary>
+    public void RevertTryOn(int slot)
+    {
+        if (slot < 2)
+        {
+            if (_weaponTryOn.Remove(slot)) RebuildForTryOn(CurrentArmorTryOns());
+            return;
+        }
+        if (_charaView == null || !IsReady || !_tryOnOriginals.TryGetValue(slot, out var o)) return;
+        // the game puts the item back (a few frames later); the exact original model (mods/Glamourer) replaces it the
+        // same frame the game's change lands. Loading the model without SetItemSlotData left the slot empty (tested).
+        var hasModel = _tryOnModelOriginals.Remove(slot, out var model);
+        _log.Information($"[Gearlight] Provador: desfazer slot {slot}: modelo original {model.Id}/{model.Variant}.");
+        _tryOnOriginals.Remove(slot);
+        _tryOnSlots.Remove(slot);
+        _triedItems.Remove(slot);
+        if (hasModel && model.Id == 0 && _reloadCurrent != null)
+        {
+            // the stage showed no model there (a Glamourer design leaving the legs empty under a full-body outfit):
+            // an empty model loaded by hand never sticks (the game swaps it, tested), only a rebuild gets it right
+            RebuildForTryOn(CurrentArmorTryOns());
+            return;
+        }
+        _charaView->SetItemSlotData((byte)slot, o.ItemId % 1_000_000, o.Stain0Id, o.Stain1Id, o.GlamourItemId % 1_000_000, o.ApplyCompanyCrest);
+        if (hasModel) _pendingModels[ArmorModelIndex(slot)] = new PendingModel { Armor = model };
+    }
+
+    public void RevertAllTryOn()
+    {
+        if (_weaponTryOn.Count > 0)
+        {
+            // one rebuild without the weapons drops every tried piece at once
+            _weaponTryOn.Clear();
+            RebuildForTryOn(new List<(int, uint, byte, byte, uint)>());
+            _reapplyTryOns = null;
+            return;
+        }
+        foreach (var slot in _tryOnSlots.ToArray()) RevertTryOn(slot);
+    }
+
+    /// <summary>What the stage shows in an equipment slot (0..13) right now; null when the stage isn't ready.</summary>
+    public CharaViewItem? GetStageItem(int slot)
+        => _charaView != null && IsReady && slot is >= 0 and <= 13 ? ItemForSlot(slot) : null;
 
     public void PreviewDye(int slot, uint displayItemId, byte stain0, byte stain1)
     {

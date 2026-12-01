@@ -45,7 +45,9 @@ public sealed partial class ArmoryWindow
         {
             var text = TruncateText(label.ToUpperInvariant(), max.X - arrowW - textX - 6f, "...");
             var ts = ImGui.CalcTextSize(text);
-            dl.AddText(new Vector2(MathF.Round(textX), MathF.Round(pos.Y + (height - ts.Y) * 0.5f)), ImGui.ColorConvertFloat4ToU32(ColIvory), text);
+            var tp = new Vector2(MathF.Round(textX), MathF.Round(pos.Y + (height - ts.Y) * 0.5f));
+            dl.AddText(tp, ImGui.ColorConvertFloat4ToU32(ColIvory), text);
+            if (text != label.ToUpperInvariant()) ShowFullTextOnHover(tp, ts, label);
         }
         var ac = new Vector2(max.X - arrowW * 0.75f, pos.Y + height * 0.5f);
         dl.AddTriangleFilled(ac + new Vector2(-4f, -2f) * uiScale, ac + new Vector2(4f, -2f) * uiScale, ac + new Vector2(0f, 3f) * uiScale,

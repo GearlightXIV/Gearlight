@@ -78,6 +78,16 @@ public class Configuration : IPluginConfiguration
     // Native CharaView supersampling (1.0 = off, 1.5 = 864x1440, 2.0 = 1152x1920). See Rendering/CharaViewSupersampler.cs.
     public float CharaViewSupersampleScale { get; set; } = 2.0f;
     public bool AutoTurntable { get; set; } = false;
+    public int TurntableSecondsPerTurn { get; set; } = 20;
+    public bool TurntableReverse { get; set; } = false;
+    // Try On wardrobe: looks put together on the stage (any item, owned or not)
+    public List<WardrobeLook> WardrobeLooks { get; set; } = new();
+    // opt-in: ask Garland Tools where an item drops (dungeon loot isn't in the game files); off = no network for this
+    public bool FetchOnlineItemSources { get; set; } = false;
+    // bottom pose strip (pose picker, play/pause, gaze, camera, photo): eye toggle beside it hides it
+    public bool ShowPoseStrip { get; set; } = true;
+    // Jobs list: one row per job; the gearset shown for a job with several (right-click picks), by ClassJob id
+    public Dictionary<uint, int> GearsetChoiceByJob { get; set; } = new();
     public bool PauseAnimation { get; set; } = false;
     public bool DoubleClickToEquip { get; set; } = true;
     public string UiLanguage { get; set; } = "en"; // Localization/<code>.json; "pt-BR" = source texts
@@ -145,4 +155,22 @@ public class Configuration : IPluginConfiguration
     {
         Plugin.PluginInterface.SavePluginConfig(this);
     }
+}
+
+/// <summary>A look saved from the Try On wardrobe: what the stage showed in each equipment slot.</summary>
+[Serializable]
+public sealed class WardrobeLook
+{
+    public string Name { get; set; } = string.Empty;
+    public List<WardrobePiece> Pieces { get; set; } = new();
+}
+
+[Serializable]
+public sealed class WardrobePiece
+{
+    public int Slot { get; set; }
+    public uint ItemId { get; set; }
+    public uint GlamourId { get; set; }
+    public byte Stain0 { get; set; }
+    public byte Stain1 { get; set; }
 }

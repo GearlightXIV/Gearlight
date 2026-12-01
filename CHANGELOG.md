@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.23
+
+- New: Try On (left menu). The gear slots around your character turn blank: click one to browse every item of the game for that slot (search, filters for owned / dyeable / your job, sorting) and see it on your character just by hovering it; click to keep it. Right-click a slot to dye it or undo it. Save whole looks and put them back on later. Leaving Try On (Exit, ESC or closing the window) puts your real look back.
+- Try On shows where each item comes from: crafted (class and level), vendors, exchange shops (tomestones, scrips, gems...), Grand Company, quests and achievements, plus whether you already own it. Optional "Find drops online" (off by default) asks Garland Tools for dungeon drops and Teamcraft's public data for Mog Station items; right-click any item to open it on Garland Tools or Teamcraft.
+- New: Cleanup (left menu). Shows how full each Armoury Chest page is and lists the pieces no gearset uses: outdated, for jobs without a gearset, or better than what a gearset wears. Icons mark pieces that can go to the Armoire, have materia or are duplicates; Discard uses the game's own discard, with its confirmation.
+- Jobs list: one row per job. Jobs with several gearsets (ultimate, daily...) show a count; right-click picks which one, and the choice is remembered.
+- Auto turntable: adjustable speed and direction, pauses while you drag the camera, and returns to your angle when turned off.
+- Hide button for the bottom pose bar, like the HP/MP one.
+- The Classes panel blurs the stage behind it and hides the HUD, HP/MP and pose bars.
+- Hovering the FC tag shows the Free Company's full name; any text cut with "…" shows in full when hovered.
+- Visual polish: icon buttons share one style and are sharper, small icons are pixel-crisp, Gearlight's text uses the game's Axis font, HP/MP numbers match the item level row, job names are capitalised properly ("Dark Knight"), the gearset name isn't repeated when it's just the job's name, and the window scales down better when made small.
+
 ## 0.1.22
 
 - Materia extraction no longer opens and closes the game's extraction window in a loop when it is slow to appear.

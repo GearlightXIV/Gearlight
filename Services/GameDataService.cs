@@ -5,6 +5,7 @@ using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Info;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
@@ -66,6 +67,29 @@ public sealed record MateriaInfo(string Name, string StatName, int Value, bool I
 public sealed record StatLine(string Name, int Value);
 
 public sealed record StainOption(byte Id, string Name, Vector4 Color, byte Shade, byte SubOrder);
+
+public enum CleanupKind
+{
+    Outdated,   // every gearset that could wear it has something at least as good in that slot
+    Upgrade,    // better than what some gearset wears there (keep it!)
+    NoGearset,  // no gearset for any job that can wear it
+}
+
+/// <summary>A piece in the Armoury Chest / inventory that no gearset uses.</summary>
+public sealed record CleanupItem(
+    InventoryType Container, int ContainerSlot, uint ItemId, bool Hq, string Name, uint Icon, byte Rarity,
+    int ItemLevel, int EquipSlot, int MateriaCount, bool ArmoireEligible, bool Duplicate, CleanupKind Kind, string Reason);
+
+/// <summary>How full one Armoury Chest page is (EquipSlot = CharaView slot of that page).</summary>
+public sealed record ArmouryPage(InventoryType Type, int EquipSlot, int Used, int Size);
+
+public sealed record CleanupReport(List<CleanupItem> Items, List<ArmouryPage> Pages, int InGearsets);
+
+/// <summary>Any wearable item of the game, for the Try On wardrobe (Slot = CharaView equipment slot 0..12).</summary>
+public sealed record WardrobeItem(uint Id, string Name, uint Icon, int Slot, uint ClassJobCategory, byte EquipRestriction, int ItemLevel, int DyeCount, byte Rarity)
+{
+    public string NameLower { get; } = Name.ToLowerInvariant();
+}
 
 /// <summary>A piece in the inventory / Armoury Chest that can go into an equipment slot.</summary>
 public sealed record EquipCandidate(InventoryType Container, int Slot, uint ItemId, bool IsHq, string Name, uint IconId,
@@ -659,7 +683,7 @@ public sealed class GameDataService
                 _ => row.PrimaryStat == 2 ? JobOverviewGroup.Ranged : JobOverviewGroup.Caster,
             };
             var exp = GetJobExpInfo(id);
-            list.Add(new JobOverviewEntry(id, Capitalize(row.Name.ExtractText()), row.Abbreviation.ExtractText().ToUpperInvariant(),
+            list.Add(new JobOverviewEntry(id, CapitalizeJob(row.Name.ExtractText()), row.Abbreviation.ExtractText().ToUpperInvariant(),
                 GetJobIconId(id), group, exp?.Level ?? 0, exp));
         }
         return list;
@@ -708,6 +732,50 @@ public sealed class GameDataService
     /// the last opened retainer, Glamour Dresser and Armoire. Saddlebag / retainer / dresser are only known after the
     /// game loaded them this session (opened once). Cached for a second. Main thread.
     /// </summary>
+    private HashSet<uint>? _ownedIds;
+    private DateTime _ownedIdsAt = DateTime.MinValue;
+
+    /// <summary>
+    /// Every item id the player has anywhere <see cref="FindItemLocations"/> looks (containers, Glamour Dresser,
+    /// Armoire), in one pass — for filtering thousands of items at once. Cached for 2 s. Main thread.
+    /// </summary>
+    public unsafe HashSet<uint> GetOwnedItemIds()
+    {
+        if (_ownedIds != null && DateTime.UtcNow - _ownedIdsAt < TimeSpan.FromSeconds(2)) return _ownedIds;
+        var set = new HashSet<uint>();
+        try
+        {
+            var inv = InventoryManager.Instance();
+            if (inv != null)
+                foreach (var (type, _) in OwnedContainers)
+                {
+                    var c = inv->GetInventoryContainer(type);
+                    if (c == null || !c->IsLoaded) continue;
+                    for (var i = 0; i < c->Size; i++)
+                    {
+                        var slot = c->GetInventorySlot(i);
+                        if (slot != null && slot->ItemId != 0) set.Add(slot->ItemId % 1_000_000);
+                    }
+                }
+            var mirage = MirageManager.Instance();
+            if (mirage != null)
+                foreach (var id in mirage->PrismBoxItemIds)
+                    if (id != 0) set.Add(id % 500_000);
+            EnsureCabinetMap();
+            var ui = UIState.Instance();
+            if (ui != null && ui->Cabinet.IsCabinetLoaded())
+                foreach (var (item, cabinetId) in _cabinetByItem!)
+                    if (ui->Cabinet.IsItemInCabinet(cabinetId)) set.Add(item);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Owned item scan failed.");
+        }
+        _ownedIds = set;
+        _ownedIdsAt = DateTime.UtcNow;
+        return set;
+    }
+
     public unsafe List<string> FindItemLocations(uint itemId)
     {
         if (DateTime.UtcNow - _locationCacheAt > TimeSpan.FromSeconds(1))
@@ -754,16 +822,9 @@ public sealed class GameDataService
                         break;
                     }
 
-            if (_cabinetByItem == null)
-            {
-                _cabinetByItem = new Dictionary<uint, uint>();
-                var cabinet = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Cabinet>();
-                if (cabinet != null)
-                    foreach (var row in cabinet)
-                        if (row.Item.RowId != 0) _cabinetByItem[row.Item.RowId] = row.RowId;
-            }
+            EnsureCabinetMap();
             var ui = UIState.Instance();
-            if (ui != null && _cabinetByItem.TryGetValue(itemId, out var cabinetId)
+            if (ui != null && _cabinetByItem!.TryGetValue(itemId, out var cabinetId)
                 && ui->Cabinet.IsCabinetLoaded() && ui->Cabinet.IsItemInCabinet(cabinetId))
                 Add("Armoire");
         }
@@ -774,6 +835,190 @@ public sealed class GameDataService
 
         _locationCache[itemId] = labels;
         return labels;
+    }
+
+    private void EnsureCabinetMap()
+    {
+        if (_cabinetByItem != null) return;
+        _cabinetByItem = new Dictionary<uint, uint>();
+        var cabinet = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Cabinet>();
+        if (cabinet != null)
+            foreach (var row in cabinet)
+                if (row.Item.RowId != 0) _cabinetByItem[row.Item.RowId] = row.RowId;
+    }
+
+    private static readonly (InventoryType Type, int Slot)[] ArmouryPages =
+    [
+        (InventoryType.ArmoryMainHand, 0), (InventoryType.ArmoryOffHand, 1), (InventoryType.ArmoryHead, 2),
+        (InventoryType.ArmoryBody, 3), (InventoryType.ArmoryHands, 4), (InventoryType.ArmoryLegs, 6),
+        (InventoryType.ArmoryFeets, 7), (InventoryType.ArmoryEar, 8), (InventoryType.ArmoryNeck, 9),
+        (InventoryType.ArmoryWrist, 10), (InventoryType.ArmoryRings, 11),
+    ];
+
+    /// <summary>
+    /// Armoury Chest (+ inventory) cleanup: every piece no gearset uses, sorted into outdated / upgrade / no gearset,
+    /// plus how full each Armoury page is. A gearset "uses" as many copies of an item as it holds (two identical
+    /// rings). Main thread.
+    /// </summary>
+    public unsafe CleanupReport BuildCleanupReport()
+    {
+        var items = new List<CleanupItem>();
+        var pages = new List<ArmouryPage>();
+        var inv = InventoryManager.Instance();
+        var module = RaptureGearsetModule.Instance();
+        var ps = PlayerState.Instance();
+        if (inv == null || module == null || _items == null) return new CleanupReport(items, pages, 0);
+        EnsureCabinetMap();
+
+        // gearsets: job, level and item level per slot; copies of each item they use (HQ counts as its own key)
+        var sets = new List<(byte Job, int Level, int[] Ilvl)>();
+        var used = new Dictionary<uint, int>();
+        for (var i = 0; i < 100; i++)
+        {
+            if (!module->IsValidGearset(i)) continue;
+            var e = module->GetGearset(i);
+            if (e == null || (e->Flags & RaptureGearsetModule.GearsetFlag.Exists) == 0) continue;
+            var ilvl = new int[14];
+            var counts = new Dictionary<uint, int>();
+            var gsItems = e->Items;
+            for (var s = 0; s < 14 && s < gsItems.Length; s++)
+            {
+                var raw = gsItems[s].ItemId;
+                if (raw == 0) continue;
+                counts[raw] = counts.GetValueOrDefault(raw) + 1;
+                ilvl[s] = (int)(_items.GetRowOrDefault(raw % 1_000_000)?.LevelItem.RowId ?? 0);
+            }
+            foreach (var (k, n) in counts) used[k] = Math.Max(used.GetValueOrDefault(k), n);
+            sets.Add((e->ClassJob, ps != null ? ps->GetClassJobLevel(e->ClassJob, false) : 0, ilvl));
+        }
+
+        var containers = ArmouryPages.Select(p => p.Type)
+            .Concat([InventoryType.Inventory1, InventoryType.Inventory2, InventoryType.Inventory3, InventoryType.Inventory4]);
+        var owned = new Dictionary<uint, int>();
+        var entries = new List<(InventoryType Type, int Slot, uint Key, uint BaseId, bool Hq, int Materia)>();
+        foreach (var type in containers)
+        {
+            var c = inv->GetInventoryContainer(type);
+            if (c == null || !c->IsLoaded) continue;
+            var count = 0;
+            for (var i = 0; i < c->Size; i++)
+            {
+                var it = c->GetInventorySlot(i);
+                if (it == null || it->ItemId == 0) continue;
+                count++;
+                var baseId = it->ItemId % 1_000_000;
+                var hq = it->IsHighQuality() || it->ItemId >= 1_000_000;
+                if (type is >= InventoryType.Inventory1 and <= InventoryType.Inventory4 && GetEquipSlotIndex(baseId) is < 0 or 13)
+                    continue; // only gear from the bags
+                var key = baseId + (hq ? 1_000_000u : 0u);
+                owned[key] = owned.GetValueOrDefault(key) + 1;
+                var mat = 0;
+                for (byte m = 0; m < 5; m++) if (it->GetMateriaId(m) != 0) mat++;
+                entries.Add((type, i, key, baseId, hq, mat));
+            }
+            var page = Array.FindIndex(ArmouryPages, p => p.Type == type);
+            if (page >= 0) pages.Add(new ArmouryPage(type, ArmouryPages[page].Slot, count, c->Size));
+        }
+
+        var seen = new Dictionary<uint, int>();
+        var inGearsets = 0;
+        foreach (var (type, slot, key, baseId, hq, mat) in entries)
+        {
+            seen[key] = seen.GetValueOrDefault(key) + 1;
+            if (seen[key] <= used.GetValueOrDefault(key))
+            {
+                inGearsets++;
+                continue;
+            }
+            if (_items.GetRowOrDefault(baseId) is not { } row) continue;
+            var equipSlot = GetEquipSlotIndex(baseId);
+            if (equipSlot is < 0 or 13) continue;
+            var itemIlvl = (int)row.LevelItem.RowId;
+            var levelEquip = row.LevelEquip;
+
+            // gearsets whose job can wear it, and what they have in that slot (rings: the weaker of the two)
+            CleanupKind kind;
+            string reason;
+            var wearers = sets.Where(s => IsJobInCategoryRow(row.ClassJobCategory.RowId, s.Job)).ToList();
+            if (wearers.Count == 0)
+            {
+                kind = CleanupKind.NoGearset;
+                reason = Loc.T("Nenhum gearset de um job que pode usar esta peça.");
+            }
+            else
+            {
+                int SlotIlvl(int[] il) => equipSlot is 11 or 12 ? Math.Min(il[11], il[12]) : il[equipSlot];
+                var better = wearers.Where(s => itemIlvl > SlotIlvl(s.Ilvl)).ToList();
+                if (better.Count > 0)
+                {
+                    kind = CleanupKind.Upgrade;
+                    var b = better.OrderBy(s => SlotIlvl(s.Ilvl)).First();
+                    reason = b.Level < levelEquip
+                        ? Loc.T("Melhor que o gearset de {0} (ILV {1}), quando ele chegar ao nível {2}.", JobAbbr(b.Job), SlotIlvl(b.Ilvl), levelEquip)
+                        : Loc.T("Melhor que o gearset de {0} (ILV {1} nesse slot).", JobAbbr(b.Job), SlotIlvl(b.Ilvl));
+                }
+                else
+                {
+                    kind = CleanupKind.Outdated;
+                    var jobs = string.Join(", ", wearers.Select(s => JobAbbr(s.Job)).Distinct().Take(4));
+                    reason = Loc.T("Superada: {0} já usa ILV {1}+ nesse slot.", jobs, wearers.Min(s => SlotIlvl(s.Ilvl)));
+                }
+            }
+
+            items.Add(new CleanupItem(type, slot, baseId, hq, row.Name.ExtractText(), row.Icon, row.Rarity, itemIlvl,
+                equipSlot, mat, _cabinetByItem!.ContainsKey(baseId), owned.GetValueOrDefault(key) > 1, kind, reason));
+        }
+
+        items.Sort((a, b) => a.Kind != b.Kind ? a.Kind.CompareTo(b.Kind) : a.ItemLevel.CompareTo(b.ItemLevel));
+        return new CleanupReport(items, pages, inGearsets);
+    }
+
+    /// <summary>
+    /// Full name of the local player's Free Company (the HUD shows only its tag); null when not in one or the game
+    /// hasn't loaded the FC info yet.
+    /// </summary>
+    public unsafe string? GetLocalFreeCompanyName()
+    {
+        try
+        {
+            var info = InfoModule.Instance();
+            if (info == null) return null;
+            var fc = (InfoProxyFreeCompany*)info->GetInfoProxyById(InfoProxyId.FreeCompany);
+            if (fc == null || fc->Id == 0) return null;
+            var name = fc->NameString;
+            return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string JobAbbr(byte job) => _classJobs?.GetRowOrDefault(job)?.Abbreviation.ExtractText() is { Length: > 0 } a ? a : "?";
+
+    private List<string>? _discardLabels;
+
+    /// <summary>The item context menu's "Discard" entry in the client language (Addon rows whose English text is "Discard").</summary>
+    public IReadOnlyList<string> GetDiscardMenuLabels()
+    {
+        if (_discardLabels != null) return _discardLabels;
+        _discardLabels = new List<string>();
+        try
+        {
+            var en = _dataManager.GetExcelSheet<Addon>(Dalamud.Game.ClientLanguage.English);
+            var local = _dataManager.GetExcelSheet<Addon>();
+            if (en != null && local != null)
+                foreach (var row in en)
+                    if (row.Text.ExtractText() == "Discard"
+                        && local.GetRowOrDefault(row.RowId) is { } l && l.Text.ExtractText() is { Length: > 0 } t && !_discardLabels.Contains(t))
+                        _discardLabels.Add(t);
+            _log.Information($"[Gearlight] Limpeza: rótulos de descarte = {string.Join(" | ", _discardLabels)}");
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "[Gearlight] Limpeza: rótulo de descarte não encontrado.");
+        }
+        return _discardLabels;
     }
 
     /// <summary>Raw BGRA pixels of an icon (hi-res when available), or null. Also called from a background thread (IconCutoutCache template).</summary>
@@ -922,7 +1167,7 @@ public sealed class GameDataService
                 Name: name,
                 ClassJobId: classJobId,
                 JobAbbreviation: jobAbbr.ToUpperInvariant(),
-                JobName: Capitalize(jobName),
+                JobName: CapitalizeJob(jobName),
                 JobLevel: jobLevel,
                 ItemLevel: entry->ItemLevel,
                 JobIconId: iconId,
@@ -1161,7 +1406,7 @@ public sealed class GameDataService
     public (string Name, string Abbreviation, uint IconId, JobRoleCategory Role) GetJobInfo(uint classJobId)
     {
         var row = _classJobs?.GetRowOrDefault(classJobId);
-        var name = Capitalize(row?.Name.ExtractText() ?? "Adventurer");
+        var name = CapitalizeJob(row?.Name.ExtractText() ?? "Adventurer");
         var abbr = (row?.Abbreviation.ExtractText() ?? "ADV").ToUpperInvariant();
         var role = row.HasValue ? GetRoleCategory(classJobId, row.Value.Role) : JobRoleCategory.Dps;
         return (name, abbr, GetJobIconId(classJobId), role);
@@ -1353,6 +1598,14 @@ public sealed class GameDataService
             IsMissing: isMissing);
     }
 
+    /// <summary>
+    /// A slot as the Try On mode shows it: the tried item (no materia / condition: it isn't a real piece), or an empty
+    /// slot when <paramref name="itemId"/> is 0.
+    /// </summary>
+    public GearSlotInfo BuildPreviewSlot(int slot, uint itemId, byte stain0, byte stain1)
+        => itemId == 0 ? CreateEmptySlot(slot)
+            : BuildSlotInfo(slot, itemId % 1_000_000, false, 0, stain0, stain1, new List<MateriaInfo>(), 0, 0, false);
+
     private static GearSlotInfo CreateEmptySlot(int slot) => new(
         SlotIndex: slot,
         SlotName: slot < SlotNames.Length ? Loc.T(SlotNames[slot]) : $"Slot {slot}",
@@ -1436,7 +1689,11 @@ public sealed class GameDataService
     public int GetEquipSlotIndex(uint itemId)
     {
         var cat = _items?.GetRowOrDefault(itemId % 1_000_000)?.EquipSlotCategory.ValueNullable;
-        if (cat is not { } c) return -1;
+        return cat is { } c ? SlotFromCategory(c) : -1;
+    }
+
+    private static int SlotFromCategory(EquipSlotCategory c)
+    {
         if (c.MainHand == 1) return 0;
         if (c.OffHand == 1) return 1;
         if (c.Head == 1) return 2;
@@ -1453,8 +1710,194 @@ public sealed class GameDataService
         return -1;
     }
 
+    private volatile List<WardrobeItem>? _wardrobe;
+    private Task? _wardrobeTask;
+
+    /// <summary>
+    /// Every wearable item with a model (newest first), for the Try On wardrobe. Built once on a background thread:
+    /// null until it is ready.
+    /// </summary>
+    public IReadOnlyList<WardrobeItem>? GetWardrobeIndex()
+    {
+        if (_wardrobe != null) return _wardrobe;
+        _wardrobeTask ??= Task.Run(() =>
+        {
+            var list = new List<WardrobeItem>();
+            try
+            {
+                if (_items != null)
+                    foreach (var row in _items)
+                    {
+                        if (row.ModelMain == 0) continue;
+                        if (row.EquipSlotCategory.ValueNullable is not { } cat) continue;
+                        var slot = SlotFromCategory(cat);
+                        if (slot is < 0 or 5 or 13) continue;
+                        var name = row.Name.ExtractText();
+                        if (string.IsNullOrWhiteSpace(name)) continue;
+                        list.Add(new WardrobeItem(row.RowId, name, row.Icon, slot, row.ClassJobCategory.RowId,
+                            (byte)row.EquipRestriction.RowId, (int)row.LevelItem.RowId, row.DyeCount, row.Rarity));
+                    }
+                list.Sort((a, b) => b.Id.CompareTo(a.Id));
+            }
+            catch (Exception ex)
+            {
+                _log.Warning(ex, "[Gearlight] Provador: falha ao montar a lista de itens.");
+            }
+            _wardrobe = list;
+        });
+        return null;
+    }
+
+    private volatile Dictionary<uint, List<string>>? _itemSources;
+    private Task? _itemSourcesTask;
+
+    /// <summary>
+    /// How to obtain an item, from the game's own data (localized lines): crafted (class + level), sold for gil,
+    /// exchanged in a special shop (shop + cost), achievement reward. Dungeon/raid drops and the Mog Station are not
+    /// in the game files. The shop/achievement index is built once on a background thread: null until it is ready.
+    /// </summary>
+    public List<string>? GetItemSources(uint itemId)
+    {
+        itemId %= 1_000_000;
+        var index = _itemSources;
+        if (index == null)
+        {
+            _itemSourcesTask ??= Task.Run(BuildItemSources);
+            return null;
+        }
+        var list = new List<string>();
+
+        // crafted: RecipeLookup row = item id
+        var lookup = _dataManager.GetExcelSheet<RecipeLookup>()?.GetRowOrDefault(itemId);
+        if (lookup is { } rl)
+        {
+            foreach (var (abbr, rec) in new[] { ("CRP", rl.CRP), ("BSM", rl.BSM), ("ARM", rl.ARM), ("GSM", rl.GSM),
+                         ("LTW", rl.LTW), ("WVR", rl.WVR), ("ALC", rl.ALC), ("CUL", rl.CUL) })
+            {
+                if (rec.RowId == 0 || rec.ValueNullable is not { } r) continue;
+                var lv = r.RecipeLevelTable.ValueNullable?.ClassJobLevel ?? 0;
+                list.Add(Loc.T("Craft: {0} nível {1}", abbr, lv));
+            }
+        }
+        if (index.TryGetValue(itemId, out var more)) list.AddRange(more);
+        return list;
+    }
+
+    private void BuildItemSources()
+    {
+        var map = new Dictionary<uint, List<string>>();
+        void Add(uint item, string line)
+        {
+            if (item == 0) return;
+            if (!map.TryGetValue(item, out var l)) map[item] = l = new List<string>();
+            if (!l.Contains(line) && l.Count < 6) l.Add(line);
+        }
+        try
+        {
+            // gil vendors
+            var gil = _dataManager.GetSubrowExcelSheet<GilShopItem>();
+            if (gil != null)
+                foreach (var row in gil)
+                    foreach (var sub in row)
+                    {
+                        var id = sub.Item.RowId;
+                        if (id == 0 || _items?.GetRowOrDefault(id) is not { } it) continue;
+                        Add(id, Loc.T("Vendedor: {0} gil", it.PriceMid.ToString("N0")));
+                    }
+
+            // special shops (tomestones, scrips, gems, seals...): shop name + cost
+            var tomestoneItems = new Dictionary<uint, uint>(); // Tomestones row -> tomestone item
+            var tsi = _dataManager.GetExcelSheet<TomestonesItem>();
+            if (tsi != null)
+                foreach (var t in tsi)
+                    if (t.Tomestones.RowId != 0 && t.Item.RowId != 0) tomestoneItems[t.Tomestones.RowId] = t.Item.RowId;
+
+            var shops = _dataManager.GetExcelSheet<SpecialShop>();
+            if (shops != null)
+                foreach (var shop in shops)
+                {
+                    var shopName = shop.Name.ExtractText().Trim();
+                    foreach (var entry in shop.Item)
+                    {
+                        string? cost = null;
+                        foreach (var c in entry.ItemCosts)
+                        {
+                            if (c.CurrencyCost == 0 || c.ItemCost.RowId == 0) continue;
+                            var costId = c.ItemCost.RowId;
+                            if (shop.UseCurrencyType == 16 && costId < 100 && tomestoneItems.TryGetValue(costId, out var tid)) costId = tid;
+                            var costName = _items?.GetRowOrDefault(costId)?.Name.ExtractText();
+                            if (string.IsNullOrWhiteSpace(costName)) continue;
+                            cost = $"{c.CurrencyCost:N0} {costName}";
+                            break;
+                        }
+                        foreach (var r in entry.ReceiveItems)
+                        {
+                            if (r.Item.RowId == 0) continue;
+                            var line = cost != null
+                                ? (shopName.Length > 0 ? Loc.T("Troca: {0} ({1})", cost, shopName) : Loc.T("Troca: {0}", cost))
+                                : Loc.T("Loja: {0}", shopName.Length > 0 ? shopName : "?");
+                            Add(r.Item.RowId, line);
+                        }
+                    }
+                }
+
+            // Grand Company seal shops
+            var gc = _dataManager.GetSubrowExcelSheet<GCScripShopItem>();
+            if (gc != null)
+                foreach (var row in gc)
+                    foreach (var sub in row)
+                        if (sub.Item.RowId != 0 && sub.CostGCSeals > 0)
+                            Add(sub.Item.RowId, Loc.T("Grand Company: {0} selos", sub.CostGCSeals.ToString("N0")));
+
+            // quest rewards (fixed and optional)
+            var quests = _dataManager.GetExcelSheet<Quest>();
+            if (quests != null)
+                foreach (var q in quests)
+                {
+                    string? qName = null;
+                    foreach (var r in q.Reward)
+                        if (r.RowId != 0 && r.Is<Item>())
+                            Add(r.RowId, Loc.T("Quest: {0}", qName ??= q.Name.ExtractText()));
+                    foreach (var r in q.OptionalItemReward)
+                        if (r.RowId != 0)
+                            Add(r.RowId, Loc.T("Quest: {0}", qName ??= q.Name.ExtractText()));
+                }
+
+            // achievement rewards
+            var ach = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Achievement>();
+            if (ach != null)
+                foreach (var a in ach)
+                    if (a.Item.RowId != 0)
+                        Add(a.Item.RowId, Loc.T("Conquista: {0}", a.Name.ExtractText()));
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "[Gearlight] Provador: falha ao montar as origens dos itens.");
+        }
+        _itemSources = map;
+    }
+
+    /// <summary>Local player's sex from the customize data (0 = male, 1 = female); null when unknown.</summary>
+    public byte? GetLocalSex()
+    {
+        if (_objectTable.LocalPlayer is not { } pc) return null;
+        var c = pc.Customize;
+        return c.Length > 1 ? c[1] : null;
+    }
+
+    /// <summary>Items restricted to one sex (EquipRestriction 2 = male, 3 = female); race-specific rows are not filtered.</summary>
+    public static bool FitsSex(byte equipRestriction, byte? sex) => equipRestriction switch
+    {
+        2 => sex != 1,
+        3 => sex != 0,
+        _ => true,
+    };
+
     /// <summary>Main model of an item (armor: id = low 16 bits, variant = next 8 bits); 0 if unknown.</summary>
     public ulong GetItemModelMain(uint itemId) => _items?.GetRowOrDefault(itemId % 1_000_000)?.ModelMain ?? 0;
+
+    /// <summary>Secondary model (weapons: the off-hand part of a two-part weapon, e.g. a bow's quiver); 0 if none.</summary>
+    public ulong GetItemModelSub(uint itemId) => _items?.GetRowOrDefault(itemId % 1_000_000)?.ModelSub ?? 0;
 
     private static InventoryType? ArmouryFor(int equipSlot) => equipSlot switch
     {
@@ -1555,7 +1998,7 @@ public sealed class GameDataService
                 {
                     var it = c->GetInventorySlot(i);
                     if (it != null && it->ItemId % 1_000_000 == crystal)
-                        return (job.RowId, Capitalize(job.Name.ExtractText()), type, i);
+                        return (job.RowId, CapitalizeJob(job.Name.ExtractText()), type, i);
                 }
             }
         }
@@ -1756,7 +2199,7 @@ public sealed class GameDataService
 
         var jobRow = _playerState.ClassJob.ValueNullable;
         var jobId = jobRow?.RowId ?? ps->CurrentClassJobId;
-        var jobName = Capitalize(jobRow?.Name.ExtractText() ?? "Adventurer");
+        var jobName = CapitalizeJob(jobRow?.Name.ExtractText() ?? "Adventurer");
         var jobAbbr = (jobRow?.Abbreviation.ExtractText() ?? "ADV").ToUpperInvariant();
         var worldName = _playerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? "";
 
@@ -2202,6 +2645,17 @@ public sealed class GameDataService
     {
         if (string.IsNullOrWhiteSpace(s)) return s;
         return char.ToUpperInvariant(s[0]) + s[1..];
+    }
+
+    /// <summary>Job names: every word starts uppercase (the game's English names are lowercase: "dark knight").</summary>
+    private static string CapitalizeJob(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return s;
+        var chars = s.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+            if (i == 0 || chars[i - 1] == ' ' || chars[i - 1] == '-')
+                chars[i] = char.ToUpperInvariant(chars[i]);
+        return new string(chars);
     }
 
     public unsafe PlayerProfileInfo? GetPlayerProfileInfo()

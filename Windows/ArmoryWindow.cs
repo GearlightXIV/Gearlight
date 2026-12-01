@@ -37,6 +37,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         Backgrounds = 11,
         Lighting = 12,
         ClassOverview = 13, // not a drawer: the full class overview panel (left menu "CLASSES")
+        Wardrobe = 14,
+        Cleanup = 15,
     }
 
     private readonly Configuration _config;
@@ -160,7 +162,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(960, 580),
+            MinimumSize = new Vector2(1100, 620), // below this the stage, gear arcs and HUD run into each other
             MaximumSize = new Vector2(3840, 2160),
         };
         // Full-bleed borderless FF 8.0 showcase window (draggable via top drag zone or empty canvas, ESC or ✕ closes!)
@@ -211,6 +213,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (_classOverviewOpen) { _classOverviewOpen = false; return true; }
         if (_activeDrawer != OverlayDrawer.None) { _activeDrawer = OverlayDrawer.None; return true; }
         if (_jobsOpen) { _jobsOpen = false; return true; }
+        if (_tryOnMode) { ExitTryOnMode(); return true; }
         IsOpen = false;
         return true;
     }
@@ -220,6 +223,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
         _classOverviewOpen = false;
+        if (_tryOnMode) ExitTryOnMode(); // leaving Try On undoes the tried pieces
         if (_inspect != null)
         {
             _inspect = null;
@@ -288,6 +292,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         // Restore inner breathing room for all child tooltips, right-click popups, and overlays while keeping main window full-bleed
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12f, 9f));
+        // Default text in the game's Axis font instead of Dalamud's (softer, looked low-res next to the game fonts).
+        // Sized from the font Dalamud uses now, so a larger Dalamud font scale keeps larger text. Explicit font pushes
+        // (Miedinger, Jupiter...) still win; tooltips and popups inherit this one.
+        var baseFont = _fonts.PickAxis(ImGui.GetFontSize()).Push();
         try
         {
             var dt = ImGui.GetIO().DeltaTime;
@@ -357,7 +365,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var min = ImGui.GetWindowPos();
         var size = ImGui.GetWindowSize();
         var max = min + size;
-        var uiScale = Math.Clamp(size.Y / 740f, 1.0f, 1.75f);
+        // Scale from the height AND the width (the layout is designed for ~1300x740): with the height alone a narrow
+        // window kept full-size elements and they piled up. A little below 1 on small windows; not lower, or text
+        // would be drawn too far from the game fonts' native sizes (blurry).
+        var uiScale = Math.Clamp(MathF.Min(size.Y / 740f, size.X / 1300f), 0.9f, 1.75f);
         var dl = ImGui.GetWindowDrawList();
 
         if (!_clientState.IsLoggedIn)
@@ -379,12 +390,16 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _backdropRenderer.DrawOuterAtmosphere(dl, min, max, _config.Theme);
         var stageAspect = size.X / Math.Max(1f, size.Y);
         _stageRenderer.SetStageAspectRatio(stageAspect);
+        _stageLayers.Clear();
 
         if (_stageRenderer.ExpectsSplitHeroColumn)
         {
             if (_stageRenderer.FullBackgroundWrap is { } fullBgWrap)
+            {
                 dl.AddImageRounded(fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
                     StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+                _stageLayers.Add((fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One));
+            }
 
             if (_stageRenderer.UsesSplitHeroColumn && _stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
             {
@@ -403,6 +418,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                         StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
                 else
                     dl.AddImage(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1);
+                _stageLayers.Add((texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
             }
             else
             {
@@ -423,6 +439,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 featherHorizontalEdges: false);
             dl.AddImageRounded(texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, 0xFFFFFFFF,
                 StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+            _stageLayers.Add((texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
         }
         else
         {
@@ -431,6 +448,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 : _stageRenderer.StatusText;
             if (!_stageRenderer.HoldingForPause) DrawCenteredMessage(dl, min, size, msg);
         }
+
+        // full-screen panels (CLASSES): blur the stage itself, before the menu / HUD are drawn over it
+        if (_classOverviewOpen) DrawStageBlur(dl, min, max, MathF.Round(14f * uiScale));
 
         // === LAYER 2: ATMOSPHERIC SCRIMS + BOKEH STARDUST ===
         var stageCenter = new Vector2(min.X + size.X * 0.50f, min.Y + size.Y * 0.44f);
@@ -494,11 +514,14 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // === LAYER 6: 12 CURVED RADIAL FROSTED-GLASS GEAR SLOTS FLANKING THE 3D HERO ===
         if (selectedGearset != null)
         {
-            DrawFf80RadialGearArcs(dl, min, size, stageCenter, gearRingR, selectedGearset, stageBis, uiScale);
+            // Try On mode: the slots show the tried pieces only (blank until one is picked)
+            DrawFf80RadialGearArcs(dl, min, size, stageCenter, gearRingR,
+                _tryOnMode ? BuildTryOnGearset(selectedGearset) : selectedGearset, _tryOnMode ? null : stageBis, uiScale);
         }
 
         // === LAYER 7: BORDERLESS HERO IDENTITY ===
-        if (selectedGearset != null && _activeDrawer == OverlayDrawer.None)
+        // (hidden in Try On mode and behind the CLASSES panel: nothing there is used then)
+        if (selectedGearset != null && _activeDrawer == OverlayDrawer.None && !_tryOnMode && !_classOverviewOpen)
         {
             DrawFf80RightColumnHud(dl, min, max, selectedGearset, stageBis, uiScale);
         }
@@ -512,7 +535,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             var trackRight = max.X - 76f * MathF.Min(uiScale, 1.35f);
 
             _expTrackTop = 0f;
-            if (_inspect == null && expInfo != null && expInfo.CanGainExp)
+            if (_inspect == null && !_classOverviewOpen && expInfo != null && expInfo.CanGainExp)
             {
                 _expTrackTop = trackY - MathF.Round(20f * MathF.Min(uiScale, 1.2f)); // "EXP LV n" label sits above the line
                 _backdropRenderer.DrawFf80BottomExpTrack(dl, trackLeft, trackRight, trackY, expInfo, uiScale);
@@ -528,7 +551,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 }
             }
 
-            if (_inspect == null) DrawMinimalBottomPoseStrip(dl, min, max, size, selectedGearset, uiScale);
+            if (_inspect == null && !_classOverviewOpen) DrawMinimalBottomPoseStrip(dl, min, max, size, selectedGearset, uiScale);
             else DrawTryOnBackIcon(dl, min, size, selectedGearset, uiScale);
         }
 
@@ -567,6 +590,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
         finally
         {
+            baseFont.Dispose();
             ImGui.PopStyleVar();
         }
     }
@@ -624,6 +648,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             (OverlayDrawer.Jobs, "JOBS", _gearsets.Count),
             (OverlayDrawer.ClassOverview, Loc.T("CLASSES"), -1),
             (OverlayDrawer.Plates, "GLAMOUR", -1),
+            (OverlayDrawer.Wardrobe, Loc.T("PROVADOR"), -1),
+            (OverlayDrawer.Cleanup, Loc.T("LIMPEZA"), -1),
             (OverlayDrawer.Stats, "STATUS", -1),
             (OverlayDrawer.Profile, Loc.T("PERFIL"), -1),
         ];
@@ -640,6 +666,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 {
                     OverlayDrawer.Jobs => _jobsOpen,
                     OverlayDrawer.ClassOverview => _classOverviewOpen,
+                    OverlayDrawer.Wardrobe => _tryOnMode, // not a drawer: toggles the Try On mode on the stage
                     _ => _activeDrawer == drawer,
                 };
                 var pos = startPos + new Vector2(0f, i * rowStep);
@@ -652,14 +679,22 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 if (clicked)
                 {
-                    if (drawer == OverlayDrawer.ClassOverview)
+                    if (drawer == OverlayDrawer.Wardrobe)
+                    {
+                        if (_tryOnMode) ExitTryOnMode();
+                        else EnterTryOnMode();
+                    }
+                    else if (drawer == OverlayDrawer.ClassOverview)
                     {
                         // the overview takes the whole stage: close the drawers around it
+                        if (!active && _tryOnMode) ExitTryOnMode();
                         _classOverviewOpen = !_classOverviewOpen;
                         if (_classOverviewOpen) { _jobsOpen = false; _activeDrawer = OverlayDrawer.None; }
                     }
                     else
                     {
+                        // another menu entry leaves Try On (only one of them is active at a time)
+                        if (!active && _tryOnMode) ExitTryOnMode();
                         _classOverviewOpen = false;
                         if (drawer == OverlayDrawer.Jobs) _jobsOpen = !_jobsOpen; // Jobs stays open beside the others
                         else _activeDrawer = active ? OverlayDrawer.None : drawer;
@@ -770,6 +805,14 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var inspecting = _inspect != null;
         var charName = _inspect?.Name ?? _currentStats?.Name ?? _currentProfile?.Name ?? Loc.T("Aventureiro");
 
+        // the HP/MP bars (top centre) the identity block must not run into
+        var heroAvoidX = float.MinValue;
+        var heroAvoidBottom = 0f;
+        if (!inspecting && !_tryOnMode && selectedGearset.IsEquipped && _config.ShowVitals && _gameData.GetLocalVitals() is { MaxHp: > 0 } v0)
+        {
+            heroAvoidX = min.X + (max.X - min.X) * 0.5f + ((v0.MaxRes > 0 ? 364f : 160f) * 0.5f + 48f) * uiScale; // + eye toggle
+            heroAvoidBottom = min.Y + 28f * uiScale + 32f * uiScale;
+        }
         _backdropRenderer.DrawFf80TopRightHero(
             dl, topRight,
             charName,
@@ -785,12 +828,20 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             selectedGearset.ItemLevel,
             bisText,
             bis != null && bis.TotalItems > 0 && bis.ItemsMatched >= bis.TotalItems,
-            ilvHovered && !inspecting);
+            ilvHovered && !inspecting,
+            heroAvoidX,
+            heroAvoidBottom);
+
+        // hovering the «FC tag»: the Free Company's full name (only known for the local player)
+        if (!inspecting && _backdropRenderer.LastFcTagRect is { } fcRect && ImGui.IsMouseHoveringRect(fcRect.Min, fcRect.Max)
+            && _gameData.GetLocalFreeCompanyName() is { } fcName)
+            ImGui.SetTooltip(fcName);
 
         // Live HP/MP centred at the top of the stage — only for the worn gear (a previewed gearset would have
         // different numbers) and never while inspecting someone else.
         _vitalsBottom = 0f;
-        if (!inspecting && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals && vitals.MaxHp > 0)
+        // (hidden in Try On mode: its bar takes that spot)
+        if (!inspecting && !_tryOnMode && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals && vitals.MaxHp > 0)
         {
             var vCx = min.X + (max.X - min.X) * 0.5f;
             var vTop = min.Y + 28f * uiScale;
@@ -977,13 +1028,11 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 StageBackdropRenderer.DrawDiamondFilled(dl, c, r + 1f, ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.6f)));
                 StageBackdropRenderer.DrawDiamondFilled(dl, c, r, ImGui.ColorConvertFloat4ToU32(MateriaColor(m.StatName)));
                 if (m.IsOvermeld)
-                    dl.AddQuad(c + new Vector2(0, -r - 1.5f), c + new Vector2(r + 1.5f, 0), c + new Vector2(0, r + 1.5f), c + new Vector2(-r - 1.5f, 0),
-                        ImGui.ColorConvertFloat4ToU32(ColGold), 1f);
+                    PixelGlyphs.DiamondOutline(dl, c, r + 2f, ImGui.ColorConvertFloat4ToU32(ColGold));
             }
             else
             {
-                dl.AddQuad(c + new Vector2(0, -r), c + new Vector2(r, 0), c + new Vector2(0, r), c + new Vector2(-r, 0),
-                    ImGui.ColorConvertFloat4ToU32(new Vector4(0.94f, 0.95f, 0.98f, 0.55f)), 1f);
+                PixelGlyphs.DiamondOutline(dl, c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.94f, 0.95f, 0.98f, 0.55f)));
             }
         }
 
@@ -1107,19 +1156,40 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         ImGui.SetCursorScreenPos(capMin);
         var slotClicked = ImGui.InvisibleButton($"##radSlot_{slot.SlotIndex}", capSize);
         var hovered = ImGui.IsItemHovered();
-        // left click: swap the piece (worn gear only; previews and inspected players aren't yours to change)
-        if (slotClicked && isEquipped && _inspect == null && slot.SlotIndex != 13)
+        if (_tryOnMode)
         {
-            _equipPickerSlot = slot.SlotIndex;
-            _equipPickerCandidates = null;
-            ImGui.OpenPopup("##EquipPicker");
+            // Try On mode: left click lists every item for this slot, right click dyes / undoes the tried piece
+            if (slotClicked || (_openPickerNextFrame && _wardrobePickerSlot == slot.SlotIndex))
+            {
+                _openPickerNextFrame = false;
+                _wardrobePickerSlot = slot.SlotIndex;
+                _wardrobePickerSearch = string.Empty;
+                ImGui.OpenPopup("##WardrobePicker");
+            }
+            if (_wardrobePickerSlot == slot.SlotIndex)
+                DrawWardrobePicker(slot.SlotIndex, gearset.ClassJobId, uiScale, capMin, capMin + capSize, isLeftSide);
+            if (ImGui.BeginPopupContextItem($"##radCtx_{slot.SlotIndex}"))
+            {
+                DrawTryOnSlotMenu(slot);
+                ImGui.EndPopup();
+            }
         }
-        if (_equipPickerSlot == slot.SlotIndex) DrawEquipPicker(slot, gearset, bisComp, uiScale, capMin, capMin + capSize, isLeftSide);
-
-        if (slot.ItemId > 0 && ImGui.BeginPopupContextItem($"##radCtx_{slot.SlotIndex}"))
+        else
         {
-            DrawItemContextMenuContents(slot, gearset, isEquipped);
-            ImGui.EndPopup();
+            // left click: swap the piece (worn gear only; previews and inspected players aren't yours to change)
+            if (slotClicked && isEquipped && _inspect == null && slot.SlotIndex != 13)
+            {
+                _equipPickerSlot = slot.SlotIndex;
+                _equipPickerCandidates = null;
+                ImGui.OpenPopup("##EquipPicker");
+            }
+            if (_equipPickerSlot == slot.SlotIndex) DrawEquipPicker(slot, gearset, bisComp, uiScale, capMin, capMin + capSize, isLeftSide);
+
+            if (slot.ItemId > 0 && ImGui.BeginPopupContextItem($"##radCtx_{slot.SlotIndex}"))
+            {
+                DrawItemContextMenuContents(slot, gearset, isEquipped);
+                ImGui.EndPopup();
+            }
         }
 
         // 1. Hairline glowing white/gold connector line + diamond anchor pointing toward the 3D Hero!
@@ -1194,7 +1264,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, midY, gearset, uiScale);
             }
-            else if (slot.SlotIndex == 3)
+            else if (slot.SlotIndex == 3 && !_tryOnMode)
             {
                 // Recommended Gear (game feature): equips the best inventory gear for the job you're currently on.
                 var canRecommend = gearset.IsEquipped && !_gearActions.IsBusy;
@@ -1287,7 +1357,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             dl.AddRectFilled(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(fill), 3f * uiScale);
             if (isFullBis)
                 dl.AddRect(statusMin, statusMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.48f, 0.96f, 0.62f, 0.85f)), 3f * uiScale, ImDrawFlags.None, 1.1f * uiScale);
-            var txt = slot.ItemLevel > 0 ? slot.ItemLevel.ToString() : "—";
+            // empty slot: blank in Try On, a dash otherwise (Miedinger has no "—": it drew "?")
+            var txt = slot.ItemLevel > 0 ? slot.ItemLevel.ToString() : _tryOnMode ? string.Empty : "-";
             var txtCol = isFullBis ? new Vector4(0.56f, 1f, 0.68f, 1f)
                 : isPartialBis ? new Vector4(0.58f, 0.80f, 1f, 1f)
                 : ColIvory;
@@ -1322,9 +1393,15 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             dl.AddCircleFilled(sbPt, 3.0f * uiScale, ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.94f, 0.58f, 1.0f)), 10);
         }
 
-        if (hovered && slot.ItemId > 0 && !ImGui.IsPopupOpen($"##radCtx_{slot.SlotIndex}"))
+        if (hovered && !ImGui.IsPopupOpen($"##radCtx_{slot.SlotIndex}") && !ImGui.IsPopupOpen("##WardrobePicker"))
         {
-            DrawGearSlotTooltip(slot, isEquipped, bisComp);
+            if (_tryOnMode)
+            {
+                if (slot.ItemId > 0) DrawItemSourcesTooltip(slot.ItemId, slot.ItemName);
+                else ImGui.SetTooltip(Loc.T("Clique para escolher uma peça para {0}.", WardrobeSlotName(slot.SlotIndex)));
+            }
+            else if (slot.ItemId > 0)
+                DrawGearSlotTooltip(slot, isEquipped, bisComp);
         }
     }
 
@@ -1368,6 +1445,26 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         var sMin = new Vector2(MathF.Round(min.X + (size.X - stripW) * 0.5f), max.Y - stripH - MathF.Round(14f * Math.Min(uiScale, 1.2f)));
         var sMax = sMin + new Vector2(stripW, stripH);
+
+        // hide/show eye, like the HP/MP one: right of the strip; when hidden it only shows while the mouse is there
+        {
+            var eyeSz = MathF.Round(21f * uiScale);
+            var shown = _config.ShowPoseStrip;
+            var midY = (sMin.Y + sMax.Y) * 0.5f;
+            var eyePos = shown
+                ? new Vector2(MathF.Round(sMax.X + 8f * pScale), MathF.Round(midY - eyeSz * 0.5f))
+                : new Vector2(MathF.Round((sMin.X + sMax.X - eyeSz) * 0.5f), MathF.Round(midY - eyeSz * 0.5f));
+            var m = ImGui.GetMousePos();
+            var near = m.X >= sMin.X - 12f && m.X <= sMax.X + eyeSz + 20f && m.Y >= sMin.Y - 12f && m.Y <= sMax.Y + 12f;
+            if ((shown || near) && DrawSlotMiniToggle(dl, "##poseStripToggle", eyePos, eyeSz, !shown,
+                    shown ? Loc.T("Esconder barra de pose") : Loc.T("Mostrar barra de pose"),
+                    (d, c, gs, col) => DrawEyeToggleGlyph(d, c, gs, col, !shown)))
+            {
+                _config.ShowPoseStrip = !shown;
+                _config.Save();
+            }
+            if (!shown) return;
+        }
 
         dl.AddRectFilled(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.075f, 0.60f)), radius);
         dl.AddRect(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.84f, 0.58f, 0.34f)), radius, ImDrawFlags.None, 1.0f);
@@ -1539,17 +1636,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         // Top-Right: Close Circle (✕) — where players expect it; the identity HUD sits just left of it
         var closeC = new Vector2(max.X - 30f * cScale, min.Y + 30f * cScale);
-        ImGui.SetCursorScreenPos(closeC - new Vector2(r));
-        var closeClick = ImGui.InvisibleButton("##CornerClose80", new Vector2(r * 2f));
-        var closeHov = ImGui.IsItemHovered();
-        if (closeClick) IsOpen = false;
-        if (closeHov) ImGui.SetTooltip(Loc.T("Fechar Gearlight (ESC)"));
-
-        dl.AddCircleFilled(closeC, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, closeHov ? 0.85f : 0.62f)), 32);
-        dl.AddCircle(closeC, r, ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : new Vector4(0.92f, 0.94f, 0.98f, 0.65f)), 32, 1.3f * cScale);
-        var xCol = ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : ColIvory);
-        dl.AddLine(closeC + new Vector2(-5.5f, -5.5f) * cScale, closeC + new Vector2(5.5f, 5.5f) * cScale, xCol, 1.8f * cScale);
-        dl.AddLine(closeC + new Vector2(5.5f, -5.5f) * cScale, closeC + new Vector2(-5.5f, 5.5f) * cScale, xCol, 1.8f * cScale);
+        if (DrawGlassIconButton(dl, "##CornerClose80", closeC, CornerButtonSize(cScale), false, Loc.T("Fechar Gearlight (ESC)"), DrawCloseGlyph))
+            IsOpen = false;
 
         if (_inspect != null) return; // inspecting someone: only the close button
 
@@ -1559,27 +1647,14 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         // Bottom-Right: Studio / Settings Gear Circle (⚙)
         var gearC = new Vector2(max.X - 32f * cScale, max.Y - 30f * cScale);
-        ImGui.SetCursorScreenPos(gearC - new Vector2(r));
-        var gearClick = ImGui.InvisibleButton("##CornerStudio80", new Vector2(r * 2f));
-        var gearHov = ImGui.IsItemHovered();
-        if (gearClick)
-            _activeDrawer = _activeDrawer == OverlayDrawer.Studio ? OverlayDrawer.None : OverlayDrawer.Studio;
-        if (gearHov) ImGui.SetTooltip(Loc.T("Abrir Estúdio 3D (Mapas, Luzes, Poses, AA)"));
-
         var studioOpen = _activeDrawer == OverlayDrawer.Studio;
-        dl.AddCircleFilled(gearC, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, gearHov || studioOpen ? 0.88f : 0.62f)), 32);
-        dl.AddCircle(gearC, r, ImGui.ColorConvertFloat4ToU32(gearHov || studioOpen ? ColGold : new Vector4(0.92f, 0.94f, 0.98f, 0.65f)), 32, 1.3f * cScale);
-
-        // Crisp drawn gear cog icon inside circle
-        var gCol = ImGui.ColorConvertFloat4ToU32(gearHov || studioOpen ? ColGold : ColIvory);
-        dl.AddCircle(gearC, 5.5f * cScale, gCol, 16, 1.6f * cScale);
-        for (var i = 0; i < 8; i++)
-        {
-            var a = i * (MathF.PI * 0.25f);
-            var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
-            dl.AddLine(gearC + dir * (6.0f * cScale), gearC + dir * (9.5f * cScale), gCol, 2.0f * cScale);
-        }
+        if (DrawGlassIconButton(dl, "##CornerStudio80", gearC, CornerButtonSize(cScale), studioOpen,
+                Loc.T("Abrir Estúdio 3D (Mapas, Luzes, Poses, AA)"), DrawGearGlyph))
+            _activeDrawer = studioOpen ? OverlayDrawer.None : OverlayDrawer.Studio;
     }
+
+    /// <summary>Size of the window-corner icon buttons (close, studio, galleries).</summary>
+    private static float CornerButtonSize(float cScale) => MathF.Round(30f * cScale);
 
     private (Vector2 Pos, Vector2 Size, float DScale, bool IsLeft) ComputeDrawerLayout(OverlayDrawer drawer, Vector2 min, Vector2 size, float uiScale)
     {
@@ -1587,7 +1662,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var isLeft = drawer == OverlayDrawer.Jobs;
         var drawerW = isLeft
             ? Math.Clamp(size.X * 0.24f, MathF.Round(360f * dScale), MathF.Round(440f * dScale)) // job grid + hero card
-            : drawer is OverlayDrawer.Backgrounds or OverlayDrawer.Lighting or OverlayDrawer.Plates
+            : drawer is OverlayDrawer.Backgrounds or OverlayDrawer.Lighting or OverlayDrawer.Plates or OverlayDrawer.Wardrobe or OverlayDrawer.Cleanup
                 ? Math.Clamp(size.X * 0.30f, MathF.Round(420f * dScale), MathF.Round(560f * dScale)) // thumbnail grid
                 : Math.Clamp(size.X * 0.21f, MathF.Round(325f * dScale), MathF.Round(375f * dScale));
         // Both sides start below the nav menu / close ✕ row, so left and right drawers line up and the right one
@@ -1691,6 +1766,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     case OverlayDrawer.Profile:
                         DrawProfileDrawer(dScale);
                         break;
+                    case OverlayDrawer.Cleanup:
+                        DrawCleanupDrawer(dScale);
+                        break;
                     case OverlayDrawer.Backgrounds:
                         DrawBackgroundGallery(dScale);
                         break;
@@ -1726,23 +1804,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
 
         // Far-right sleek circular close button (✕)
-        var closeR = MathF.Round(10f * dScale);
+        var closeR = MathF.Round(11f * dScale);
         var closeC = new Vector2(pos.X + availW - closeR, midY);
-        ImGui.SetCursorScreenPos(closeC - new Vector2(closeR));
-        var closeClick = ImGui.InvisibleButton("##drawerClose80", new Vector2(closeR * 2f));
-        var closeHov = ImGui.IsItemHovered();
-        if (closeClick)
+        if (DrawGlassIconButton(dl, "##drawerClose80", closeC, closeR * 2f, false, null, DrawCloseGlyph))
         {
             if (_drawingDrawer == OverlayDrawer.Jobs) _jobsOpen = false;
             else _activeDrawer = OverlayDrawer.None;
         }
-
-        dl.AddCircleFilled(closeC, closeR, ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.06f, 0.09f, closeHov ? 0.78f : 0.42f)), 24);
-        dl.AddCircle(closeC, closeR, ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : new Vector4(0.94f, 0.95f, 0.99f, 0.36f)), 24, 1.0f);
-        var xCol = ImGui.ColorConvertFloat4ToU32(closeHov ? ColGold : ColIvory);
-        var xHalf = 3.3f * dScale;
-        dl.AddLine(closeC + new Vector2(-xHalf, -xHalf), closeC + new Vector2(xHalf, xHalf), xCol, 1.3f * dScale);
-        dl.AddLine(closeC + new Vector2(xHalf, -xHalf), closeC + new Vector2(-xHalf, xHalf), xCol, 1.3f * dScale);
 
         // Optional right-aligned frosted action pill ("Atualizar") left of close circle
         if (!string.IsNullOrEmpty(actionLabel))
@@ -1856,8 +1924,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var maxTextW = Math.Max(16f, size.X - 10f * dScale);
         var display = TruncateText(label, maxTextW);
         var ts = ImGui.CalcTextSize(display);
-        dl.AddText(new Vector2(pos.X + (size.X - ts.X) * 0.5f, pos.Y + (size.Y - ts.Y) * 0.5f),
-            ImGui.ColorConvertFloat4ToU32(fg), display);
+        var tp = new Vector2(pos.X + (size.X - ts.X) * 0.5f, pos.Y + (size.Y - ts.Y) * 0.5f);
+        dl.AddText(tp, ImGui.ColorConvertFloat4ToU32(fg), display);
+        if (display != label) ShowFullTextOnHover(tp, ts, label);
 
         return clicked;
     }
@@ -2078,6 +2147,124 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         dl.AddLine(c + new Vector2(-dx + r, -r * 0.2f), c + new Vector2(dx - r, -r * 0.2f), col, th);
     }
 
+    /// <summary>
+    /// Every icon button of the window: a square frosted-glass button (the gear-slot mini toggle look) centred on
+    /// <paramref name="center"/>, snapped to whole pixels. <paramref name="active"/> = gold (open / on).
+    /// </summary>
+    private static bool DrawGlassIconButton(ImDrawListPtr dl, string id, Vector2 center, float size, bool active,
+        string? tooltip, Action<ImDrawListPtr, Vector2, float, uint> glyph)
+    {
+        size = MathF.Round(size);
+        var pos = new Vector2(MathF.Round(center.X - size * 0.5f), MathF.Round(center.Y - size * 0.5f));
+        var clicked = DrawSlotMiniToggle(dl, id, pos, size, active, tooltip ?? string.Empty, glyph);
+        if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        return clicked;
+    }
+
+    // Icon glyphs are drawn on the pixel grid: whole-pixel centre, whole-pixel sizes and 2 px strokes. Fractional
+    // positions and 1.3–1.4 px strokes got spread over two pixel rows by anti-aliasing and looked low-res/blurry.
+
+    /// <summary>Stroke width for a glyph in a button of <paramref name="sz"/> px: 2 px, 1 px on very small buttons.</summary>
+    private static float GlyphStroke(float sz) => sz >= 18f ? 2f : 1f;
+
+    /// <summary>Glyph centre snapped so a stroke of width <paramref name="t"/> lands on whole pixels.</summary>
+    private static Vector2 SnapGlyphCenter(Vector2 c, float t)
+        => t % 2f == 0f ? new Vector2(MathF.Round(c.X), MathF.Round(c.Y)) : new Vector2(MathF.Floor(c.X) + 0.5f, MathF.Floor(c.Y) + 0.5f);
+
+    /// <summary>✕ glyph.</summary>
+    private static void DrawCloseGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var t = GlyphStroke(sz);
+        c = SnapGlyphCenter(c, t);
+        var h = MathF.Round(sz * 0.17f);
+        dl.AddLine(c + new Vector2(-h, -h), c + new Vector2(h, h), col, t);
+        dl.AddLine(c + new Vector2(h, -h), c + new Vector2(-h, h), col, t);
+    }
+
+    /// <summary>Cog glyph (Studio 3D).</summary>
+    private static void DrawGearGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var t = GlyphStroke(sz);
+        c = SnapGlyphCenter(c, t);
+        var r = MathF.Round(sz * 0.15f);
+        dl.AddCircle(c, r, col, 32, t);
+        var r0 = r + t * 0.5f;
+        var r1 = MathF.Round(sz * 0.27f);
+        for (var i = 0; i < 8; i++)
+        {
+            var a = i * (MathF.PI * 0.25f);
+            var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            dl.AddLine(c + dir * r0, c + dir * r1, col, t);
+        }
+    }
+
+    /// <summary>Sun glyph (lighting & camera gallery).</summary>
+    private static void DrawSunGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var t = GlyphStroke(sz);
+        c = SnapGlyphCenter(c, t);
+        dl.AddCircleFilled(c, MathF.Round(sz * 0.11f), col, 32);
+        var r0 = MathF.Round(sz * 0.18f);
+        var r1 = MathF.Round(sz * 0.27f);
+        for (var i = 0; i < 8; i++)
+        {
+            var ang = i * MathF.PI * 0.25f;
+            var dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+            dl.AddLine(c + dir * r0, c + dir * r1, col, t);
+        }
+    }
+
+    /// <summary>Landscape glyph: frame, mountains and sun (background gallery).</summary>
+    private static void DrawLandscapeGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        // busier than the other glyphs (frame + mountains + sun): thinner strokes or it reads as heavy
+        var t = 1f;
+        c = new Vector2(MathF.Round(c.X), MathF.Round(c.Y));
+        var hw = MathF.Round(sz * 0.24f);
+        var hh = MathF.Round(sz * 0.18f);
+        var fMin = c - new Vector2(hw, hh);
+        var fMax = c + new Vector2(hw, hh);
+        // frame: 1 px rects stacked (AddRect puts 1 px strokes on pixel centres), so it stays sharp at 2 px
+        for (var i = 0; i < t; i++)
+            dl.AddRect(fMin + new Vector2(i), fMax - new Vector2(i), col, 2f, ImDrawFlags.None, 1f);
+        var inset = t;
+        var pts = new[]
+        {
+            new Vector2(fMin.X + inset, fMax.Y - inset), c + new Vector2(-MathF.Round(sz * 0.09f), -MathF.Round(sz * 0.03f)),
+            c + new Vector2(0f, MathF.Round(sz * 0.06f)), c + new Vector2(MathF.Round(sz * 0.09f), -MathF.Round(sz * 0.06f)),
+            new Vector2(fMax.X - inset, fMax.Y - inset),
+        };
+        dl.AddPolyline(ref pts[0], pts.Length, col, ImDrawFlags.None, 1.5f);
+        dl.AddCircleFilled(c + new Vector2(MathF.Round(sz * 0.12f), -MathF.Round(sz * 0.08f)), MathF.Max(1.2f, sz * 0.04f), col, 16);
+    }
+
+    /// <summary>Curved "undo" arrow: ~260° arc with an arrow head at its start.</summary>
+    private static void DrawUndoGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var t = GlyphStroke(sz);
+        c = SnapGlyphCenter(c, t);
+        var ar = MathF.Round(sz * 0.24f);
+        const float a0 = MathF.PI * 1.15f, a1 = MathF.PI * 2.6f;
+        dl.PathArcTo(c, ar, a0, a1, 32);
+        dl.PathStroke(col, ImDrawFlags.None, t);
+        var tip = c + new Vector2(MathF.Cos(a0), MathF.Sin(a0)) * ar;
+        var tangent = Vector2.Normalize(new Vector2(MathF.Sin(a0), -MathF.Cos(a0)));
+        var normal = new Vector2(-tangent.Y, tangent.X);
+        var head = MathF.Round(sz * 0.14f);
+        dl.AddTriangleFilled(tip + tangent * head, tip - normal * head * 0.9f, tip + normal * head * 0.9f, col);
+    }
+
+    /// <summary>Rounded-rectangle path with fixed corner segments (smooth at any size), for PathFillConvex / PathStroke.</summary>
+    private static void PathRoundedRect(ImDrawListPtr dl, Vector2 a, Vector2 b, float r)
+    {
+        const int seg = 10;
+        r = MathF.Max(0f, MathF.Min(r, MathF.Min(b.X - a.X, b.Y - a.Y) * 0.5f));
+        dl.PathArcTo(new Vector2(a.X + r, a.Y + r), r, MathF.PI, MathF.PI * 1.5f, seg);
+        dl.PathArcTo(new Vector2(b.X - r, a.Y + r), r, MathF.PI * 1.5f, MathF.PI * 2f, seg);
+        dl.PathArcTo(new Vector2(b.X - r, b.Y - r), r, 0f, MathF.PI * 0.5f, seg);
+        dl.PathArcTo(new Vector2(a.X + r, b.Y - r), r, MathF.PI * 0.5f, MathF.PI, seg);
+    }
+
     private static bool DrawSlotMiniToggle(
         ImDrawListPtr dl,
         string id,
@@ -2099,13 +2286,25 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             : hovered ? ColGlassHairlineGold : new Vector4(0.94f, 0.96f, 1.0f, 0.46f);
         var glyphCol = isActive ? ColGold : (hovered ? ColIvory : new Vector4(0.86f, 0.88f, 0.92f, 0.86f));
 
+        // Drawn as explicit paths: 1 px border on pixel centres and corners with enough segments. AddRect with a
+        // 1.3 px stroke and ImGui's automatic corner tessellation looked blurry with broken-looking corners.
+        pos = new Vector2(MathF.Round(pos.X), MathF.Round(pos.Y));
+        sz = MathF.Round(sz);
         var rounding = MathF.Round(sz * 0.24f);
-        dl.AddRectFilled(pos, pos + new Vector2(sz, sz), ImGui.ColorConvertFloat4ToU32(fill), rounding);
-        dl.AddRect(pos, pos + new Vector2(sz, sz), ImGui.ColorConvertFloat4ToU32(border), rounding, ImDrawFlags.None, hovered || isActive ? 1.3f : 1.0f);
+        PathRoundedRect(dl, pos, pos + new Vector2(sz, sz), rounding);
+        dl.PathFillConvex(ImGui.ColorConvertFloat4ToU32(fill));
+        PathRoundedRect(dl, pos + new Vector2(0.5f), pos + new Vector2(sz - 0.5f), rounding - 0.5f);
+        dl.PathStroke(ImGui.ColorConvertFloat4ToU32(border), ImDrawFlags.Closed, 1f);
+        if (hovered || isActive)
+        {
+            // emphasis: a faint second ring just inside instead of a thicker (blurry) stroke
+            PathRoundedRect(dl, pos + new Vector2(1.5f), pos + new Vector2(sz - 1.5f), MathF.Max(0f, rounding - 1.5f));
+            dl.PathStroke(ImGui.ColorConvertFloat4ToU32(border with { W = border.W * 0.35f }), ImDrawFlags.Closed, 1f);
+        }
 
         drawGlyph(dl, pos + new Vector2(sz * 0.5f, sz * 0.5f), sz, ImGui.ColorConvertFloat4ToU32(glyphCol));
 
-        if (hovered)
+        if (hovered && !string.IsNullOrEmpty(tooltip))
             ImGui.SetTooltip(tooltip);
 
         return clicked;
@@ -2198,6 +2397,60 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         return ellipsis;
     }
 
+    // Any text cut to fit (TruncateText) shows in full when hovered: use these instead of drawing a truncated string.
+
+    /// <summary>DrawList text cut to <paramref name="maxWidth"/>; hovering it shows the whole text when it was cut.</summary>
+    private static void AddTextFit(ImDrawListPtr dl, Vector2 pos, uint col, string text, float maxWidth, string ellipsis = "…")
+    {
+        var shown = TruncateText(text, maxWidth, ellipsis);
+        dl.AddText(pos, col, shown);
+        if (shown != text) ShowFullTextOnHover(pos, ImGui.CalcTextSize(shown), text);
+    }
+
+    /// <summary>ImGui.TextColored cut to <paramref name="maxWidth"/>; hovering it shows the whole text when it was cut.</summary>
+    private static void TextColoredFit(Vector4 col, string text, float maxWidth, string ellipsis = "…")
+    {
+        var shown = TruncateText(text, maxWidth, ellipsis);
+        ImGui.TextColored(col, shown);
+        if (shown != text && ImGui.IsItemHovered()) ImGui.SetTooltip(text);
+    }
+
+    /// <summary>Tooltip with <paramref name="full"/> when the mouse is over a cut text drawn at pos/size.</summary>
+    private static void ShowFullTextOnHover(Vector2 pos, Vector2 size, string full)
+    {
+        if (ImGui.IsMouseHoveringRect(pos, pos + size) && ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem))
+            ImGui.SetTooltip(full);
+    }
+
+    // The stage images drawn this frame (background + character render), for the blur behind full-screen panels.
+    private readonly List<(ImTextureID Tex, Vector2 Min, Vector2 Max, Vector2 Uv0, Vector2 Uv1)> _stageLayers = new();
+
+    /// <summary>
+    /// Blurs the stage behind a panel: the stage images drawn again at two rings of small offsets, tap k at alpha
+    /// 1/(k+1) over the sharp one, which leaves an even average of all the taps (a cheap box-ish blur on the GPU).
+    /// </summary>
+    private void DrawStageBlur(ImDrawListPtr dl, Vector2 winMin, Vector2 winMax, float radius)
+    {
+        if (_stageLayers.Count == 0 || radius < 1f) return;
+        var taps = new List<Vector2>();
+        foreach (var (r, n) in new[] { (radius * 0.5f, 8), (radius, 8) })
+            for (var i = 0; i < n; i++)
+            {
+                var a = (i + (r < radius ? 0.5f : 0f)) * MathF.Tau / n;
+                taps.Add(new Vector2(MathF.Cos(a), MathF.Sin(a)) * r);
+            }
+        dl.PushClipRect(winMin, winMax, true);
+        for (var k = 0; k < taps.Count; k++)
+        {
+            var alpha = 1f / (k + 2); // base image = tap 0 (alpha 1), already drawn
+            var col = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, alpha));
+            foreach (var (tex, lMin, lMax, uv0, uv1) in _stageLayers)
+                dl.AddImageRounded(tex, lMin + taps[k], lMax + taps[k], uv0, uv1, col,
+                    StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+        }
+        dl.PopClipRect();
+    }
+
     private static void DrawCenteredMessage(ImDrawListPtr dl, Vector2 min, Vector2 size, string text)
     {
         var ts = StageBackdropRenderer.CalcScaledTextSize(text, 15f);
@@ -2211,6 +2464,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     public void Dispose()
     {
         _gearActions.OnActionCompleted -= OnGearActionCompleted;
+        _onlineSources.Dispose();
         _fxaa.Dispose();
         _iconCutouts.Dispose();
         _stageRenderer.Dispose();

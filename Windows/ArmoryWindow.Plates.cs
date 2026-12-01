@@ -325,8 +325,7 @@ public sealed partial class ArmoryWindow
             using (_fonts.MiedingerSmall.Push())
             {
                 var mh = ImGui.GetTextLineHeight();
-                dl.AddText(new Vector2(MathF.Round(tx), MathF.Round(pos.Y + (rowH - mh) * 0.5f)), ImGui.ColorConvertFloat4ToU32(ColGoldMuted with { W = 0.9f }),
-                    TruncateText(slotName.ToUpperInvariant(), labelW - 4f, "..."));
+                AddTextFit(dl, new Vector2(MathF.Round(tx), MathF.Round(pos.Y + (rowH - mh) * 0.5f)), ImGui.ColorConvertFloat4ToU32(ColGoldMuted with { W = 0.9f }), slotName.ToUpperInvariant(), labelW - 4f, "...");
             }
 
             var dyeW = 0f;
@@ -344,9 +343,7 @@ public sealed partial class ArmoryWindow
             }
 
             var name = item?.ItemName ?? Loc.T("— Vazio —");
-            dl.AddText(new Vector2(MathF.Round(tx + labelW), MathF.Round(pos.Y + (rowH - lh) * 0.5f)),
-                ImGui.ColorConvertFloat4ToU32(item != null ? ColIvory : ColTextDim),
-                TruncateText(name, w - (tx - pos.X) - labelW - dyeW - 10f * dScale));
+            AddTextFit(dl, new Vector2(MathF.Round(tx + labelW), MathF.Round(pos.Y + (rowH - lh) * 0.5f)), ImGui.ColorConvertFloat4ToU32(item != null ? ColIvory : ColTextDim), name, w - (tx - pos.X) - labelW - dyeW - 10f * dScale);
         }
         ImGui.EndChild();
     }

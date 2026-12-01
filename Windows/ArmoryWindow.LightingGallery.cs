@@ -215,25 +215,10 @@ public sealed partial class ArmoryWindow
 
     private void DrawLightingGalleryCornerButton(ImDrawListPtr dl, Vector2 min, Vector2 max, float cScale, float r)
     {
-        var c = new Vector2(min.X + 32f * cScale, max.Y - 30f * cScale - r * 2f - 10f * cScale);
-        ImGui.SetCursorScreenPos(c - new Vector2(r));
-        var click = ImGui.InvisibleButton("##CornerLighting", new Vector2(r * 2f));
-        var hov = ImGui.IsItemHovered();
+        var size = CornerButtonSize(cScale);
+        var c = new Vector2(min.X + 32f * cScale, max.Y - 30f * cScale - size - 8f * cScale);
         var open = _activeDrawer == OverlayDrawer.Lighting;
-        if (click) _activeDrawer = open ? OverlayDrawer.None : OverlayDrawer.Lighting;
-        if (hov) ImGui.SetTooltip(Loc.T("Iluminação & câmera"));
-
-        dl.AddCircleFilled(c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, hov || open ? 0.88f : 0.62f)), 32);
-        dl.AddCircle(c, r, ImGui.ColorConvertFloat4ToU32(hov || open ? ColGold : new Vector4(0.92f, 0.94f, 0.98f, 0.65f)), 32, 1.3f * cScale);
-
-        // sun glyph
-        var col = ImGui.ColorConvertFloat4ToU32(hov || open ? ColGold : ColIvory);
-        dl.AddCircleFilled(c, 3.6f * cScale, col, 16);
-        for (var i = 0; i < 8; i++)
-        {
-            var ang = i * MathF.PI * 0.25f;
-            var dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
-            dl.AddLine(c + dir * 5.8f * cScale, c + dir * 8.6f * cScale, col, 1.5f * cScale);
-        }
+        if (DrawGlassIconButton(dl, "##CornerLighting", c, size, open, Loc.T("Iluminação & câmera"), DrawSunGlyph))
+            _activeDrawer = open ? OverlayDrawer.None : OverlayDrawer.Lighting;
     }
 }

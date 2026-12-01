@@ -209,6 +209,9 @@ public sealed class StageBackdropRenderer
     /// <summary>Screen rect of the «title» line drawn by the last DrawFf80TopRightHero call (for click handling).</summary>
     public (Vector2 Min, Vector2 Max)? LastTitleRect { get; private set; }
 
+    /// <summary>Screen rect of the «FC tag» from the last DrawFf80TopRightHero call (hover → full FC name).</summary>
+    public (Vector2 Min, Vector2 Max)? LastFcTagRect { get; private set; }
+
     /// <summary>
     /// Top-right borderless identity block: «title», name «FC», job, and "ILV · BIS │ LV" row.
     /// </summary>
@@ -229,9 +232,12 @@ public sealed class StageBackdropRenderer
         int itemLevel = 0,
         string? bisText = null,
         bool bisComplete = false,
-        bool itemLevelHovered = false)
+        bool itemLevelHovered = false,
+        float avoidLeftX = float.MinValue,
+        float avoidBottomY = 0f)
     {
         LastTitleRect = null;
+        LastFcTagRect = null;
         var gold = new Vector4(0.95f, 0.80f, 0.42f, 0.96f);
         var goldSoft = new Vector4(0.96f, 0.85f, 0.54f, 0.92f);
         var ivory = new Vector4(0.98f, 0.98f, 0.96f, 0.98f);
@@ -239,6 +245,29 @@ public sealed class StageBackdropRenderer
 
         var heroY = topRight.Y;
         var rightX = topRight.X;
+
+        // The HP/MP bars sit at the top centre. A long name + FC tag (or a long title) on a narrow window would run
+        // into them: measure the block first and, if it doesn't fit beside them, start it just below the bars.
+        if (avoidBottomY > heroY)
+        {
+            var need = 0f;
+            var tStr = !string.IsNullOrWhiteSpace(title) ? title : titlePlaceholder;
+            if (!string.IsNullOrWhiteSpace(tStr))
+            {
+                var tSz = MathF.Round(13.5f * uiScale);
+                using (_fonts.PickAxis(tSz).Push()) need = CalcScaledTextSize($"«{tStr}»", tSz).X;
+            }
+            var nSz = MathF.Round(21f * uiScale);
+            float rowW;
+            using (_fonts.PickMiedinger(nSz).Push()) rowW = CalcScaledTextSize(characterName.ToUpperInvariant(), nSz).X;
+            if (!string.IsNullOrWhiteSpace(fcTag))
+            {
+                var fSz = MathF.Round(13f * uiScale);
+                using (_fonts.PickAxis(fSz).Push()) rowW += CalcScaledTextSize($"«{fcTag}»", fSz).X + 8f * uiScale;
+            }
+            need = MathF.Max(need, rowW);
+            if (rightX - need < avoidLeftX) heroY = MathF.Round(avoidBottomY + 6f * uiScale);
+        }
 
         var titleW = 0f;
         var hasTitle = !string.IsNullOrWhiteSpace(title);
@@ -283,9 +312,9 @@ public sealed class StageBackdropRenderer
             {
                 var fcDim = CalcScaledTextSize(fcStr, fcSz);
                 fcTotalW = fcDim.X + 8f * uiScale;
-                AddScaledTextShadow(dl,
-                    new Vector2(rightX - nameDim.X - fcTotalW, heroY + (nameDim.Y - fcDim.Y) * 0.55f),
-                    fcSz, ImGui.ColorConvertFloat4ToU32(new Vector4(0.78f, 0.86f, 0.96f, 0.88f)), fcStr, 0.46f);
+                var fcPos = new Vector2(rightX - nameDim.X - fcTotalW, heroY + (nameDim.Y - fcDim.Y) * 0.55f);
+                AddScaledTextShadow(dl, fcPos, fcSz, ImGui.ColorConvertFloat4ToU32(new Vector4(0.78f, 0.86f, 0.96f, 0.88f)), fcStr, 0.46f);
+                LastFcTagRect = (fcPos, fcPos + fcDim);
             }
         }
 
@@ -367,7 +396,7 @@ public sealed class StageBackdropRenderer
     public void DrawVitalsCentered(ImDrawListPtr dl, float centerX, float y, (uint Hp, uint MaxHp, uint Res, uint MaxRes, string ResLabel) v, float uiScale)
     {
         if (v.MaxHp == 0) return;
-        var textSz = 14f * uiScale;
+        var textSz = MathF.Round(15.5f * uiScale); // same size as the HUD's "ILV · LV" row, so the numbers match
         var barW = MathF.Round(160f * uiScale);
         var barH = MathF.Max(5f, MathF.Round(6f * uiScale));
         var gap = MathF.Round(44f * uiScale);
@@ -582,6 +611,12 @@ public sealed class StageBackdropRenderer
 
     public static void DrawDiamondFilled(ImDrawListPtr dl, Vector2 c, float r, uint col)
     {
+        // small diamonds (menu bullets, section titles, slot connectors...) as pixel art: sharp instead of smeared
+        if (r <= PixelGlyphs.MaxPixelDiamondRadius)
+        {
+            PixelGlyphs.Diamond(dl, c, r, col);
+            return;
+        }
         dl.AddQuadFilled(
             new Vector2(c.X, c.Y - r),
             new Vector2(c.X + r, c.Y),

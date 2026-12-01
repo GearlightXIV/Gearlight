@@ -278,6 +278,11 @@ public sealed partial class ArmoryWindow
     /// </summary>
     private void DrawTryOnBackIcon(ImDrawListPtr dl, Vector2 min, Vector2 size, GearsetInfo gs, float uiScale)
     {
+        if (_tryOnMode && _inspect == null)
+        {
+            DrawTryOnBar(dl, min, size, gs, uiScale); // Try On mode: its own bar (looks, undo all, exit) instead
+            return;
+        }
         if (_stageRenderer.TryOnCount == 0) return;
 
         var s = MathF.Min(uiScale, 1.35f);
@@ -286,33 +291,8 @@ public sealed partial class ArmoryWindow
         var cy = _navGlamourCenterY > min.Y ? _navGlamourCenterY : min.Y + 52f * s; // same row as the left menu's GLAMOUR
         if (_vitalsBottom > 0f) cy = MathF.Max(cy, _vitalsBottom + MathF.Round(14.5f * s) + 8f * s); // below the HP/MP bars
         var c = new Vector2(MathF.Round(min.X + size.X * 0.5f), MathF.Round(cy));
-        ImGui.SetCursorScreenPos(c - new Vector2(r + 4f));
-        var clicked = ImGui.InvisibleButton("##TryOnBack", new Vector2((r + 4f) * 2f));
-        var hov = ImGui.IsItemHovered();
-
-        var white = new Vector4(0.97f, 0.97f, 0.95f, 1f);
-        var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3.2f);
-        dl.AddCircleFilled(c, r + 2.5f * s + pulse * 2f * s, ImGui.ColorConvertFloat4ToU32(white with { W = 0.05f + pulse * 0.07f }), 32);
-        dl.AddCircleFilled(c, r, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, hov ? 0.85f : 0.60f)), 32);
-        dl.AddCircle(c, r, ImGui.ColorConvertFloat4ToU32(white with { W = hov ? 0.95f : 0.55f }), 32, 1.2f * s);
-
-        // curved "undo" arrow: ~260° arc with an arrow head at its start
-        var col = ImGui.ColorConvertFloat4ToU32(white with { W = hov ? 1f : 0.88f });
-        var ar = r * 0.48f;
-        const float a0 = MathF.PI * 1.15f, a1 = MathF.PI * 2.6f;
-        dl.PathArcTo(c, ar, a0, a1, 24);
-        dl.PathStroke(col, ImDrawFlags.None, 1.8f * s);
-        var tip = c + new Vector2(MathF.Cos(a0), MathF.Sin(a0)) * ar;
-        var tangent = Vector2.Normalize(new Vector2(MathF.Sin(a0), -MathF.Cos(a0)));
-        var normal = new Vector2(-tangent.Y, tangent.X);
-        var head = 3.8f * s;
-        dl.AddTriangleFilled(tip + tangent * head, tip - normal * head * 0.9f, tip + normal * head * 0.9f, col);
-
-        if (hov)
-        {
-            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
-            ImGui.SetTooltip(Loc.T("Tira as peças experimentadas e volta ao visual do gearset."));
-        }
+        var clicked = DrawGlassIconButton(dl, "##TryOnBack", c, r * 2f, false,
+            Loc.T("Tira as peças experimentadas e volta ao visual do gearset."), DrawUndoGlyph);
         if (clicked)
         {
             if (_inspect != null) _stageRenderer.LoadInspectPreview(_inspect);

@@ -67,6 +67,7 @@ public sealed partial class ArmoryWindow
             {
                 var nm = TruncateText(p.Name.ToUpperInvariant(), cardW - pad * 2f, "...");
                 StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(nameX, y), ImGui.GetFontSize(), ImGui.ColorConvertFloat4ToU32(ColIvory), nm, 0.4f);
+                if (nm != p.Name.ToUpperInvariant()) ShowFullTextOnHover(new Vector2(nameX, y), ImGui.CalcTextSize(nm), p.Name);
                 nameX += ImGui.CalcTextSize(nm).X + 8f * dScale;
                 y += ImGui.GetFontSize() - lineH; // keep the following rows aligned to the taller name
             }
@@ -176,8 +177,8 @@ public sealed partial class ArmoryWindow
         // Field label in Miedinger (like the slot labels), value in the regular UI font.
         using (_fonts.MiedingerSmall.Push())
             dl.AddText(new Vector2(MathF.Round(textX), MathF.Round(pos.Y + padY)), ImGui.ColorConvertFloat4ToU32(ColGoldMuted with { W = 0.85f }), label.ToUpperInvariant());
-        var disp = TruncateText(string.IsNullOrWhiteSpace(value) ? "—" : value, Math.Max(40f, pos.X + availW - textX - padX));
-        dl.AddText(new Vector2(textX, MathF.Round(pos.Y + padY + labelH + 2f)), ImGui.ColorConvertFloat4ToU32(valColor), disp);
+        AddTextFit(dl, new Vector2(textX, MathF.Round(pos.Y + padY + labelH + 2f)), ImGui.ColorConvertFloat4ToU32(valColor),
+            string.IsNullOrWhiteSpace(value) ? "—" : value, Math.Max(40f, pos.X + availW - textX - padX));
 
         ImGui.Dummy(new Vector2(availW, cardH + 2f));
     }
@@ -211,8 +212,7 @@ public sealed partial class ArmoryWindow
 
         var expDim = ImGui.CalcTextSize(tr.ExpansionName);
         var nameCol = tr.IsUnlocked ? ColIvory : ColTextDim;
-        dl.AddText(new Vector2(tx, pos.Y + pad - 1f), ImGui.ColorConvertFloat4ToU32(nameCol),
-            TruncateText(tr.Name, Math.Max(40f, max.X - tx - expDim.X - pad * 2f)));
+        AddTextFit(dl, new Vector2(tx, pos.Y + pad - 1f), ImGui.ColorConvertFloat4ToU32(nameCol), tr.Name, Math.Max(40f, max.X - tx - expDim.X - pad * 2f));
         dl.AddText(new Vector2(max.X - pad - expDim.X, pos.Y + pad - 1f),
             ImGui.ColorConvertFloat4ToU32(new Vector4(0.68f, 0.72f, 0.80f, 0.80f)), tr.ExpansionName);
 

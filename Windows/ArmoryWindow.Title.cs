@@ -158,10 +158,9 @@ public sealed partial class ArmoryWindow
         }
 
         var textCol = selected ? ColGold : hov ? new Vector4(1.0f, 0.95f, 0.82f, 1f) : ColIvory;
-        var label = TruncateText(name, w - 22f * scale - tagW, "...");
         var lh = ImGui.GetTextLineHeight();
-        dl.AddText(new Vector2(MathF.Round(pos.X + 12f * scale), MathF.Round(pos.Y + (h - lh) * 0.5f)),
-            ImGui.ColorConvertFloat4ToU32(textCol), label);
+        AddTextFit(dl, new Vector2(MathF.Round(pos.X + 12f * scale), MathF.Round(pos.Y + (h - lh) * 0.5f)),
+            ImGui.ColorConvertFloat4ToU32(textCol), name, w - 22f * scale - tagW, "...");
 
         if (hov) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         return clicked;

@@ -392,12 +392,12 @@ public sealed partial class ArmoryWindow
             // small and quiet, in the regular font, ending before the materia diamonds
             var room = right - Math.Max(safeSlots, materias.Count) * 9f * s - 8f * s - locationX;
             if (room > 30f * s)
-                dl.AddText(new Vector2(MathF.Round(locationX), MathF.Round(locationY + 1f)), ImGui.ColorConvertFloat4ToU32(ColTextDim), TruncateText(location, room));
+                AddTextFit(dl, new Vector2(MathF.Round(locationX), MathF.Round(locationY + 1f)), ImGui.ColorConvertFloat4ToU32(ColTextDim), location, room);
         }
 
         // name (rarity colour), then materia diamonds at the right of the bottom row
         var nameMax = right - badgeW - tx;
-        dl.AddText(new Vector2(MathF.Round(tx), MathF.Round(pos.Y + 5f * s)), ImGui.ColorConvertFloat4ToU32(rarityCol), TruncateText(name, nameMax));
+        AddTextFit(dl, new Vector2(MathF.Round(tx), MathF.Round(pos.Y + 5f * s)), ImGui.ColorConvertFloat4ToU32(rarityCol), name, nameMax);
         var total = Math.Max(safeSlots, materias.Count);
         var r = 3.2f * s;
         var step = 9f * s;
