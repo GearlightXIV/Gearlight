@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.20
+
+- Examine: the examined player's synced mods now show completely: modded hairstyle, Glamourer outfit and weapon glamour included (taken from their character in the world when they're nearby).
+- Examine: the character appears already in its final look, instead of changing size a moment after showing.
+- Examine: the examined player always starts on the default framing, not on your own character's camera angle.
+
 ## 0.1.19
 
 - Examine: the examined player's hair, face and outfit now match what their sync plugin shows in the world (modded hairstyles and Glamourer outfits), not only their file mods.

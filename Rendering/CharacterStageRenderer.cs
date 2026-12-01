@@ -607,6 +607,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         // the camera too: orbiting / panning the examined player must not move our own character's camera
         _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera);
+        _userCamera = null; // the examined player starts on the camera preset, not on your character's angle
         _isPaused = true; // neutral and still: paused on the pose's first frame
         _expressionId = 0;
         _facialTimelineId = 0;
@@ -633,9 +634,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (!IsSafeToRender()) return;
         StashForInspect();
         InspectMode = true;
+        _inspectLoadedUtc = DateTime.UtcNow;
         _gameInspectRedrawPending = true; // each examined player: let Penumbra resolve them again once they show
         _inspectTargetEntityId = inspect.EntityId;
         _gameInspectRedrawFrames = 0;
+        _gameInspectLookPending = false;
         _previewingGearsetId = GameDataService.InspectGearsetId; // also stops the "local gear changed" auto-reload
         try
         {
@@ -2093,6 +2096,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _gameInspectRedrawPending;
     private uint _inspectTargetEntityId;
     private int _gameInspectRedrawFrames;
+    private bool _gameInspectLookPending;
+    private int _gameInspectDiagFrames;
+    private int _gameInspectLookSettle;
+    private DateTime _inspectLoadedUtc;
+    private int _gameInspectLookFrames;
     private float _gameInspectOrthoBase;
     private float _gameInspectZoom = 1f;
 
@@ -2216,25 +2224,98 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (!_gameInspectReady) _log.Information($"[Gearlight] Inspect: mostrando o CharaView do Examine do jogo (slot {cv->ClientObjectIndex}).");
         _gameInspectReady = true;
 
-        // Penumbra picks the collection when the model loads, from the examined player's name; if that happened before
-        // the server data arrived it stays mod-less. Redraw it once, a moment after it shows, so it resolves again.
-        if (_gameInspectRedrawPending && ++_gameInspectRedrawFrames == 20)
+        // Mods of the examined player: Penumbra resolves this actor (441) to the examined player's (synced) collection,
+        // but caches that per actor address, and this actor is never destroyed: a lookup made before the player's name
+        // arrived (or a previous examined player) sticks. A moment after it shows: clear that cache, then reload the
+        // model's parts in place (Penumbra refuses to redraw window actors) with the look the player has in the world.
+        // Sync plugins (Mare, Lightless...) apply a modded hairstyle / Glamourer outfit on that actor, the Examine data
+        // only has the server's look.
+        if (_gameInspectRedrawPending && ++_gameInspectRedrawFrames == 8)
         {
             _gameInspectRedrawPending = false;
+            var reset = _modIntegration.ResetPenumbraObjectCache();
+            _gameInspectLookPending = true;
+            _gameInspectLookFrames = 0;
             var world = _inspectTargetEntityId != 0 ? _objectTable.SearchByEntityId(_inspectTargetEntityId) : null;
-            // Face / hair / outfit as they are on the player in the world: sync plugins (Mare, Lightless...) apply a
-            // modded hairstyle and Glamourer outfit on that actor, the Examine data only has the server's look. Copied
-            // before the redraw below so the model is rebuilt with it (armor + accessories; weapons stay examined).
-            if (world != null && world.Address != nint.Zero)
-            {
-                var worldChara = (Character*)world.Address;
-                ch->DrawData.CustomizeData = worldChara->DrawData.CustomizeData;
-                for (var i = 0; i < ch->DrawData.EquipmentModelIds.Length; i++)
-                    ch->DrawData.EquipmentModelIds[i] = worldChara->DrawData.EquipmentModelIds[i];
-            }
-            _modIntegration.PenumbraRedraw(ch->GameObject.ObjectIndex);
-            _log.Information($"[Gearlight] Inspect diag Penumbra: Examine({ch->GameObject.ObjectIndex}) = {_modIntegration.DescribeCollection(ch->GameObject.ObjectIndex)}; "
+            _log.Information($"[Gearlight] Inspect diag Penumbra: cache renovado={reset}; Examine({ch->GameObject.ObjectIndex}) = {_modIntegration.DescribeCollection(ch->GameObject.ObjectIndex)}; "
                              + (world != null ? $"jogador no mundo({world.ObjectIndex}) = {_modIntegration.DescribeCollection(world.ObjectIndex)}" : "jogador não está no mundo perto"));
+        }
+        if (_gameInspectLookPending && ++_gameInspectLookFrames >= 2)
+        {
+            _gameInspectLookPending = false;
+            var world = _inspectTargetEntityId != 0 ? _objectTable.SearchByEntityId(_inspectTargetEntityId) : null;
+            _gameInspectDiagFrames = 150;
+            _gameInspectLookSettle = 6; // a few frames for the reloaded parts to show
+            ApplyWorldLook(ch, world != null && world.Address != nint.Zero ? (Character*)world.Address : null);
+        }
+        if (_gameInspectLookSettle > 0) _gameInspectLookSettle--;
+        if (_gameInspectDiagFrames > 0 && --_gameInspectDiagFrames == 0)
+        {
+            var world = _inspectTargetEntityId != 0 ? _objectTable.SearchByEntityId(_inspectTargetEntityId) : null;
+            _log.Information($"[Gearlight] Inspect diag mods: modelo do Examine: {_modIntegration.DescribeDrawObject((nint)ch->GameObject.DrawObject)}, "
+                             + $"{_modIntegration.DescribeLoadedFiles(ch->GameObject.ObjectIndex)}"
+                             + (world != null ? $"; jogador no mundo: {_modIntegration.DescribeLoadedFiles(world.ObjectIndex)}" : ""));
+        }
+    }
+
+    /// <summary>
+    /// Reloads the examined model's face, hair, tail/ears and every gear slot in place, so their files go through
+    /// Penumbra again. With the player in the world nearby, their live look (customize + armor) is used.
+    /// </summary>
+    private void ApplyWorldLook(Character* ch, Character* worldChara)
+    {
+        try
+        {
+            var model = (CharacterBase*)ch->GameObject.DrawObject;
+            if (model == null || model->GetModelType() != CharacterBase.ModelType.Human) return;
+            var human = (Human*)model;
+            // the world player's MODEL, not its game-object data: Glamourer (what sync plugins drive) changes the
+            // model in place (e.g. hairstyle 8 on the model while the character data still says 2)
+            var worldModel = worldChara != null ? (CharacterBase*)worldChara->GameObject.DrawObject : null;
+            var worldHuman = worldModel != null && worldModel->GetModelType() == CharacterBase.ModelType.Human ? (Human*)worldModel : null;
+            var cust = worldHuman != null ? worldHuman->Customize
+                       : worldChara != null ? worldChara->DrawData.CustomizeData : ch->DrawData.CustomizeData;
+            var cur = ch->DrawData.CustomizeData;
+            var sameBody = cur.Race == cust.Race && cur.Sex == cust.Sex && cur.Tribe == cust.Tribe && cur.BodyType == cust.BodyType;
+            if (!sameBody) cust = cur; // a different body needs a full rebuild, which this actor doesn't allow
+            ch->DrawData.CustomizeData = cust;
+            // zeroed ids = "changed": the game reloads those parts (Glamourer forces hair the same way)
+            human->HairId = 0;
+            human->FaceId = 0;
+            human->TailEarId = 0;
+            var data = stackalloc byte[0x80];
+            new Span<byte>(data, 0x80).Clear();
+            *(CustomizeData*)data = cust;
+            var customizeOk = human->UpdateDrawData((Human.DrawData*)data, true);
+
+            for (var i = 0; i < 10; i++)
+            {
+                var id = worldHuman != null ? worldHuman->EquipmentModels[i]
+                         : worldChara != null ? worldChara->DrawData.EquipmentModelIds[i] : ch->DrawData.EquipmentModelIds[i];
+                ch->DrawData.LoadEquipment((DrawDataContainer.EquipmentSlot)i, &id, true);
+            }
+            // weapons: Glamourer (sync) swaps the world player's weapon models without touching its game data, so they
+            // are read from the weapon models themselves and loaded the way Glamourer does (skip game object)
+            var weapons = 0;
+            if (worldChara != null)
+            {
+                for (var w = 0; w < 2; w++)
+                {
+                    var slot = (DrawDataContainer.WeaponSlot)w;
+                    var wm = worldChara->DrawData.Weapon(slot).Weapon;
+                    if (wm == null) continue;
+                    var wid = new WeaponModelId { Id = wm->ModelSetId, Type = wm->SecondaryId, Variant = (byte)wm->Variant, Stain0 = wm->Stain0, Stain1 = wm->Stain1 };
+                    var cur2 = ch->DrawData.Weapon(slot).ModelId;
+                    if (cur2.Id == wid.Id && cur2.Type == wid.Type && cur2.Variant == wid.Variant && cur2.Stain0 == wid.Stain0 && cur2.Stain1 == wid.Stain1) continue;
+                    ch->DrawData.LoadWeapon(slot, wid, 1, 0, 1, 0, false);
+                    weapons++;
+                }
+            }
+            _log.Information($"[Gearlight] Inspect: modelo recarregado ({weapons} arma(s) trocada(s), rosto/cabelo={customizeOk}, visual do mundo={(worldChara != null ? (sameBody ? "sim" : "corpo diferente") : "não, jogador longe")}).");
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "[Gearlight] Inspect: falha ao recarregar o modelo examinado.");
         }
     }
 
@@ -2244,7 +2325,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// for at most ~2 s.
     /// </summary>
     public bool HoldingForPause =>
-        (_isSetup && _framesRenderedSinceOpen < 2) // just (re)opened: the target still holds an old / empty (black) frame
+        // Examine: hidden until the examined model got its world look (height, hair, outfit), so it doesn't pop
+        // (and, for a moment, until the game's Examine view takes over from our own actor; never for long)
+        (InspectMode && DateTime.UtcNow - _inspectLoadedUtc < TimeSpan.FromSeconds(2.5)
+         && (!_gameInspectReady || _gameInspectRedrawPending || _gameInspectLookPending || _gameInspectLookSettle > 0))
+        || (_isSetup && _framesRenderedSinceOpen < 2) // just (re)opened: the target still holds an old / empty (black) frame
         || (_isSetup && _supersampler.WaitingToActivate) // high-res targets about to come in: show the character once, not twice
         || _charaView != null && _isSetup && _isPaused && !InspectMode && !_customPose.HasActivePose && _ticksSinceSetup < 180
         && (_pauseStableFrames < 4 || _restoreEmoteRemaining > 0f || _postModReapplyTicks > 0);
@@ -2272,6 +2357,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
         if (InspectMode && _gameInspectReady)
         {
+            if (HoldingForPause) return false; // world look still being applied (see HoldingForPause)
             var grtm = RenderTargetManager.Instance();
             var gtex = grtm != null ? grtm->GetCharaViewTexture(_gameInspectSlot) : null;
             if (gtex != null && gtex->D3D11ShaderResourceView != null && gtex->ActualWidth > 0 && gtex->ActualHeight > 0)
