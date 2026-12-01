@@ -3,7 +3,7 @@
     "Author": "SyntheticG",
     "Name": "Gearlight",
     "InternalName": "Gearlight",
-    "AssemblyVersion": "0.1.19.0",
+    "AssemblyVersion": "0.1.20.0",
     "Punchline": "Cinematic 3D armory: pose and photograph your character, manage gearsets and gear, preview glamours, dyes and BiS.",
     "Description": "A 3D character and armory viewer inspired by modern RPG showcases.\n\n- Pose your character: portrait poses, emotes, facial expressions and custom .pose files (Brio / Ktisis / Anamnesis).\n- Lighting and camera presets, region artwork backdrops, saved scenes per job, stage undo (Ctrl+Z) and a PHOTO button for high-resolution PNGs without the UI.\n- Gearsets and jobs: preview, equip and save gearsets, create one for a new job, swap any piece straight from the stage, and equip a stored soul crystal in one click.\n- Gear at a glance: materia and durability on every slot, a \"better gear\" button, facewear picker, Glamour Plates, dye preview on the stage, try items on.\n- CLASSES screen with every job of the account (click one to switch to it), and a Status page with crit/direct hit/GCD values and stat tier hints.\n- BiS tracking (The Balance / XivGear / Etro) with stat comparison and where you already own each piece.\n- Examine opens in Gearlight: the inspected player in 3D with their gear and their own synced mods.\n- Materia, extraction and repair panels, gear-care warnings, live HP/MP, profile and allied society reputation.\n- Native supersampling for jaggy-free characters. Works with Penumbra, Glamourer, Customize+ and Honorific.\n\nOpen with /gearlight; /gearlight <job> opens straight on a job. Optional keyboard shortcut (Shift+C by default) in Settings. UI in English, Japanese, German, French and Brazilian Portuguese.",
     "ApplicableVersion": "any",
@@ -25,7 +25,7 @@
     "DownloadLinkUpdate": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "DownloadLinkTesting": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "IsTestingExclusive": false,
-    "LastUpdate": 1796081259,
-    "Changelog": "- Examine: the examined player's hair, face and outfit now match what their sync plugin shows in the world (modded hairstyles and Glamourer outfits), not only their file mods.\n- Examine: rotating or panning the examined player no longer moves your own character's camera.\n- Examine: item levels are coloured by BiS like on your own gear (green = full BiS, blue = item only), against the BiS set picked for that job.\n- Examine: ESC closes Gearlight, like the game's own window.\n- The game's yes/no prompts (a gearset whose saved weapon is gone, \"update the portrait?\"...) open behind Gearlight: their question now shows on top of the stage, with buttons that answer it, or \"Show\" to answer in the game's window.\n- Extract All no longer stops after the first piece, and never leaves the game's Character window greyed out."
+    "LastUpdate": 1796084053,
+    "Changelog": "- Examine: the examined player's synced mods now show completely: modded hairstyle, Glamourer outfit and weapon glamour included (taken from their character in the world when they're nearby).\n- Examine: the character appears already in its final look, instead of changing size a moment after showing.\n- Examine: the examined player always starts on the default framing, not on your own character's camera angle."
   }
 ]
