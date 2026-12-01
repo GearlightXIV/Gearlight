@@ -155,41 +155,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
     private ICallGateSubscriber<int, int, object?>? _penumbraRedraw;
 
     /// <summary>Diagnostics: the collection Penumbra reports for an object index ("valid/individual/name").</summary>
-    // ---------- Examine mods diagnostics ----------
-    private nint _traceObject;
-    private DateTime _traceUntil;
-    private int _traceCount, _traceModded;
-    private ICallGateSubscriber<nint, string, string, object?>? _penumbraResolved;
-
-    /// <summary>Logs, for a few seconds, the files Penumbra resolves for that game object (game path -> file used).</summary>
-    public void TraceResolves(nint gameObject, float seconds)
-    {
-        _traceObject = gameObject;
-        _traceUntil = DateTime.UtcNow.AddSeconds(seconds);
-        _traceCount = 0;
-        _traceModded = 0;
-        try
-        {
-            if (_penumbraResolved == null)
-            {
-                _penumbraResolved = _pi.GetIpcSubscriber<nint, string, string, object?>("Penumbra.GameObjectResourcePathResolved");
-                _penumbraResolved.Subscribe(OnPenumbraResolved);
-            }
-        }
-        catch (Exception ex) { _log.Debug(ex, "[Gearlight] Penumbra.GameObjectResourcePathResolved indisponível"); }
-    }
-
-    private void OnPenumbraResolved(nint gameObject, string gamePath, string fullPath)
-    {
-        if (gameObject != _traceObject || DateTime.UtcNow > _traceUntil) return;
-        _traceCount++;
-        var modded = !string.Equals(gamePath, fullPath, StringComparison.OrdinalIgnoreCase);
-        if (modded) _traceModded++;
-        if (_traceCount <= 25 || (modded && _traceModded <= 25))
-            _log.Information($"[Gearlight] Inspect diag arquivo: {gamePath} -> {(modded ? fullPath : "(original)")}");
-    }
-
-    public string TraceSummary() => $"{_traceCount} arquivo(s) resolvido(s), {_traceModded} com mod";
+    private DateTime _lastCacheReset = DateTime.MinValue;
 
     /// <summary>Penumbra's view of a draw object: its game object and the collection it is resolved with.</summary>
     public string DescribeDrawObject(nint drawObject)
@@ -200,40 +166,6 @@ public sealed unsafe class ModIntegrationService : IDisposable
             return $"objeto 0x{go:X} coleção '{name}'";
         }
         catch (Exception ex) { return $"erro: {ex.GetType().Name}"; }
-    }
-
-    /// <summary>How many of the files the object has loaded right now come from mods.</summary>
-    public string DescribeLoadedFiles(ushort objectIndex)
-    {
-        try
-        {
-            var res = _pi.GetIpcSubscriber<ushort[], Dictionary<string, HashSet<string>>?[]>("Penumbra.GetGameObjectResourcePaths.V5").InvokeFunc(new[] { objectIndex });
-            var d = res.Length > 0 ? res[0] : null;
-            if (d == null) return "nada";
-            var modded = d.Count(kv => !kv.Value.Contains(kv.Key)); // key = file actually used, values = game paths
-            return $"{d.Count} arquivos, {modded} de mod";
-        }
-        catch (Exception ex) { return $"erro: {ex.GetType().Name}"; }
-    }
-
-    /// <summary>Game paths (with the file used) that object <paramref name="a"/> has loaded but <paramref name="b"/> doesn't.</summary>
-    public List<string> LoadedOnlyIn(ushort a, ushort b)
-    {
-        var list = new List<string>();
-        try
-        {
-            var res = _pi.GetIpcSubscriber<ushort[], Dictionary<string, HashSet<string>>?[]>("Penumbra.GetGameObjectResourcePaths.V5").InvokeFunc(new[] { a, b });
-            if (res.Length < 2 || res[0] == null) return list;
-            var bPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (res[1] != null)
-                foreach (var kv in res[1]!) foreach (var g in kv.Value) bPaths.Add(g + " => " + kv.Key);
-            foreach (var kv in res[0]!)
-                foreach (var g in kv.Value)
-                    if (!bPaths.Contains(g + " => " + kv.Key)) list.Add(g + " => " + kv.Key);
-        }
-        catch (Exception ex) { list.Add($"erro: {ex.GetType().Name}"); }
-        list.Sort(StringComparer.OrdinalIgnoreCase);
-        return list;
     }
 
     public string DescribeCollection(int objectIndex)
@@ -351,8 +283,11 @@ public sealed unsafe class ModIntegrationService : IDisposable
     /// temporary collection is a "Temporary" collection change, which marks that cache dirty: the next file load
     /// resolves again (to the examined player's synced collection). True when it went through.
     /// </summary>
-    public bool ResetPenumbraObjectCache()
+    public bool ResetPenumbraObjectCache(bool force = false)
     {
+        // each reset is a collection change for Penumbra (every actor re-resolves): at most once a second
+        if (!force && DateTime.UtcNow - _lastCacheReset < TimeSpan.FromSeconds(1)) return true;
+        _lastCacheReset = DateTime.UtcNow;
         try
         {
             var (ec, id) = _penumbraCreateTemp.InvokeFunc("Gearlight", "Gearlight cache reset");
@@ -778,7 +713,6 @@ public sealed unsafe class ModIntegrationService : IDisposable
     public void Dispose()
     {
         try { _penumbraRedrawn?.Unsubscribe(OnPenumbraRedrawn); } catch { /* Penumbra gone */ }
-        try { _penumbraResolved?.Unsubscribe(OnPenumbraResolved); } catch { /* Penumbra gone */ }
         try { _glamourerStateChanged?.Unsubscribe(OnGlamourerStateChanged); } catch { /* Glamourer gone */ }
         try { _penumbraModSettingChanged?.Unsubscribe(OnPenumbraModSettingChanged); } catch { /* Penumbra gone */ }
         _customizePlus.Clear();

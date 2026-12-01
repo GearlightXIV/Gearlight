@@ -63,6 +63,7 @@ public sealed class GearActionService : IDisposable
 
     private readonly Queue<int> _extractQueue = new();
     private int _extractTargetSlot = -1;
+    private float _extractOpenAskedAt = -1f;
     private int _extractDoneCount;
 
     private int _meldTargetSlot = -1;
@@ -546,6 +547,7 @@ public sealed class GearActionService : IDisposable
         _extractTargetSlot = _extractQueue.Dequeue();
         _activeTask = TaskKind.ExtractMateria;
         _extractStep = ExtractStep.OpenMenu;
+        _extractOpenAskedAt = -1f;
         _log.Information($"[Gearlight] Extração: começando o slot {_extractTargetSlot} ({_extractQueue.Count} na fila).");
         _stepTimer = 0f;
         _waitAfterAnim = 0f;
@@ -571,14 +573,17 @@ public sealed class GearActionService : IDisposable
             case ExtractStep.OpenMenu:
                 if (menuAddon == null)
                 {
-                    if (_stepTimer < 0.05f || _stepTimer > 1.2f)
+                    // the action toggles the window and it takes a few frames to appear: ask again only every 1.5 s
+                    if (_extractOpenAskedAt < 0f || _stepTimer - _extractOpenAskedAt > 1.5f)
                     {
+                        _extractOpenAskedAt = _stepTimer;
                         var am = ActionManager.Instance();
                         if (am != null && !am->UseAction(ActionType.GeneralAction, 14))
                             AgentMaterialize.Instance()->Show();
                     }
                     return;
                 }
+                _extractOpenAskedAt = -1f;
 
                 if (!menuAddon->IsReady) return;
                 _extractStep = ExtractStep.SelectCategory;

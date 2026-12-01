@@ -2236,7 +2236,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (_gameInspectRedrawPending && ++_gameInspectRedrawFrames == 8)
         {
             _gameInspectRedrawPending = false;
-            var reset = _modIntegration.ResetPenumbraObjectCache();
+            var reset = _modIntegration.ResetPenumbraObjectCache(force: true);
             _gameInspectLookPending = true;
             _gameInspectLookFrames = 0;
             var world = _inspectTargetEntityId != 0 ? _objectTable.SearchByEntityId(_inspectTargetEntityId) : null;
@@ -2255,9 +2255,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (_gameInspectDiagFrames > 0 && --_gameInspectDiagFrames == 0)
         {
             var world = _inspectTargetEntityId != 0 ? _objectTable.SearchByEntityId(_inspectTargetEntityId) : null;
-            _log.Information($"[Gearlight] Inspect diag mods: modelo do Examine: {_modIntegration.DescribeDrawObject((nint)ch->GameObject.DrawObject)}, "
-                             + $"{_modIntegration.DescribeLoadedFiles(ch->GameObject.ObjectIndex)}"
-                             + (world != null ? $"; jogador no mundo: {_modIntegration.DescribeLoadedFiles(world.ObjectIndex)}" : ""));
+            _ = world;
+            _log.Information($"[Gearlight] Inspect diag mods: modelo do Examine: {_modIntegration.DescribeDrawObject((nint)ch->GameObject.DrawObject)}.");
         }
     }
 

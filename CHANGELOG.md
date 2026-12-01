@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.22
+
+- Materia extraction no longer opens and closes the game's extraction window in a loop when it is slow to appear.
+- Examine: smoother while examining (no small hitches from refreshing mod collections too often or from diagnostics).
+
 ## 0.1.21
 
 - Examine: the examined model now loads with that player's mods from the start, custom skeletons included (e.g. IVCS hands no longer come out broken), instead of keeping the previously examined player's.
