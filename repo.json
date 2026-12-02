@@ -3,7 +3,7 @@
     "Author": "SyntheticG",
     "Name": "Gearlight",
     "InternalName": "Gearlight",
-    "AssemblyVersion": "0.1.25.0",
+    "AssemblyVersion": "0.1.26.0",
     "Punchline": "Cinematic 3D armory: pose and photograph your character, manage gearsets and gear, preview glamours, dyes and BiS.",
     "Description": "A 3D character and armory viewer inspired by modern RPG showcases.\n\n- Pose your character: portrait poses, emotes, facial expressions and custom .pose files (Brio / Ktisis / Anamnesis).\n- Lighting and camera presets, region artwork backdrops, saved scenes per job, stage undo (Ctrl+Z) and a PHOTO button for high-resolution PNGs without the UI.\n- Gearsets and jobs: preview, equip and save gearsets, create one for a new job, swap any piece straight from the stage, and equip a stored soul crystal in one click.\n- Gear at a glance: materia and durability on every slot, a \"better gear\" button, facewear picker, Glamour Plates, dye preview on the stage, try items on.\n- CLASSES screen with every job of the account (click one to switch to it), and a Status page with crit/direct hit/GCD values and stat tier hints.\n- BiS tracking (The Balance / XivGear / Etro) with stat comparison and where you already own each piece.\n- Examine opens in Gearlight: the inspected player in 3D with their gear and their own synced mods.\n- Materia, extraction and repair panels, gear-care warnings, live HP/MP, profile and allied society reputation.\n- Native supersampling for jaggy-free characters. Works with Penumbra, Glamourer, Customize+ and Honorific.\n\nOpen with /gearlight; /gearlight <job> opens straight on a job. Optional keyboard shortcut (Shift+C by default) in Settings. UI in English, Japanese, German, French and Brazilian Portuguese.",
     "ApplicableVersion": "any",
@@ -25,7 +25,7 @@
     "DownloadLinkUpdate": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "DownloadLinkTesting": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "IsTestingExclusive": false,
-    "LastUpdate": 1796223364,
-    "Changelog": "- Supersampling: Hrothgar fur and skin no longer turn into big blocky pixels (a few reduced-size stage buffers weren't scaled up with the rest).\n- Examine: shorter characters are framed whole again instead of having their legs cut off at the bottom."
+    "LastUpdate": 1796223737,
+    "Changelog": "- Cleanup: pieces you already have a copy of in the Glamour Dresser get a dresser badge, and the Armoire badge turns gold when a copy is already stored there, so you know discarding that one won't lose the look. (The game only knows the Dresser's contents after you open it once per session.)"
   }
 ]
