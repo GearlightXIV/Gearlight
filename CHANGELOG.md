@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.25
+
+- Supersampling: Hrothgar fur and skin no longer turn into big blocky pixels (a few reduced-size stage buffers weren't scaled up with the rest).
+- Examine: shorter characters are framed whole again instead of having their legs cut off at the bottom.
+
 ## 0.1.24
 
 - Materia melding works again (it was opening the wrong game action) and follows the game's real steps, so success and failure are reported correctly. The meld list only shows materia useful for the selected piece ("Show all" lists every one), and the piece card shows its stats with what the melded materia add.

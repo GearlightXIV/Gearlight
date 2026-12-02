@@ -2593,6 +2593,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private int _gameInspectLookFrames;
     private float _gameInspectOrthoBase;
     private float _gameInspectZoom = 1f;
+    /// <summary>Height the game's Examine camera looked at (its own full-body framing) and our target height then.</summary>
+    private float? _gameInspectNativeLookY;
+    private float _gameInspectRefTargetY;
 
     /// <summary>UV rectangle of the stage texture to show (always the whole texture: no image zoom).</summary>
     public (Vector2 Uv0, Vector2 Uv1) DisplayUv => (Vector2.Zero, Vector2.One);
@@ -2612,6 +2615,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectOrigPos = null;
         _gameInspectLensLogged = false;
         _gameInspectOrthoBase = 0f;
+        _gameInspectNativeLookY = null;
     }
 
     private void UpdateGameInspectView()
@@ -2696,6 +2700,18 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         cam = target + Vector3.Normalize(cam - target) * nativeDist;
         if (_gameInspectOrigPos is { } op && Vector3.DistanceSquared((Vector3)ch->GameObject.Position, op) > 1e-6f)
             ch->SetPosition(op.X, op.Y, op.Z); // undo the actor move of the previous attempt
+
+        // Height: our target comes from a camera framed for perspective and a race-average height, which cut the legs
+        // of shorter characters off at the bottom. Its orthographic camera frames the whole body around the height
+        // it looks at, so keep the game's own height (captured before our first write) and only add our vertical pan.
+        if (_gameInspectNativeLookY == null)
+        {
+            _gameInspectNativeLookY = sceneCam->LookAtVector.Y;
+            _gameInspectRefTargetY = Map(target).Y; // in their space (actors may stand at different heights)
+        }
+        var dy = _gameInspectNativeLookY.Value - _gameInspectRefTargetY;
+        target.Y += dy;
+        cam.Y += dy;
 
         sceneCam->Position = Map(cam);
         sceneCam->LookAtVector = Map(target);

@@ -14,7 +14,7 @@ namespace Gearlight.Rendering;
 /// larger textures with identical formats/flags and the game renders the character at N× resolution natively.
 ///
 /// Swapped set (all 576x960 in vanilla): 8 per-slot final textures (+0x2C8) and 22 shared G-buffer / light / depth
-/// targets (+0x308..+0x3D8). Everything is validated against the creation table below before any pointer is touched,
+/// targets (+0x308..+0x3D8), plus the reduced 1/2-1/4-1/8 chain (+0x3E0..+0x418). Everything is validated against the creation table below before any pointer is touched,
 /// so a game patch that changes the layout simply disables the feature instead of corrupting the renderer.
 /// </summary>
 public sealed unsafe class CharaViewSupersampler : IDisposable
@@ -26,7 +26,7 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
     private const uint FlagDs = (uint)TextureFlags.TextureDepthStencil;
     private const uint FlagUser = (uint)TextureFlags.UserManaged;
 
-    private readonly record struct Slot(int Offset, TextureFormat Format, uint Flags);
+    private readonly record struct Slot(int Offset, TextureFormat Format, uint Flags, int Divisor = 1);
 
     // Mirrors the CreateTexture2D calls in RenderTargetManager init (format & flags passed by the game itself).
     private static readonly Slot[] Slots = BuildSlots();
@@ -51,6 +51,16 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
         list.Add(new(0x360, TextureFormat.D24_UNORM_S8_UINT_3, FlagDs));
         list.Add(new(0x368, TextureFormat.D24_UNORM_S8_UINT_3, FlagUser));
         list.Add(new(0x3D8, TextureFormat.D24_UNORM_S8_UINT_3, FlagDs));
+        // Reduced-size CharaView chain (1/2, 1/4, 1/8 of 576x960). Left at vanilla size they were magnified ~8x on a
+        // supersampled stage: Hrothgar fur / skin came out in big blocks (clothes were fine).
+        list.Add(new(0x3E0, TextureFormat.R16G16B16A16_FLOAT, FlagRt, 2));
+        list.Add(new(0x3E8, TextureFormat.R16G16B16A16_FLOAT, FlagRt, 2));
+        list.Add(new(0x3F0, TextureFormat.R16G16B16A16_FLOAT, FlagRt, 4));
+        list.Add(new(0x3F8, TextureFormat.R16G16B16A16_FLOAT, FlagRt, 4));
+        list.Add(new(0x400, TextureFormat.R16G16B16A16_FLOAT, FlagRt, 8));
+        list.Add(new(0x408, TextureFormat.R16G16B16A16_FLOAT, FlagRt, 8));
+        list.Add(new(0x410, TextureFormat.R16G16B16A16_FLOAT, FlagRt, 8));
+        list.Add(new(0x418, (TextureFormat)0x2250, FlagRt, 2));
         return list.ToArray();
     }
 
@@ -177,16 +187,18 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
                 return;
             }
 
-            if (tex->ActualWidth != BaseWidth || tex->ActualHeight != BaseHeight || tex->TextureFormat != Slots[i].Format)
+            var ew = BaseWidth / Slots[i].Divisor;
+            var eh = BaseHeight / Slots[i].Divisor;
+            if (tex->ActualWidth != ew || tex->ActualHeight != eh || tex->TextureFormat != Slots[i].Format)
             {
                 DisableForSession($"+0x{Slots[i].Offset:X} é {tex->ActualWidth}x{tex->ActualHeight} fmt=0x{(uint)tex->TextureFormat:X} " +
-                                  $"(esperado {BaseWidth}x{BaseHeight} fmt=0x{(uint)Slots[i].Format:X})");
+                                  $"(esperado {ew}x{eh} fmt=0x{(uint)Slots[i].Format:X})");
                 return;
             }
         }
 
         // 2) Create every replacement before swapping anything. Candidate sizes, best first: the requested aspect within
-        //    the same pixel budget as plain N× supersampling (30 targets, several 8 bytes/px: a 2880² set is >1 GB and
+        //    the same pixel budget as plain N× supersampling (38 targets, several 8 bytes/px: a 2880² set is >1 GB and
         //    failed to allocate), then the vanilla aspect, then lower scales. Only if all fail is it disabled.
         var size = stackalloc int[2];
         var created = false;
@@ -233,16 +245,20 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
             if (lower < scale) yield return (lower, BaseAspect);
     }
 
-    /// <summary>Creates all 30 replacements at <paramref name="size"/>; on any failure releases what was made.</summary>
+    /// <summary>Creates every replacement at <paramref name="size"/>; on any failure releases what was made.</summary>
     private bool TryCreateSet(Device* dev, int* size)
     {
+        var slotSize = stackalloc int[2];
         for (var i = 0; i < Slots.Length; i++)
         {
+            // reduced chain: halve like the game does (576 -> 288 -> 144 -> 72)
+            slotSize[0] = Math.Max(1, size[0] / Slots[i].Divisor);
+            slotSize[1] = Math.Max(1, size[1] / Slots[i].Divisor);
             // Same arguments the game passes in RenderTargetManager init: mipLevel = 1, unk = 3.
-            var tex = dev->CreateTexture2D(size, 1, Slots[i].Format, (TextureFlags)Slots[i].Flags, 3);
+            var tex = dev->CreateTexture2D(slotSize, 1, Slots[i].Format, (TextureFlags)Slots[i].Flags, 3);
             if (tex == null || tex->D3D11Texture2D == null)
             {
-                _log.Warning($"[Gearlight] Supersampling: falha ao criar textura {size[0]}x{size[1]} para +0x{Slots[i].Offset:X}; tentando um tamanho menor.");
+                _log.Warning($"[Gearlight] Supersampling: falha ao criar textura {slotSize[0]}x{slotSize[1]} para +0x{Slots[i].Offset:X}; tentando um tamanho menor.");
                 if (tex != null) tex->DecRef();
                 for (var j = 0; j < i; j++)
                 {
