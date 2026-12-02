@@ -617,5 +617,7 @@
   "Overmeld: encaixe extra, pode falhar e gastar a matéria.": "Überlast: zusätzlicher Platz, kann fehlschlagen und die Materia verbrauchen.",
   "Reparar esta peça": "Dieses Teil reparieren",
   "Mostra também matérias que não servem para esta peça (ex.: de crafter numa peça de coleta).": "Zeigt auch Materia, die diesem Teil nichts bringen (z. B. Handwerker-Materia auf Sammler-Ausrüstung).",
-  "Mostrar todas": "Alle zeigen"
+  "Mostrar todas": "Alle zeigen",
+  "Já tem uma cópia guardada no Armoire: descartar esta não perde o visual.": "Ein Exemplar liegt bereits im Kleiderschrank: Wenn du dieses wegwirfst, verlierst du das Aussehen nicht.",
+  "Já tem uma cópia no Glamour Dresser: descartar esta não perde o visual.": "Ein Exemplar liegt bereits in der Projektionskommode: Wenn du dieses wegwirfst, verlierst du das Aussehen nicht."
 }

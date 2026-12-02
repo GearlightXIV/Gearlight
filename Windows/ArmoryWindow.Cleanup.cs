@@ -138,8 +138,12 @@ public sealed partial class ArmoryWindow
 
         // small symbol badges (Armoire / materia / duplicate) beside the discard button; each explains itself on hover
         var badges = new List<(Action<ImDrawListPtr, Vector2, float, uint> Glyph, Vector4 Col, string Tip)>();
-        if (it.ArmoireEligible)
+        if (it.InArmoire)
+            badges.Add((DrawArmoireGlyph, ColGold, Loc.T("Já tem uma cópia guardada no Armoire: descartar esta não perde o visual.")));
+        else if (it.ArmoireEligible)
             badges.Add((DrawArmoireGlyph, ColGlamour, Loc.T("Pode ser guardada no Armoire (no quarto da estalagem) sem ocupar espaço.")));
+        if (it.InDresser)
+            badges.Add((DrawDresserGlyph, ColGlamour, Loc.T("Já tem uma cópia no Glamour Dresser: descartar esta não perde o visual.")));
         if (it.MateriaCount > 0)
             badges.Add((DrawMateriaGlyph, new Vector4(0.55f, 0.85f, 1f, 1f), Loc.T("Tem {0} matéria(s): descartar perde as matérias.", it.MateriaCount)));
         if (it.Duplicate)
@@ -224,6 +228,27 @@ public sealed partial class ArmoryWindow
         dl.AddRectFilled(new Vector2(cx, cy - hh), new Vector2(cx + 1f, cy + hh + 1f), col); // door split
         dl.AddRectFilled(new Vector2(cx - 2f, cy), new Vector2(cx - 1f, cy + 2f), col);       // knobs
         dl.AddRectFilled(new Vector2(cx + 2f, cy), new Vector2(cx + 3f, cy + 2f), col);
+    }
+
+    /// <summary>Glamour Dresser glyph: a low chest of three drawers with knobs and little feet (the Armoire is the tall two-door one).</summary>
+    private static void DrawDresserGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var cx = MathF.Round(c.X);
+        var cy = MathF.Round(c.Y) - 1f;
+        var hw = MathF.Round(sz * 0.30f);
+        var hh = MathF.Round(sz * 0.24f);
+        float x0 = cx - hw, x1 = cx + hw + 1f, y0 = cy - hh, y1 = cy + hh + 1f;
+        PixelGlyphs.Rect(dl, x0, y0, x1, y1, col);
+        var step = (y1 - y0) / 3f;
+        for (var d = 0; d < 3; d++)
+        {
+            var top = MathF.Round(y0 + step * d);
+            if (d > 0) dl.AddRectFilled(new Vector2(x0, top), new Vector2(x1, top + 1f), col); // drawer split
+            var mid = MathF.Round(y0 + step * (d + 0.5f));
+            dl.AddRectFilled(new Vector2(cx - 1f, mid), new Vector2(cx + 2f, mid + 1f), col);  // knob
+        }
+        dl.AddRectFilled(new Vector2(x0 + 1f, y1), new Vector2(x0 + 2f, y1 + 2f), col);       // feet
+        dl.AddRectFilled(new Vector2(x1 - 2f, y1), new Vector2(x1 - 1f, y1 + 2f), col);
     }
 
     /// <summary>Materia glyph: a solid pixel diamond.</summary>

@@ -78,7 +78,8 @@ public enum CleanupKind
 /// <summary>A piece in the Armoury Chest / inventory that no gearset uses.</summary>
 public sealed record CleanupItem(
     InventoryType Container, int ContainerSlot, uint ItemId, bool Hq, string Name, uint Icon, byte Rarity,
-    int ItemLevel, int EquipSlot, int MateriaCount, bool ArmoireEligible, bool Duplicate, CleanupKind Kind, string Reason);
+    int ItemLevel, int EquipSlot, int MateriaCount, bool ArmoireEligible, bool Duplicate, CleanupKind Kind, string Reason,
+    bool InDresser = false, bool InArmoire = false);
 
 /// <summary>How full one Armoury Chest page is (EquipSlot = CharaView slot of that page).</summary>
 public sealed record ArmouryPage(InventoryType Type, int EquipSlot, int Used, int Size);
@@ -925,6 +926,15 @@ public sealed class GameDataService
             if (page >= 0) pages.Add(new ArmouryPage(type, ArmouryPages[page].Slot, count, c->Size));
         }
 
+        // copies kept for glamour: Glamour Dresser (only known once its window was opened this session) and Armoire
+        var dresser = new HashSet<uint>();
+        var mirage = MirageManager.Instance();
+        if (mirage != null)
+            foreach (var id in mirage->PrismBoxItemIds)
+                if (id != 0) dresser.Add(id % 500_000);
+        var cabinetUi = UIState.Instance();
+        var cabinetLoaded = cabinetUi != null && cabinetUi->Cabinet.IsCabinetLoaded();
+
         var seen = new Dictionary<uint, int>();
         var inGearsets = 0;
         foreach (var (type, slot, key, baseId, hq, mat) in entries)
@@ -971,7 +981,9 @@ public sealed class GameDataService
             }
 
             items.Add(new CleanupItem(type, slot, baseId, hq, row.Name.ExtractText(), row.Icon, row.Rarity, itemIlvl,
-                equipSlot, mat, _cabinetByItem!.ContainsKey(baseId), owned.GetValueOrDefault(key) > 1, kind, reason));
+                equipSlot, mat, _cabinetByItem!.ContainsKey(baseId), owned.GetValueOrDefault(key) > 1, kind, reason,
+                InDresser: dresser.Contains(baseId),
+                InArmoire: cabinetLoaded && _cabinetByItem.TryGetValue(baseId, out var cab) && cabinetUi->Cabinet.IsItemInCabinet(cab)));
         }
 
         items.Sort((a, b) => a.Kind != b.Kind ? a.Kind.CompareTo(b.Kind) : a.ItemLevel.CompareTo(b.ItemLevel));

@@ -617,5 +617,7 @@
   "Overmeld: encaixe extra, pode falhar e gastar a matéria.": "Surcharge : emplacement supplémentaire, peut échouer et consommer la matéria.",
   "Reparar esta peça": "Réparer cette pièce",
   "Mostra também matérias que não servem para esta peça (ex.: de crafter numa peça de coleta).": "Affiche aussi les matérias inutiles pour cette pièce (ex. : matéria d'artisan sur une pièce de récolte).",
-  "Mostrar todas": "Tout afficher"
+  "Mostrar todas": "Tout afficher",
+  "Já tem uma cópia guardada no Armoire: descartar esta não perde o visual.": "Vous avez déjà un exemplaire rangé dans l'armoire : jeter celui-ci ne vous fait pas perdre l'apparence.",
+  "Já tem uma cópia no Glamour Dresser: descartar esta não perde o visual.": "Vous avez déjà un exemplaire dans le coffre à apparences : jeter celui-ci ne vous fait pas perdre l'apparence."
 }

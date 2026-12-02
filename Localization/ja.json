@@ -617,5 +617,7 @@
   "Overmeld: encaixe extra, pode falhar e gastar a matéria.": "禁断: 追加スロット。失敗するとマテリアを失うことがあります。",
   "Reparar esta peça": "この装備を修理",
   "Mostra também matérias que não servem para esta peça (ex.: de crafter numa peça de coleta).": "このアイテムに効果のないマテリアも表示します（例: ギャザラー装備にクラフターのマテリア）。",
-  "Mostrar todas": "すべて表示"
+  "Mostrar todas": "すべて表示",
+  "Já tem uma cópia guardada no Armoire: descartar esta não perde o visual.": "アーモアにすでに保管済みです。これを捨てても見た目は失われません。",
+  "Já tem uma cópia no Glamour Dresser: descartar esta não perde o visual.": "ミラージュドレッサーにすでに入っています。これを捨てても見た目は失われません。"
 }

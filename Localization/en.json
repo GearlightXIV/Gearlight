@@ -617,5 +617,7 @@
   "Overmeld: encaixe extra, pode falhar e gastar a matéria.": "Overmeld: an extra slot, it can fail and use up the materia.",
   "Reparar esta peça": "Repair this piece",
   "Mostra também matérias que não servem para esta peça (ex.: de crafter numa peça de coleta).": "Also shows materia that don't help this piece (e.g. crafter materia on a gathering piece).",
-  "Mostrar todas": "Show all"
+  "Mostrar todas": "Show all",
+  "Já tem uma cópia guardada no Armoire: descartar esta não perde o visual.": "You already have a copy stored in the Armoire: discarding this one won't lose the look.",
+  "Já tem uma cópia no Glamour Dresser: descartar esta não perde o visual.": "You already have a copy in the Glamour Dresser: discarding this one won't lose the look."
 }

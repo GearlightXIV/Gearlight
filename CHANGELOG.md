@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.26
+
+- Cleanup: pieces you already have a copy of in the Glamour Dresser get a dresser badge, and the Armoire badge turns gold when a copy is already stored there, so you know discarding that one won't lose the look. (The game only knows the Dresser's contents after you open it once per session.)
+
 ## 0.1.25
 
 - Supersampling: Hrothgar fur and skin no longer turn into big blocky pixels (a few reduced-size stage buffers weren't scaled up with the rest).
