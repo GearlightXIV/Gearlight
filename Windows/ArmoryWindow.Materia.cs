@@ -25,52 +25,54 @@ public sealed partial class ArmoryWindow
         var dl = ImGui.GetWindowDrawList();
         var availW = ImGui.GetContentRegionAvail().X;
 
-        // 1. 6x2 equipped gear slot icon selector
-        var gap = MathF.Round(4f * dScale);
-        var cellSize = MathF.Floor((availW - gap * 5f) / 6f);
-        var cellH = MathF.Round(cellSize * 0.78f);
-        cellH = Math.Clamp(cellH, MathF.Round(28f * dScale), MathF.Round(38f * dScale));
+        // 1. 6x2 equipped gear slot icon selector (same square icon style & size as Extract/Repair, no extra box behind)
+        var lineH = ImGui.GetTextLineHeight();
+        var blockH = MathF.Round(lineH * 2f + 2f * dScale);
+        var gap = MathF.Round(7f * dScale);
+        var maxFitSz = MathF.Floor((availW - gap * 5f) / 6f);
+        var iconSz = MathF.Min(maxFitSz, MathF.Max(MathF.Round(34f * dScale), blockH));
+        var rowTotalW = iconSz * 6f + gap * 5f;
+        var rowOffsetX = MathF.Max(0f, MathF.Round((availW - rowTotalW) * 0.5f));
 
         void DrawSlotRow((int SlotIdx, string Label)[] rowDefs)
         {
+            if (rowOffsetX > 0f) ImGui.SetCursorPosX(ImGui.GetCursorPosX() + rowOffsetX);
             for (var i = 0; i < rowDefs.Length; i++)
             {
                 if (i > 0) ImGui.SameLine(0, gap);
                 var sIdx = rowDefs[i].SlotIdx;
                 var slot = liveSlots.FirstOrDefault(s => s.SlotIndex == sIdx);
                 var pos = ImGui.GetCursorScreenPos();
-                var max = pos + new Vector2(cellSize, cellH);
+                var max = pos + new Vector2(iconSz, iconSz);
 
-                var clicked = ImGui.InvisibleButton($"##meldPick_{sIdx}", new Vector2(cellSize, cellH));
+                var clicked = ImGui.InvisibleButton($"##meldPick_{sIdx}", new Vector2(iconSz, iconSz));
                 var hov = ImGui.IsItemHovered();
+                if (hov && slot != null && slot.ItemId > 0)
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
                 if (clicked && slot != null && slot.ItemId > 0)
                     _meldSelectedSlot = sIdx;
 
                 var isSel = _meldSelectedSlot == sIdx;
                 var rarityCol = slot != null && slot.ItemId > 0 ? GameDataService.GetRarityColor(slot.Rarity) : ColBorder;
-                var bg = isSel ? ColBgCardSelected : hov ? ColBgCardHover : ColBgCard;
-                dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(bg), 5f);
-                dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(isSel ? ColGold : hov ? ColGlassHairlineGold : rarityCol),
-                    5f, ImDrawFlags.None, isSel ? 1.4f : 0.9f);
 
                 if (slot != null && slot.IconId > 0)
                 {
-                    var iconSz = MathF.Round(MathF.Min(cellSize, cellH) - 6f * dScale);
-                    var iMin = new Vector2(pos.X + (cellSize - iconSz) * 0.5f, pos.Y + (cellH - iconSz) * 0.5f);
                     var wrap = _textureProvider.TryGetIcon(slot.IconId, slot.IsHq, true);
-                    if (wrap != null) dl.AddImage(wrap.Handle, iMin, iMin + new Vector2(iconSz, iconSz));
+                    if (wrap != null)
+                        dl.AddImageRounded(wrap.Handle, pos, max, Vector2.Zero, Vector2.One, 0xFFFFFFFFu, 4f);
+                }
+                else
+                {
+                    dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(ColBgCard), 4f);
                 }
 
-                if (slot != null && slot.Materias.Count > 0)
+                if (isSel)
                 {
-                    var dotY = max.Y - 3.5f;
-                    var dotStart = pos.X + 4f;
-                    for (var m = 0; m < slot.Materias.Count; m++)
-                    {
-                        var mc = slot.Materias[m].IsOvermeld ? new Vector4(0.95f, 0.34f, 0.34f, 1f) : new Vector4(0.32f, 0.92f, 0.56f, 1f);
-                        dl.AddCircleFilled(new Vector2(dotStart + m * 5.2f, dotY), 1.8f, ImGui.ColorConvertFloat4ToU32(mc), 8);
-                    }
+                    dl.AddRect(pos - new Vector2(1.5f), max + new Vector2(1.5f),
+                        ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.45f }), 5.5f, ImDrawFlags.None, 2.0f);
                 }
+                dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(isSel ? ColGold : hov ? ColGlassHairlineGold : rarityCol),
+                    4f, ImDrawFlags.None, isSel ? 1.6f : 1.0f);
 
                 if (hov && slot != null)
                 {
@@ -82,6 +84,7 @@ public sealed partial class ArmoryWindow
         }
 
         DrawSlotRow(LeftArcSlots);
+        ImGui.Dummy(new Vector2(0, MathF.Round(2f * dScale)));
         DrawSlotRow(RightArcSlots);
 
         var activeSlot = liveSlots.FirstOrDefault(s => s.SlotIndex == _meldSelectedSlot)
@@ -97,20 +100,28 @@ public sealed partial class ArmoryWindow
         DrawFf80Hairline(dScale);
 
         // 2. Selected equipment summary card + slot pips + installed materias + Remove button
-        var lineH = ImGui.GetTextLineHeight();
-        var sumH = MathF.Max(MathF.Round(48f * dScale), MathF.Round(lineH * 2f + 16f * dScale));
+        // the piece's stats: base value + what the melded materia add (also stats only materia give)
+        var meldBonus = activeSlot.Materias.Where(m => m.Value > 0 && !string.IsNullOrWhiteSpace(m.StatName))
+            .GroupBy(m => m.StatName).ToDictionary(g => g.Key, g => g.Sum(m => m.Value));
+        var statRows = activeSlot.BaseStats.Select(st => (st.Name, Base: st.Value, Bonus: meldBonus.GetValueOrDefault(st.Name))).ToList();
+        foreach (var (stat, bonus) in meldBonus)
+            if (statRows.All(r => r.Name != stat)) statRows.Add((stat, 0, bonus));
+        var statLines = (statRows.Count + 1) / 2;
+        var statsH = statLines > 0 ? MathF.Round(statLines * lineH + 8f * dScale) : 0f;
+        var sumH = MathF.Max(MathF.Round(48f * dScale), MathF.Round(lineH * 2f + 16f * dScale)) + statsH;
         var sumPos = ImGui.GetCursorScreenPos();
         var sumMax = sumPos + new Vector2(availW, sumH);
         var activeRarity = GameDataService.GetRarityColor(activeSlot.Rarity);
         dl.AddRectFilled(sumPos, sumMax, ImGui.ColorConvertFloat4ToU32(ColBgCardSelected), 7f);
         dl.AddRect(sumPos, sumMax, ImGui.ColorConvertFloat4ToU32(ColGlassHairlineGold), 7f);
 
+        var headH = sumH - statsH; // name / slots part on top, stats grid below it
         var sumIconSz = MathF.Round(34f * dScale);
-        var sIconMin = new Vector2(sumPos.X + MathF.Round(8f * dScale), sumPos.Y + (sumH - sumIconSz) * 0.5f);
+        var sIconMin = new Vector2(sumPos.X + MathF.Round(8f * dScale), sumPos.Y + (headH - sumIconSz) * 0.5f);
         var sWrap = activeSlot.IconId > 0
             ? _textureProvider.TryGetIcon(activeSlot.IconId, activeSlot.IsHq, true)
             : null;
-        if (sWrap != null) dl.AddImage(sWrap.Handle, sIconMin, sIconMin + new Vector2(sumIconSz, sumIconSz));
+        if (sWrap != null) dl.AddImageRounded(sWrap.Handle, sIconMin, sIconMin + new Vector2(sumIconSz, sumIconSz), Vector2.Zero, Vector2.One, 0xFFFFFFFFu, 4f);
         dl.AddRect(sIconMin, sIconMin + new Vector2(sumIconSz, sumIconSz), ImGui.ColorConvertFloat4ToU32(activeRarity), 4f);
 
         var tx = sIconMin.X + sumIconSz + MathF.Round(9f * dScale);
@@ -125,7 +136,32 @@ public sealed partial class ArmoryWindow
             : caps.AllowsOvermeld
                 ? Loc.T("Slots: {0} seguros + {1} overmeld ({2}/5)", caps.SafeSlots, 5 - caps.SafeSlots, activeSlot.Materias.Count)
                 : Loc.T("Slots: {0}/{1} seguros", activeSlot.Materias.Count, caps.SafeSlots);
-        dl.AddText(new Vector2(tx, sumMax.Y - lineH - MathF.Round(6f * dScale)), ImGui.ColorConvertFloat4ToU32(ColTextDim), capDesc);
+        dl.AddText(new Vector2(tx, sumPos.Y + headH - lineH - MathF.Round(6f * dScale)), ImGui.ColorConvertFloat4ToU32(ColTextDim), capDesc);
+
+        if (statLines > 0)
+        {
+            // hairline, then two columns: "Perception 1,205 +28" (materia bonus in green)
+            var gy = sumPos.Y + headH;
+            dl.AddLine(new Vector2(sumPos.X + 10f * dScale, gy), new Vector2(sumMax.X - 10f * dScale, gy),
+                ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.84f, 0.62f, 0.18f)), 1f);
+            var colW = (availW - 24f * dScale) * 0.5f;
+            var green = new Vector4(0.45f, 0.92f, 0.55f, 1f);
+            for (var i = 0; i < statRows.Count; i++)
+            {
+                var (name, baseVal, bonus) = statRows[i];
+                var x0 = sumPos.X + 12f * dScale + (i % 2) * (colW + 4f * dScale);
+                var y0 = MathF.Round(gy + 4f * dScale + (i / 2) * lineH);
+                var val = baseVal > 0 ? baseVal.ToString("N0") : string.Empty;
+                var bon = bonus > 0 ? $"+{bonus}" : string.Empty;
+                var bonW = bon.Length > 0 ? ImGui.CalcTextSize(bon).X : 0f;
+                var valW = ImGui.CalcTextSize(val).X;
+                var right = x0 + colW - 6f * dScale;
+                if (bon.Length > 0) dl.AddText(new Vector2(MathF.Round(right - bonW), y0), ImGui.ColorConvertFloat4ToU32(green), bon);
+                var valX = right - bonW - (bon.Length > 0 && val.Length > 0 ? 5f * dScale : 0f) - valW;
+                if (val.Length > 0) dl.AddText(new Vector2(MathF.Round(valX), y0), ImGui.ColorConvertFloat4ToU32(ColIvory), val);
+                AddTextFit(dl, new Vector2(MathF.Round(x0), y0), ImGui.ColorConvertFloat4ToU32(ColTextDim), name, MathF.Max(20f, valX - x0 - 6f * dScale));
+            }
+        }
         ImGui.Dummy(new Vector2(availW, sumH));
 
         // Installed materias + Remover button on last materia
@@ -149,24 +185,18 @@ public sealed partial class ArmoryWindow
                 var remSz = isLast ? rowH - 6f : 0f;
                 var matLabel = $"{mat.StatName} +{mat.Value}  ({mat.Name})";
                 var matTxtX = rPos.X + 19f * dScale;
-                var textW = Math.Max(40f, availW - 26f * dScale - (isLast ? remSz + 6f * dScale : 0f));
+                var textW = Math.Max(40f, availW - 26f * dScale - (isLast ? remSz + 10f * dScale : 0f));
                 AddTextFit(dl, new Vector2(matTxtX, rPos.Y + (rowH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(ColIvory), matLabel, textW);
                 if (ImGui.IsMouseHoveringRect(rPos, new Vector2(matTxtX + textW, rMax.Y)) && ImGui.CalcTextSize(matLabel).X > textW)
                     ImGui.SetTooltip(matLabel);
 
                 if (isLast)
                 {
-                    var c = new Vector2(rMax.X - 3f - remSz * 0.5f, rPos.Y + rowH * 0.5f);
-                    ImGui.SetCursorScreenPos(c - new Vector2(remSz * 0.5f));
-                    var clicked = ImGui.InvisibleButton($"##remMat_{activeSlot.SlotIndex}", new Vector2(remSz));
-                    var hov = ImGui.IsItemHovered();
-                    var busy = _gearActions.IsBusy;
-                    var tint = busy ? ColTextDim : hov ? new Vector4(1f, 0.42f, 0.40f, 1f) : ColIvory;
-                    dl.AddCircleFilled(c, remSz * 0.5f, ImGui.ColorConvertFloat4ToU32(hov && !busy ? new Vector4(0.45f, 0.10f, 0.10f, 0.55f) : new Vector4(0.08f, 0.09f, 0.13f, 0.75f)), 20);
-                    dl.AddCircle(c, remSz * 0.5f, ImGui.ColorConvertFloat4ToU32(tint with { W = 0.55f }), 20, 1f);
-                    DrawTrashGlyph(dl, c, remSz * 0.26f, ImGui.ColorConvertFloat4ToU32(tint));
-                    if (hov) ImGui.SetTooltip(Loc.T("Remover matéria"));
-                    if (clicked && !busy) _gearActions.StartRetrieveMateria(activeSlot.SlotIndex);
+                    // same glass button + red pixel trash as Cleanup's discard (was a circled vector trash can)
+                    var c = new Vector2(rMax.X - 7f * dScale - remSz * 0.5f, rPos.Y + rowH * 0.5f); // same right margin as the meld buttons
+                    if (DrawGlassIconButton(dl, $"##remMat_{activeSlot.SlotIndex}", c, remSz, false, Loc.T("Remover matéria"), DrawDiscardGlyph)
+                        && !_gearActions.IsBusy)
+                        _gearActions.StartRetrieveMateria(activeSlot.SlotIndex);
 
                     ImGui.SetCursorScreenPos(new Vector2(rPos.X, rMax.Y));
                     ImGui.Dummy(new Vector2(availW, 1f));
@@ -180,9 +210,9 @@ public sealed partial class ArmoryWindow
 
         // BiS materia guidance if available
         List<BisMateriaRef>? bisExpectedMelds = null;
-        if (selectedGearset != null && _bisService.IsCombatJob(selectedGearset.JobAbbreviation))
+        if (selectedGearset != null && _bisService.SupportsBis(_bisService.KeyForJob(selectedGearset.ClassJobId)))
         {
-            var sheet = _bisService.GetOrStartFetch(selectedGearset.JobAbbreviation);
+            var sheet = _bisService.GetOrStartFetch(_bisService.KeyForJob(selectedGearset.ClassJobId));
             var bisSummary = _bisService.CompareGearset(selectedGearset, sheet);
             if (bisSummary != null && bisSummary.BySlot.TryGetValue(activeSlot.SlotIndex, out var comp) && comp.ExpectedSlot?.Materias.Count > 0)
             {
@@ -202,12 +232,21 @@ public sealed partial class ArmoryWindow
             return;
         }
 
-        ImGui.SetNextItemWidth(-1);
+        // only materia useful on this piece (crafter / gatherer / combat), unless "show all" is on
+        var showAllLabel = Loc.T("Mostrar todas");
+        var showAllW = ImGui.CalcTextSize(showAllLabel).X + ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + 4f;
+        ImGui.SetNextItemWidth(MathF.Max(80f, ImGui.GetContentRegionAvail().X - showAllW - ImGui.GetStyle().ItemSpacing.X));
         ImGui.InputTextWithHint("##MeldSearch", Loc.T("Filtrar matérias por nome ou status..."), ref _meldSearch, 48);
+        ImGui.SameLine();
+        ImGui.Checkbox(showAllLabel, ref _meldShowAll);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Mostra também matérias que não servem para esta peça (ex.: de crafter numa peça de coleta)."));
 
+        var pieceKind = _gameData.GetItemDiscipline(activeSlot.ItemId);
         var invMaterias = _gameData.GetInventoryMaterias();
         var eligible = invMaterias
             .Where(m => m.RequiredItemLevel <= caps.ItemLevel)
+            .Where(m => _meldShowAll || m.BaseParamId == 0 || GameDataService.StatDiscipline(m.BaseParamId) == pieceKind)
             .Where(m => string.IsNullOrWhiteSpace(_meldSearch)
                      || m.Name.Contains(_meldSearch, StringComparison.OrdinalIgnoreCase)
                      || m.StatName.Contains(_meldSearch, StringComparison.OrdinalIgnoreCase))
@@ -247,10 +286,13 @@ public sealed partial class ArmoryWindow
                         : null;
                     if (mWrap != null) cDl.AddImage(mWrap.Handle, mIconMin, mIconMin + new Vector2(mIconSz, mIconSz));
 
-                    var btnW = MathF.Round(72f * dScale);
-                    var btnH = MathF.Round(24f * dScale);
+                    // glass icon button (plugin standard) + success chance percentage badge
+                    var btnW = MathF.Round(26f * dScale);
+                    var chance = GameDataService.GetMeldSuccessChance(mat.Grade, activeSlot.Materias.Count, caps.SafeSlots, mat.IsOvermeldRestricted);
+                    var chanceText = chance > 0 ? $"{chance}%" : string.Empty;
+                    var chanceW = chanceText.Length > 0 ? ImGui.CalcTextSize(chanceText).X + 8f * dScale : 0f;
                     var mTxtX = mIconMin.X + mIconSz + MathF.Round(8f * dScale);
-                    var maxTxtW = Math.Max(40f, max.X - btnW - 14f * dScale - mTxtX);
+                    var maxTxtW = Math.Max(40f, max.X - btnW - chanceW - 14f * dScale - mTxtX);
 
                     var topColor = blockedDeepOvermeld ? ColTextDim : isBisRec ? ColGold : ColIvory;
                     AddTextFit(cDl, new Vector2(mTxtX, pos.Y + MathF.Round(4f * dScale)), ImGui.ColorConvertFloat4ToU32(topColor), mat.Name, maxTxtW);
@@ -258,10 +300,26 @@ public sealed partial class ArmoryWindow
                     var tagExtra = blockedDeepOvermeld ? Loc.T(" • Só 1º Overmeld") : isBisRec ? " • BiS" : "";
                     AddTextFit(cDl, new Vector2(mTxtX, max.Y - lineH - MathF.Round(4f * dScale)), ImGui.ColorConvertFloat4ToU32(ColTextDim), $"{mat.StatName} +{mat.StatValue}  (x{mat.Quantity}){tagExtra}", maxTxtW);
 
-                    ImGui.SetCursorScreenPos(new Vector2(max.X - btnW - MathF.Round(6f * dScale), pos.Y + (cardH - btnH) * 0.5f));
-                    var actionLbl = isOvermeldNext ? "Overmeld" : Loc.T("Engastar");
-                    if (DrawFf80ActionButton($"##meldDo_{mat.ItemId}", actionLbl, new Vector2(btnW, btnH),
-                        isBisRec && !blockedDeepOvermeld, dScale) && !blockedDeepOvermeld && !_gearActions.IsBusy)
+                    if (chanceText.Length > 0)
+                    {
+                        var chanceCol = chance >= 100
+                            ? new Vector4(0.45f, 0.92f, 0.55f, 1f)
+                            : chance >= 17
+                                ? new Vector4(0.95f, 0.76f, 0.34f, 1f)
+                                : new Vector4(0.96f, 0.45f, 0.40f, 1f);
+                        var cx = max.X - btnW - 12f * dScale - ImGui.CalcTextSize(chanceText).X;
+                        cDl.AddText(new Vector2(MathF.Round(cx), MathF.Round(pos.Y + (cardH - lineH) * 0.5f)),
+                            ImGui.ColorConvertFloat4ToU32(chanceCol), chanceText);
+                    }
+
+                    var meldTip = blockedDeepOvermeld
+                        ? Loc.T("Esta matéria só pode ir no 1º slot de overmeld.")
+                        : isOvermeldNext
+                            ? $"{Loc.T("Overmeld: encaixe extra, pode falhar e gastar a matéria.")} ({chance}%)"
+                            : $"{Loc.T("Engastar matéria")} ({chance}%)";
+                    if (DrawGlassIconButton(cDl, $"##meldDo_{mat.ItemId}", new Vector2(max.X - btnW * 0.5f - 7f * dScale, pos.Y + cardH * 0.5f), btnW,
+                            isBisRec && !blockedDeepOvermeld, meldTip, isOvermeldNext ? DrawOvermeldGlyph : DrawMeldGlyph)
+                        && !blockedDeepOvermeld && !_gearActions.IsBusy)
                     {
                         _gearActions.StartMeld(activeSlot.SlotIndex, mat.ItemId);
                     }
@@ -321,8 +379,12 @@ public sealed partial class ArmoryWindow
                 cDl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(ready ? ColBgCardSelected : ColBgCard), 7f);
                 cDl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(ready ? ColGlassHairlineGold : ColBorder), 7f);
 
-                var iconSz = MathF.Round(32f * dScale);
-                var iconMin = new Vector2(pos.X + MathF.Round(7f * dScale), pos.Y + (cardH - iconSz) * 0.5f);
+                // name + bar lines as one block centred in the card; the icon as tall as the block, so icon, text
+                // and button share the card's middle (a 32 px icon left the taller Axis text sticking out above it)
+                var blockH = MathF.Round(lineH * 2f + 2f * dScale);
+                var blockY = MathF.Round(pos.Y + (cardH - blockH) * 0.5f);
+                var iconSz = MathF.Max(MathF.Round(32f * dScale), blockH);
+                var iconMin = new Vector2(pos.X + MathF.Round(7f * dScale), MathF.Round(pos.Y + (cardH - iconSz) * 0.5f));
                 var wrap = slot.IconId > 0
                     ? _textureProvider.TryGetIcon(slot.IconId, slot.IsHq, true)
                     : null;
@@ -330,17 +392,21 @@ public sealed partial class ArmoryWindow
                 cDl.AddRect(iconMin, iconMin + new Vector2(iconSz, iconSz),
                     ImGui.ColorConvertFloat4ToU32(GameDataService.GetRarityColor(slot.Rarity)), 4f);
 
-                var btnW = ready ? MathF.Round(66f * dScale) : 0f;
-                var btnH = MathF.Round(23f * dScale);
+                var btnW = ready ? MathF.Round(26f * dScale) : 0f; // glass icon button
                 var txtX = iconMin.X + iconSz + MathF.Round(8f * dScale);
                 var maxTxtW = Math.Max(45f, max.X - (ready ? btnW + 14f * dScale : 10f * dScale) - txtX);
 
-                AddTextFit(cDl, new Vector2(txtX, pos.Y + MathF.Round(5f * dScale)), ImGui.ColorConvertFloat4ToU32(ready ? ColGold : ColIvory), slot.ItemName, maxTxtW);
+                AddTextFit(cDl, new Vector2(txtX, blockY), ImGui.ColorConvertFloat4ToU32(ready ? ColGold : ColIvory), slot.ItemName, maxTxtW);
 
                 // Sleek Spiritbond progress bar
-                var barW = Math.Max(50f, maxTxtW - 44f * dScale);
+                // second line: the bar and its percentage on one text line, the bar on the digits' visual middle
+                // (glyphs sit a bit below the line box's centre); anchoring the bar to the card bottom left the
+                // percentage hanging below it with the Axis font
+                var line2Y = blockY + MathF.Round(lineH + 2f * dScale);
+                var pctText = $"{pct:F0}%";
+                var barW = Math.Max(50f, maxTxtW - ImGui.CalcTextSize("100%").X - 8f * dScale);
                 var barH = MathF.Round(5.5f * dScale);
-                var barY = max.Y - MathF.Round(12f * dScale);
+                var barY = MathF.Round(line2Y + lineH * 0.56f - barH * 0.5f);
                 cDl.AddRectFilled(new Vector2(txtX, barY), new Vector2(txtX + barW, barY + barH),
                     ImGui.ColorConvertFloat4ToU32(ColGlassWell), barH * 0.5f);
                 if (pct > 0.5f)
@@ -349,14 +415,13 @@ public sealed partial class ArmoryWindow
                     cDl.AddRectFilled(new Vector2(txtX, barY), new Vector2(txtX + barW * (pct / 100f), barY + barH),
                         ImGui.ColorConvertFloat4ToU32(fillCol), barH * 0.5f);
                 }
-                cDl.AddText(new Vector2(txtX + barW + 6f * dScale, barY - lineH * 0.4f),
-                    ImGui.ColorConvertFloat4ToU32(ready ? ColGold : ColTextDim), $"{pct:F0}%");
+                cDl.AddText(new Vector2(MathF.Round(txtX + barW + 6f * dScale), line2Y),
+                    ImGui.ColorConvertFloat4ToU32(ready ? ColGold : ColTextDim), pctText);
 
                 if (ready)
                 {
-                    ImGui.SetCursorScreenPos(new Vector2(max.X - btnW - MathF.Round(7f * dScale), pos.Y + (cardH - btnH) * 0.5f));
-                    if (DrawFf80ActionButton($"##extOne_{slot.SlotIndex}", Loc.T("Extrair"), new Vector2(btnW, btnH),
-                        primaryGold: true, dScale) && !_gearActions.IsBusy)
+                    if (DrawGlassIconButton(cDl, $"##extOne_{slot.SlotIndex}", new Vector2(max.X - btnW * 0.5f - 7f * dScale, pos.Y + cardH * 0.5f), btnW, // centred on the card (looked best)
+                            true, Loc.T("Extrair matéria"), DrawExtractGlyph) && !_gearActions.IsBusy)
                     {
                         _gearActions.StartExtractSlot(slot.SlotIndex);
                     }
@@ -417,8 +482,12 @@ public sealed partial class ArmoryWindow
                 cDl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(ColBgCard), 7f);
                 cDl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(border), 7f);
 
-                var iconSz = MathF.Round(32f * dScale);
-                var iconMin = new Vector2(pos.X + MathF.Round(7f * dScale), pos.Y + (cardH - iconSz) * 0.5f);
+                // name + bar lines as one block centred in the card; the icon as tall as the block, so icon, text
+                // and button share the card's middle (a 32 px icon left the taller Axis text sticking out above it)
+                var blockH = MathF.Round(lineH * 2f + 2f * dScale);
+                var blockY = MathF.Round(pos.Y + (cardH - blockH) * 0.5f);
+                var iconSz = MathF.Max(MathF.Round(32f * dScale), blockH);
+                var iconMin = new Vector2(pos.X + MathF.Round(7f * dScale), MathF.Round(pos.Y + (cardH - iconSz) * 0.5f));
                 var wrap = item.IconId > 0
                     ? _textureProvider.TryGetIcon(item.IconId, false, true)
                     : null;
@@ -427,17 +496,18 @@ public sealed partial class ArmoryWindow
                     ImGui.ColorConvertFloat4ToU32(GameDataService.GetRarityColor(item.Rarity)), 4f);
 
                 var showBtn = item.NeedsRepair;
-                var btnW = showBtn ? MathF.Round(66f * dScale) : 0f;
-                var btnH = MathF.Round(23f * dScale);
+                var btnW = showBtn ? MathF.Round(26f * dScale) : 0f; // glass icon button
                 var txtX = iconMin.X + iconSz + MathF.Round(8f * dScale);
                 var maxTxtW = Math.Max(45f, max.X - (showBtn ? btnW + 14f * dScale : 10f * dScale) - txtX);
 
-                AddTextFit(cDl, new Vector2(txtX, pos.Y + MathF.Round(4f * dScale)), ImGui.ColorConvertFloat4ToU32(ColIvory), item.ItemName, maxTxtW);
+                AddTextFit(cDl, new Vector2(txtX, blockY), ImGui.ColorConvertFloat4ToU32(ColIvory), item.ItemName, maxTxtW);
 
                 var pctCol = low ? new Vector4(1f, 0.42f, 0.40f, 1f) : item.NeedsRepair ? ColGold : new Vector4(0.45f, 0.96f, 0.62f, 1f);
                 var barW = MathF.Round(72f * dScale);
                 var barH = MathF.Round(5f * dScale);
-                var barY = max.Y - MathF.Round(11f * dScale);
+                // bar + text on the second text line, the bar on the glyphs' visual middle (see the extract row)
+                var line2Y = blockY + MathF.Round(lineH + 2f * dScale);
+                var barY = MathF.Round(line2Y + lineH * 0.56f - barH * 0.5f);
                 var fillPct = Math.Clamp(item.ConditionPct / 100f, 0f, 1f);
                 cDl.AddRectFilled(new Vector2(txtX, barY), new Vector2(txtX + barW, barY + barH),
                     ImGui.ColorConvertFloat4ToU32(ColGlassWell), barH * 0.5f);
@@ -445,13 +515,13 @@ public sealed partial class ArmoryWindow
                     ImGui.ColorConvertFloat4ToU32(pctCol), barH * 0.5f);
 
                 var reqStr = $"{item.ConditionPct}% • {item.RepairJobAbbr} Lv.{item.RequiredJobLevel}";
-                AddTextFit(cDl, new Vector2(txtX + barW + 7f * dScale, barY - lineH * 0.45f), ImGui.ColorConvertFloat4ToU32(pctCol), reqStr, Math.Max(30f, maxTxtW - barW - 7f * dScale));
+                AddTextFit(cDl, new Vector2(MathF.Round(txtX + barW + 7f * dScale), line2Y),
+                    ImGui.ColorConvertFloat4ToU32(pctCol), reqStr, Math.Max(30f, maxTxtW - barW - 7f * dScale));
 
                 if (showBtn)
                 {
-                    ImGui.SetCursorScreenPos(new Vector2(max.X - btnW - MathF.Round(7f * dScale), pos.Y + (cardH - btnH) * 0.5f));
-                    if (DrawFf80ActionButton($"##repOne_{item.SlotIndex}", Loc.T("Reparar"), new Vector2(btnW, btnH),
-                        item.CanSelfRepair, dScale))
+                    if (DrawGlassIconButton(cDl, $"##repOne_{item.SlotIndex}", new Vector2(max.X - btnW * 0.5f - 7f * dScale, pos.Y + cardH * 0.5f), btnW, // centred on the card (looked best)
+                            item.CanSelfRepair, Loc.T("Reparar esta peça"), DrawRepairGlyph))
                     {
                         _gearActions.RepairSlot(item.SlotIndex);
                     }
@@ -475,14 +545,59 @@ public sealed partial class ArmoryWindow
         else _stageRenderer.LoadLocalPlayer();
     }
 
-    /// <summary>Small trash-can glyph centered on <paramref name="c"/> (half-width <paramref name="r"/>).</summary>
-    private static void DrawTrashGlyph(ImDrawListPtr dl, Vector2 c, float r, uint col)
+    private bool _meldShowAll;
+
+    // ---------- materia action glyphs (glass icon buttons, pixel-snapped like the other glyphs) ----------
+
+    // Simple shapes only: a diamond + arrow + slot bar crammed into 26 px read as a blur (feedback).
+
+    /// <summary>Meld: a materia diamond with a "+" (add materia).</summary>
+    private static void DrawMeldGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col) => DrawMateriaPlusGlyph(dl, c, sz, col);
+
+    /// <summary>Overmeld: the meld glyph in amber (an extra slot that can fail).</summary>
+    private static void DrawOvermeldGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint _)
+        => DrawMateriaPlusGlyph(dl, c, sz, ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 0.66f, 0.30f, 1f)));
+
+    private static void DrawMateriaPlusGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
     {
-        var t = MathF.Max(1.2f, r * 0.22f);
-        dl.AddLine(c + new Vector2(-r * 1.15f, -r * 0.85f), c + new Vector2(r * 1.15f, -r * 0.85f), col, t);       // lid
-        dl.AddLine(c + new Vector2(-r * 0.35f, -r * 1.15f), c + new Vector2(r * 0.35f, -r * 1.15f), col, t);       // handle
-        dl.AddQuad(c + new Vector2(-r * 0.85f, -r * 0.6f), c + new Vector2(r * 0.85f, -r * 0.6f),
-            c + new Vector2(r * 0.65f, r * 1.15f), c + new Vector2(-r * 0.65f, r * 1.15f), col, t);              // can
-        dl.AddLine(c + new Vector2(0f, -r * 0.3f), c + new Vector2(0f, r * 0.85f), col, t * 0.8f);                 // rib
+        var cx = MathF.Round(c.X);
+        var cy = MathF.Round(c.Y);
+        PixelGlyphs.Diamond(dl, new Vector2(cx - MathF.Round(sz * 0.07f), cy - MathF.Round(sz * 0.05f)), MathF.Round(sz * 0.21f), col);
+        // "+" in the lower-right corner, 2 px strokes
+        var px = cx + MathF.Round(sz * 0.20f);
+        var py = cy + MathF.Round(sz * 0.18f);
+        var h = MathF.Round(sz * 0.12f);
+        dl.AddRectFilled(new Vector2(px - h, py - 1f), new Vector2(px + h, py + 1f), col);
+        dl.AddRectFilled(new Vector2(px - 1f, py - h), new Vector2(px + 1f, py + h), col);
+    }
+
+    /// <summary>Extract: a materia diamond with sparkles around it (a new materia coming out).</summary>
+    private static void DrawExtractGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var cx = MathF.Round(c.X);
+        var cy = MathF.Round(c.Y);
+        var r = MathF.Round(sz * 0.19f);
+        PixelGlyphs.Diamond(dl, new Vector2(cx, cy), r, col);
+        // four 2x2 sparkles on the diagonals, a little away from the diamond's sides
+        var d = MathF.Round(r * 0.5f + sz * 0.16f);
+        foreach (var (sx, sy) in new[] { (-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f) })
+        {
+            var p = new Vector2(cx + sx * d, cy + sy * d);
+            dl.AddRectFilled(p - new Vector2(1f), p + new Vector2(1f), col);
+        }
+    }
+
+    /// <summary>Repair: a hammer (diagonal handle, head across its top).</summary>
+    private static void DrawRepairGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var cx = MathF.Round(c.X);
+        var cy = MathF.Round(c.Y);
+        var k = sz / 26f;
+        // handle: from bottom-left to the head
+        dl.AddLine(new Vector2(cx - 6f * k, cy + 6f * k), new Vector2(cx + 2f * k, cy - 2f * k), col, 2f);
+        // head: a short bar perpendicular to the handle, at its top-right end
+        var hc = new Vector2(cx + 3f * k, cy - 3f * k);
+        var along = new Vector2(1f, 1f) / MathF.Sqrt(2f);   // across the handle
+        dl.AddLine(hc - along * 5f * k, hc + along * 5f * k, col, 4f);
     }
 }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.24
+
+- Materia melding works again (it was opening the wrong game action) and follows the game's real steps, so success and failure are reported correctly. The meld list only shows materia useful for the selected piece ("Show all" lists every one), and the piece card shows its stats with what the melded materia add.
+- While extracting, melding or retrieving materia, the character on the stage performs the same movement as your character (any pose prop is hidden meanwhile), and extraction shows a progress bar.
+- Extraction no longer gets stuck on "Extracting…", works when another plugin (e.g. Automaton) confirms the game's dialog, no longer flashes the game's window at the end, and no longer pops an item tooltip up behind Gearlight.
+- Cleanup: Discard now opens the game's own discard confirmation for Armoury pieces; layout and icon fixes.
+- BiS for crafters and gatherers: the best gear for each slot from the game data, or your own Etro link. BiS also works on German and French clients now.
+- Game Yes/No prompts show inside Gearlight in its own style; "Show" closes Gearlight so you can answer in the game, and it comes back afterwards.
+- Examine: the Free Company's full name on hovering its tag, zoom out as well as in, weapon / headgear / visor toggles, and "Copy glamour" to try that look on your own character in Try On (or try single pieces), with a button back to the Examine.
+- Weapon: hide / show the weapon separately from drawn / sheathed, remembered per job.
+- Try On: pose, camera and light changes made there stay in Try On; leaving it brings back your job's look.
+- Materia, extraction and repair use the plugin's icon buttons; several alignment fixes (Glamour Plate dye dots, Overmeld button, cards).
+
 ## 0.1.23
 
 - New: Try On (left menu). The gear slots around your character turn blank: click one to browse every item of the game for that slot (search, filters for owned / dyeable / your job, sorting) and see it on your character just by hovering it; click to keep it. Right-click a slot to dye it or undo it. Save whole looks and put them back on later. Leaving Try On (Exit, ESC or closing the window) puts your real look back.

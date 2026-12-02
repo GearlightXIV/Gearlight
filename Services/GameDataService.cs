@@ -135,7 +135,11 @@ public sealed record InventoryMateriaOption(
     int StatValue,
     uint RequiredItemLevel,
     int Quantity,
-    bool IsOvermeldRestricted);
+    bool IsOvermeldRestricted,
+    uint BaseParamId = 0);
+
+/// <summary>Who a piece (or a materia's stat) is for: combat jobs, crafters or gatherers.</summary>
+public enum GearDiscipline { Combat, Crafter, Gatherer }
 
 public sealed record SlotMeldCapabilities(
     int SafeSlots,
@@ -286,7 +290,7 @@ public sealed class GameDataService
 
     private readonly Dictionary<uint, List<PoseOption>> _poseCache = new();
     private readonly Dictionary<uint, ushort> _defaultBattlePoseCache = new();
-    private readonly Dictionary<uint, (ushort MateriaId, byte Grade, string StatName, int Value, uint IconId, uint RequiredIlvl)> _materiaByItemId = new();
+    private readonly Dictionary<uint, (ushort MateriaId, byte Grade, string StatName, int Value, uint IconId, uint RequiredIlvl, uint BaseParamId)> _materiaByItemId = new();
 
     public static readonly string[] SlotNames =
     [
@@ -483,7 +487,8 @@ public sealed class GameDataService
                         statName,
                         row.Value[g],
                         (uint)itemRow.Value.Icon,
-                        itemRow.Value.LevelItem.RowId);
+                        itemRow.Value.LevelItem.RowId,
+                        row.BaseParam.RowId);
                 }
             }
         }
@@ -1877,6 +1882,13 @@ public sealed class GameDataService
         _itemSources = map;
     }
 
+    /// <summary>The local player's cast in progress (materia extraction is one): elapsed and total seconds.</summary>
+    public (float Current, float Total)? GetLocalCast()
+    {
+        if (_objectTable.LocalPlayer is not { } pc || !pc.IsCasting || pc.TotalCastTime <= 0f) return null;
+        return (pc.CurrentCastTime, pc.TotalCastTime);
+    }
+
     /// <summary>Local player's sex from the customize data (0 = male, 1 = female); null when unknown.</summary>
     public byte? GetLocalSex()
     {
@@ -2453,6 +2465,26 @@ public sealed class GameDataService
         return result;
     }
 
+    /// <summary>Crafter / gatherer / combat piece, from the jobs its ClassJobCategory allows.</summary>
+    public GearDiscipline GetItemDiscipline(uint itemId)
+    {
+        var cat = _items?.GetRowOrDefault(itemId % 1_000_000)?.ClassJobCategory.RowId ?? 0;
+        if (cat > 1)
+        {
+            if (IsJobInCategoryRow(cat, 8)) return GearDiscipline.Crafter;   // CRP
+            if (IsJobInCategoryRow(cat, 16)) return GearDiscipline.Gatherer; // MIN
+        }
+        return GearDiscipline.Combat;
+    }
+
+    /// <summary>Crafter (Craftsmanship 70, Control 71, CP 11) / gatherer (Gathering 72, Perception 73, GP 10) / combat stat.</summary>
+    public static GearDiscipline StatDiscipline(uint baseParamId) => baseParamId switch
+    {
+        70 or 71 or 11 => GearDiscipline.Crafter,
+        72 or 73 or 10 => GearDiscipline.Gatherer,
+        _ => GearDiscipline.Combat,
+    };
+
     public unsafe List<InventoryMateriaOption> GetInventoryMaterias()
     {
         var counts = new Dictionary<uint, int>();
@@ -2498,7 +2530,8 @@ public sealed class GameDataService
                 StatValue: info.Value,
                 RequiredItemLevel: info.RequiredIlvl,
                 Quantity: qty,
-                IsOvermeldRestricted: restricted));
+                IsOvermeldRestricted: restricted,
+                BaseParamId: info.BaseParamId));
         }
 
         return result
@@ -2520,6 +2553,32 @@ public sealed class GameDataService
         var ilvl = row?.LevelItem.RowId ?? slot.ItemLevel;
         var count = slot.Materias.Count;
         return new SlotMeldCapabilities(safe, max, overmeld, ilvl, count, count < max);
+    }
+
+    /// <summary>
+    /// Official FFXIV materia melding success rate (0..100%) for the next slot on a piece.
+    /// Safe slots are always 100%; forbidden (overmeld) slots 1..4 depend on materia grade (I..XII).
+    /// Returns 0 when an even-grade (VI/VIII/X/XII) materia is blocked past the 1st overmeld slot.
+    /// </summary>
+    public static int GetMeldSuccessChance(int grade, int currentMateriaCount, int safeSlots, bool isOvermeldRestricted)
+    {
+        if (currentMateriaCount < safeSlots)
+            return 100;
+
+        var overmeldIndex = currentMateriaCount - safeSlots; // 0 = 1st overmeld, 1 = 2nd, 2 = 3rd, 3 = 4th
+        if (overmeldIndex < 0 || overmeldIndex > 3)
+            return 0;
+        if (overmeldIndex > 0 && isOvermeldRestricted)
+            return 0;
+
+        return grade switch
+        {
+            1 => overmeldIndex switch { 0 => 45, 1 => 24, 2 => 14, _ => 8 },
+            2 => overmeldIndex switch { 0 => 35, 1 => 19, 2 => 11, _ => 7 },
+            3 => overmeldIndex switch { 0 => 29, 1 => 16, 2 => 10, _ => 6 },
+            4 => overmeldIndex switch { 0 => 24, 1 => 14, 2 => 8, _ => 6 },
+            _ => overmeldIndex switch { 0 => 17, 1 => 10, 2 => 7, _ => 5 },
+        };
     }
 
     public unsafe (bool Loaded, bool CanApplyNow, List<GlamourPlateInfo> Plates) GetGlamourPlatesInfo()

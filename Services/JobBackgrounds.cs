@@ -53,6 +53,8 @@ public class JobStageState
     public float PoseTime { get; set; }
     public float EmoteElapsed { get; set; }
     public bool WeaponDrawn { get; set; } = true;
+    /// <summary>Weapon hidden on the stage (MAIN ARM toggle), independent from drawn / sheathed.</summary>
+    public bool WeaponHidden { get; set; }
     public StageSceneSnapshot? Camera { get; set; } // null = camera preset
     public LightingPreset Lighting { get; set; } = LightingPreset.NaturalStudio;
     public bool UseHeadgearOverride { get; set; }

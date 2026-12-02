@@ -164,11 +164,42 @@ public sealed class BisService : IDisposable
 
     public bool IsCombatJob(string jobAbbr) => !string.IsNullOrWhiteSpace(jobAbbr) && CombatJobs.Contains(jobAbbr);
 
+    // Crafters / gatherers: no official BiS source exists, so their "BiS" is built from the game data (best piece of
+    // each slot) unless the player pastes their own Etro / XivGear set.
+    private static readonly HashSet<string> CrafterGathererJobs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CRP", "BSM", "ARM", "GSM", "LTW", "WVR", "ALC", "CUL", "MIN", "BTN", "FSH",
+    };
+
+    public bool IsCrafterOrGatherer(string jobKey) => !string.IsNullOrWhiteSpace(jobKey) && CrafterGathererJobs.Contains(jobKey);
+
+    /// <summary>Jobs the BiS features cover: combat jobs and crafters / gatherers.</summary>
+    public bool SupportsBis(string jobKey) => IsCombatJob(jobKey) || IsCrafterOrGatherer(jobKey);
+
+    private Dictionary<uint, string>? _englishAbbrByJob;
+
+    /// <summary>
+    /// The job's BiS key: its English abbreviation ("PLD", "CRP"), whatever the client language. The gearset's own
+    /// abbreviation is in the client language (German/French ones differ), which made BiS lookups miss there.
+    /// </summary>
+    public string KeyForJob(uint classJobId)
+    {
+        if (_englishAbbrByJob == null)
+        {
+            _englishAbbrByJob = new Dictionary<uint, string>();
+            var sheet = _dataManager.GetExcelSheet<ClassJob>(Dalamud.Game.ClientLanguage.English);
+            if (sheet != null)
+                foreach (var row in sheet)
+                    if (row.Abbreviation.ExtractText() is { Length: > 0 } a) _englishAbbrByJob[row.RowId] = a.ToUpperInvariant();
+        }
+        return _englishAbbrByJob.TryGetValue(classJobId, out var key) ? key : string.Empty;
+    }
+
     public JobBisSheet? GetOrStartFetch(string jobAbbr)
     {
         if (string.IsNullOrWhiteSpace(jobAbbr)) return null;
         var key = jobAbbr.ToUpperInvariant();
-        if (!CombatJobs.Contains(key)) return null;
+        if (!SupportsBis(key)) return null;
 
         if (_cache.TryGetValue(key, out var existing))
             return existing;
@@ -177,7 +208,9 @@ public sealed class BisService : IDisposable
         {
             JobAbbr = key,
             State = BisLoadState.Loading,
-            StatusMessage = Loc.T("Consultando BiS oficial de {0} (The Balance / XivGear)...", key),
+            StatusMessage = IsCrafterOrGatherer(key)
+                ? Loc.T("Montando o melhor equipamento do jogo para {0}...", key)
+                : Loc.T("Consultando BiS oficial de {0} (The Balance / XivGear)...", key),
         };
 
         if (_cache.TryAdd(key, sheet))
@@ -365,6 +398,12 @@ public sealed class BisService : IDisposable
             if (_config.CustomBisUrlByJob.TryGetValue(jobAbbr, out var customUrl) && !string.IsNullOrWhiteSpace(customUrl))
             {
                 await LoadFromCustomUrlAsync(customUrl, target);
+                return;
+            }
+
+            if (IsCrafterOrGatherer(jobAbbr))
+            {
+                await Task.Run(() => BuildBestFromGameData(jobAbbr, target)); // ~50k items: off the UI thread
                 return;
             }
 
@@ -730,6 +769,84 @@ public sealed class BisService : IDisposable
         target.SourceLabel = sourceLabel;
         target.StatusMessage = string.Empty;
         target.State = BisLoadState.Loaded;
+    }
+
+    /// <summary>
+    /// Crafter / gatherer "BiS" from the game data: the highest item level piece each slot can take for this job
+    /// (newest on ties; a unique ring is not doubled). No materia: melds for crafters depend on the player's goals.
+    /// </summary>
+    private void BuildBestFromGameData(string jobKey, JobBisSheet target)
+    {
+        var jobId = _englishAbbrByJob?.FirstOrDefault(kv => kv.Value == jobKey).Key ?? 0;
+        var categories = _dataManager.GetExcelSheet<ClassJobCategory>();
+        if (jobId == 0 || _items == null || categories == null)
+        {
+            target.State = BisLoadState.NotAvailable;
+            target.StatusMessage = Loc.T("BiS automático de {0} indisponível no momento (cole um link do XivGear ou Etro abaixo!).", jobKey);
+            return;
+        }
+
+        var allowed = new Dictionary<uint, bool>();
+        bool JobIn(uint categoryRow)
+        {
+            if (allowed.TryGetValue(categoryRow, out var ok)) return ok;
+            ok = categoryRow > 1 && categories.GetRowOrDefault(categoryRow) is { } c && jobKey switch
+            {
+                "CRP" => c.CRP, "BSM" => c.BSM, "ARM" => c.ARM, "GSM" => c.GSM, "LTW" => c.LTW, "WVR" => c.WVR,
+                "ALC" => c.ALC, "CUL" => c.CUL, "MIN" => c.MIN, "BTN" => c.BTN, "FSH" => c.FSH,
+                _ => false,
+            };
+            allowed[categoryRow] = ok;
+            return ok;
+        }
+
+        // best (and second best, for the rings) per slot
+        var best = new Dictionary<int, List<Item>>();
+        foreach (var row in _items)
+        {
+            if (row.LevelItem.RowId <= 1 || !JobIn(row.ClassJobCategory.RowId)) continue;
+            if (row.EquipSlotCategory.ValueNullable is not { } e) continue;
+            var slot = e.MainHand == 1 ? 0 : e.OffHand == 1 ? 1 : e.Head == 1 ? 2 : e.Body == 1 ? 3 : e.Gloves == 1 ? 4
+                : e.Legs == 1 ? 6 : e.Feet == 1 ? 7 : e.Ears == 1 ? 8 : e.Neck == 1 ? 9 : e.Wrists == 1 ? 10
+                : e.FingerR == 1 || e.FingerL == 1 ? 11 : -1;
+            if (slot < 0 || string.IsNullOrWhiteSpace(row.Name.ExtractText())) continue;
+            if (!best.TryGetValue(slot, out var list)) best[slot] = list = new List<Item>();
+            list.Add(row);
+        }
+
+        var slots = new Dictionary<int, BisSlotRef>();
+        uint topIlvl = 0;
+        foreach (var (slot, list) in best)
+        {
+            var ordered = list.OrderByDescending(i => i.LevelItem.RowId).ThenByDescending(i => i.RowId).ToList();
+            var first = ordered[0];
+            slots[slot] = BuildBisSlotRef(slot, first.RowId, new List<BisMateriaRef>());
+            topIlvl = Math.Max(topIlvl, first.LevelItem.RowId);
+            if (slot == 11)
+            {
+                // second ring: the same one again unless it is unique (can't wear two)
+                var second = first.IsUnique ? ordered.Skip(1).FirstOrDefault(i => i.RowId != first.RowId) : first;
+                if (second.RowId != 0) slots[12] = BuildBisSlotRef(12, second.RowId, new List<BisMateriaRef>());
+            }
+        }
+
+        if (slots.Count == 0)
+        {
+            target.State = BisLoadState.NotAvailable;
+            target.StatusMessage = Loc.T("BiS automático de {0} indisponível no momento (cole um link do XivGear ou Etro abaixo!).", jobKey);
+            return;
+        }
+
+        var name = Loc.T("Melhor equipamento do jogo (ILV {0})", topIlvl);
+        target.Sets.Clear();
+        target.Sets.Add(new BisGearsetRef(name,
+            Loc.T("A peça de maior nível de cada slot para este job, pelos dados do jogo (sem matérias). Cole um link do Etro abaixo para usar o seu próprio set."),
+            0, null, 0, slots));
+        target.SheetName = name;
+        target.SourceLabel = Loc.T("Dados do jogo");
+        target.StatusMessage = string.Empty;
+        target.State = BisLoadState.Loaded;
+        _log.Information($"[Gearlight] BiS de {jobKey} montado pelos dados do jogo: {slots.Count} peças, ILV máx. {topIlvl}.");
     }
 
     private BisSlotRef BuildBisSlotRef(int slotIdx, uint itemId, List<BisMateriaRef> materias)

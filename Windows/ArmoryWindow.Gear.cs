@@ -60,9 +60,19 @@ public sealed partial class ArmoryWindow
 
         DrawDyePreviewMenu(slot, isEquipped);
 
-        // Try On on our own stage (never the game's Try On window). With a glamour, this shows the real item underneath.
-        if (ImGui.MenuItem(slot.GlamourId != 0 ? Loc.T("Experimentar no palco (sem glamour)") : Loc.T("Experimentar no palco")))
+        // Try On on our own stage (never the game's Try On window).
+        // When inspecting someone else, try on the piece they are visually wearing (glamour + dyes) on our own character.
+        if (_inspect != null)
+        {
+            var tryId = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
+            var tryName = slot.GlamourId != 0 && !string.IsNullOrWhiteSpace(slot.GlamourName) ? slot.GlamourName : slot.ItemName;
+            if (ImGui.MenuItem(Loc.T("Experimentar no palco")))
+                TryOnOnStage(tryId, tryName, slot.Stain0Id, slot.Stain1Id);
+        }
+        else if (ImGui.MenuItem(slot.GlamourId != 0 ? Loc.T("Experimentar no palco (sem glamour)") : Loc.T("Experimentar no palco")))
+        {
             TryOnOnStage(slot.ItemId, slot.ItemName);
+        }
 
         if (ImGui.MenuItem(Loc.T("Procurar Item (Item Search)")))
             _gameData.SearchForItem(slot.ItemId);
@@ -207,10 +217,29 @@ public sealed partial class ArmoryWindow
     }
 
     /// <summary>Shows an item on the 3D stage character (the game's Try On window is not used).</summary>
-    private void TryOnOnStage(uint itemId, string itemName)
+    private void TryOnOnStage(uint itemId, string itemName, byte stain0 = 0, byte stain1 = 0)
     {
         var slot = _gameData.GetEquipSlotIndex(itemId);
-        if (slot < 0 || !_stageRenderer.TryOnStage(itemId, slot))
+        if (slot < 0)
+        {
+            ShowToast(Loc.T("Não dá para experimentar este item no palco agora."));
+            return;
+        }
+        if (_inspect != null)
+        {
+            // While inspecting someone else, the stage displays the game's Examine CharaView (read-only):
+            // switch to our own character in Try On mode and apply this piece (+ its dyes) as soon as it loads.
+            _pendingTryOnLook = new WardrobeLook
+            {
+                Name = itemName,
+                Pieces = [new WardrobePiece { Slot = slot, ItemId = itemId % 1_000_000, Stain0 = stain0, Stain1 = stain1 }],
+            };
+            _tryOnReturnInspect = _inspect;
+            ExitInspect(keepGameWindow: true);
+            EnterTryOnMode();
+            return;
+        }
+        if (!_stageRenderer.TryOnStage(itemId, slot, stain0, stain1))
         {
             ShowToast(Loc.T("Não dá para experimentar este item no palco agora."));
             return;

@@ -331,7 +331,7 @@ public sealed partial class ArmoryWindow
             var dyeW = 0f;
             if (item != null)
             {
-                var dx = pos.X + w - 6f * dScale;
+                var dx = pos.X + w - 14f * dScale; // clear of the scrollbar (they touched it)
                 foreach (var c in new[] { item.Stain1Color, item.Stain0Color })
                 {
                     if (c is not { } col) continue;

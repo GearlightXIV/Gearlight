@@ -47,6 +47,7 @@ public sealed class Plugin : IDalamudPlugin
         ISigScanner sigScanner,
         IKeyState keyState,
         ICondition condition,
+        IToastGui toastGui,
         IPluginLog pluginLog)
     {
         PluginInterface = pluginInterface;
@@ -138,7 +139,7 @@ public sealed class Plugin : IDalamudPlugin
 
         _disposeLog = pluginLog;
         var gameData = new GameDataService(dataManager, playerState, objectTable, pluginLog);
-        _gearActions = new GearActionService(gameGui, condition, addonLifecycle, pluginLog);
+        _gearActions = new GearActionService(gameGui, condition, addonLifecycle, toastGui, pluginLog);
         _customPoseService = new CustomPoseService(gameInterop, sigScanner, pluginInterface.ConfigDirectory.FullName, pluginLog);
         _bisService = new BisService(dataManager, config, pluginLog);
         _fonts = new FfFonts(pluginInterface);
@@ -242,6 +243,7 @@ public sealed class Plugin : IDalamudPlugin
         _hotkey.Update();
         _inspect.Update();
         _gearActions.Update(dt);
+        _armoryWindow.TickBackground();
         _stageRenderer.Update(_armoryWindow.IsOpen, dt);
     }
 

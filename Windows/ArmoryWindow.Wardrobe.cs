@@ -19,6 +19,8 @@ public sealed partial class ArmoryWindow
     private static readonly int[] WardrobeSlots = [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12];
 
     private bool _tryOnMode;
+    private WardrobeLook? _pendingTryOnLook;
+    private InspectSnapshot? _tryOnReturnInspect;
     private int _wardrobePickerSlot = -1;
     private string _wardrobePickerSearch = string.Empty;
     private List<WardrobeItem>? _wardrobeResults;
@@ -49,6 +51,10 @@ public sealed partial class ArmoryWindow
 
     private double _tryOnEnteredAt;
 
+    // The job's scene (pose, emote, expression, pause, camera, light, background) when Try On started: changes made
+    // there are only for Try On, so leaving puts this back instead of keeping them as the job's look.
+    private SavedStageScene? _tryOnSceneStash;
+
     private void EnterTryOnMode()
     {
         _tryOnMode = true;
@@ -59,14 +65,47 @@ public sealed partial class ArmoryWindow
         _classOverviewOpen = false;
         _gameData.GetWardrobeIndex(); // start building the item list now
         _stageRenderer.LogStageItems();
+        _tryOnSceneStash = _stageRenderer.CaptureScene("tryon");
+    }
+
+    private void TickPendingTryOnLook(GearsetInfo? selectedGearset)
+    {
+        if (_pendingTryOnLook == null || _inspect != null) return;
+        if (!_tryOnMode) { _pendingTryOnLook = null; return; }
+        if (!_stageRenderer.IsReady || _stageRenderer.HoldingForPause) return;
+
+        var look = _pendingTryOnLook;
+        _pendingTryOnLook = null;
+        ApplyWardrobeLook(look, selectedGearset?.ClassJobId ?? 0);
+        ShowToast(Loc.T("Glamour de {0} vestido no Provador!", look.Name));
     }
 
     private void ExitTryOnMode()
     {
         _tryOnMode = false;
+        _pendingTryOnLook = null;
+        if (_tryOnReturnInspect != null)
+        {
+            _tryOnReturnInspect = null;
+            CloseGameInspectWindow?.Invoke();
+        }
         _wardrobePickerSlot = -1;
         _hover = null;
         _hoverThisFrame = null;
+
+        // pose / camera / light changed during Try On: put the job's own scene back (one reload, which also drops
+        // every tried piece); otherwise just undo the pieces
+        var stash = _tryOnSceneStash;
+        _tryOnSceneStash = null;
+        if (stash != null && _stageRenderer.CaptureScene("tryon") is { } now && UndoKey(now) != UndoKey(stash)
+            && _stageRenderer.PrepareScene(stash))
+        {
+            var gs = _gearsets.FirstOrDefault(g => g.Id == _selectedGearsetId);
+            if (gs != null && !gs.IsEquipped) _stageRenderer.LoadGearsetPreview(gs);
+            else _stageRenderer.LoadLocalPlayer();
+            _undoQuietUntil = DateTime.UtcNow.AddSeconds(2); // don't record the restore as a new undo step
+            return;
+        }
         if (_stageRenderer.TryOnCount > 0) _stageRenderer.RevertAllTryOn();
     }
 
@@ -101,6 +140,7 @@ public sealed partial class ArmoryWindow
         var btnH = MathF.Round(22f * s);
 
         string title, looks, undo, exit;
+        string? backInspect = null;
         float titleW;
         using (_fonts.MiedingerSmall.Push())
         {
@@ -108,6 +148,11 @@ public sealed partial class ArmoryWindow
             looks = Loc.T("Looks").ToUpperInvariant();
             undo = Loc.T("Desfazer tudo").ToUpperInvariant();
             exit = Loc.T("Sair").ToUpperInvariant();
+            if (_tryOnReturnInspect is { } ret)
+            {
+                var firstName = ret.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? ret.Name;
+                backInspect = Loc.T("Voltar ({0})", firstName).ToUpperInvariant();
+            }
             titleW = ImGui.CalcTextSize(title).X;
         }
         float BtnW(string t)
@@ -116,7 +161,11 @@ public sealed partial class ArmoryWindow
         }
         var gap = MathF.Round(6f * s);
         var canUndo = _stageRenderer.TryOnCount > 0;
-        var totalW = titleW + 14f * s + BtnW(looks) + gap + (canUndo ? BtnW(undo) + gap : 0f) + BtnW(exit);
+        var backW = backInspect != null ? BtnW(backInspect) : 0f;
+        var totalW = titleW + 14f * s + BtnW(looks) + gap
+                     + (canUndo ? BtnW(undo) + gap : 0f)
+                     + (backInspect != null ? backW + gap : 0f)
+                     + BtnW(exit);
         var pad = MathF.Round(8f * s);
         var barMin = new Vector2(MathF.Round(min.X + size.X * 0.5f - totalW * 0.5f - pad), MathF.Round(cy - btnH * 0.5f - pad * 0.6f));
         var barMax = new Vector2(barMin.X + totalW + pad * 2f, MathF.Round(cy + btnH * 0.5f + pad * 0.6f));
@@ -144,6 +193,29 @@ public sealed partial class ArmoryWindow
             if (DrawFf80MiedingerButton("##tryOnUndoAll", undo, new Vector2(BtnW(undo), btnH), false, s))
                 _stageRenderer.RevertAllTryOn();
             x += BtnW(undo) + gap;
+        }
+
+        if (backInspect != null && _tryOnReturnInspect is { } returnSnap)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(x, y));
+            if (DrawFf80MiedingerButton("##tryOnBackInspect", backInspect, new Vector2(backW, btnH), false, s, highlighted: true))
+            {
+                _tryOnMode = false;
+                _pendingTryOnLook = null;
+                _tryOnReturnInspect = null;
+                _wardrobePickerSlot = -1;
+                _hover = null;
+                _hoverThisFrame = null;
+                _tryOnSceneStash = null;
+                ShowInspect(returnSnap);
+                return;
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                ImGui.SetTooltip(Loc.T("Voltar ao Examine de {0}.", returnSnap.Name));
+            }
+            x += backW + gap;
         }
 
         ImGui.SetCursorScreenPos(new Vector2(x, y));

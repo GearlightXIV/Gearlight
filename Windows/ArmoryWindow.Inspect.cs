@@ -29,12 +29,12 @@ public sealed partial class ArmoryWindow
     /// <summary>Set by the plugin: closes the hidden game Examine window kept open while Gearlight shows it.</summary>
     public Action? CloseGameInspectWindow { get; set; }
 
-    private void ExitInspect()
+    private void ExitInspect(bool keepGameWindow = false)
     {
         if (_inspect == null) return;
         _inspect = null;
         _stageRenderer.RestoreGameInspectBackground(); // before the game window (and its slot) closes
-        CloseGameInspectWindow?.Invoke();
+        if (!keepGameWindow) CloseGameInspectWindow?.Invoke();
         RefreshData(selectEquipped: true);
         _stageRenderer.LoadLocalPlayer();
     }
@@ -74,6 +74,26 @@ public sealed partial class ArmoryWindow
             y += ts.Y + 10f * s;
         }
 
+        // "Copy Glamour" button: switches to our own character in Try On mode wearing the inspected player's glamour & dyes.
+        var copyLabel = Loc.T("Copiar glamour");
+        float copyW;
+        using (_fonts.MiedingerSmall.Push())
+            copyW = MathF.Round(ImGui.CalcTextSize(copyLabel.ToUpperInvariant()).X + 22f * s);
+        var copyH = MathF.Round(24f * s);
+        ImGui.SetCursorScreenPos(new Vector2(x, y));
+        var copyClicked = DrawFf80MiedingerButton("##InspectCopyGlam", copyLabel, new Vector2(copyW, copyH), primaryGold: true, dScale: s);
+        if (ImGui.IsItemHovered())
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            ImGui.SetTooltip(Loc.T("Experimentar o glamour e tinturas de {0} na sua personagem (abre no Provador).", ins.Name));
+        }
+        if (copyClicked)
+        {
+            StartCopyInspectGlamour(ins);
+            return;
+        }
+        y += copyH + 10f * s;
+
         // Name, job, level, item level and FC are already on the right-hand HUD; only the search comment is extra.
         var lineH = ImGui.GetTextLineHeight();
         if (ins.SearchComment != null)
@@ -85,5 +105,40 @@ public sealed partial class ArmoryWindow
             if (ImGui.IsMouseHoveringRect(new Vector2(x, y), new Vector2(x + maxW, y + lineH)))
                 ImGui.SetTooltip(comment);
         }
+    }
+
+    private void StartCopyInspectGlamour(InspectSnapshot ins)
+    {
+        var pieces = new List<WardrobePiece>();
+        foreach (var slotIdx in WardrobeSlots)
+        {
+            if (slotIdx == 2 && !ins.Gearset.HeadgearVisible)
+            {
+                pieces.Add(new WardrobePiece { Slot = 2, ItemId = 0 });
+                continue;
+            }
+            var slot = ins.Gearset.Slots.FirstOrDefault(s => s.SlotIndex == slotIdx);
+            if (slot == null || slot.ItemId == 0)
+            {
+                // Empty armor slot on the inspected player: clear our own slot in Try On too so the look matches.
+                if (slotIdx >= 2 && slotIdx <= 7)
+                    pieces.Add(new WardrobePiece { Slot = slotIdx, ItemId = 0 });
+                continue;
+            }
+            var shownId = (slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId) % 1_000_000;
+            pieces.Add(new WardrobePiece
+            {
+                Slot = slotIdx,
+                ItemId = shownId,
+                Stain0 = slot.Stain0Id,
+                Stain1 = slot.Stain1Id,
+            });
+        }
+
+        _pendingTryOnLook = new WardrobeLook { Name = ins.Name, Pieces = pieces };
+        _wardrobeLookName = ins.Name;
+        _tryOnReturnInspect = ins;
+        ExitInspect(keepGameWindow: true);
+        EnterTryOnMode();
     }
 }

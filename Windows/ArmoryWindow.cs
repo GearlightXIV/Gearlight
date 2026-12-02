@@ -220,6 +220,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     public override void OnClose()
     {
+        _gearActions.RestoreGamePrompt();
+        _pendingTryOnLook = null;
+        if (_tryOnReturnInspect != null)
+        {
+            _tryOnReturnInspect = null;
+            CloseGameInspectWindow?.Invoke();
+        }
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
         _classOverviewOpen = false;
@@ -383,6 +390,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                               ?? _gearsets.FirstOrDefault(g => g.IsEquipped)
                               ?? _gearsets.FirstOrDefault();
         if (_inspect != null) selectedGearset = _inspect.Gearset;
+        TickPendingTryOnLook(selectedGearset);
         TickStageUndo(selectedGearset);
         RevertDyePreviewWhenClosed();
 
@@ -461,9 +469,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // Pre-fetch BiS summary for the active/previewed job
         GearsetBisSummary? stageBis = null;
         // (Examine too: the examined player's gear against the BiS set picked for that job)
-        if (selectedGearset != null && _config.ShowBisBadges && _bisService.IsCombatJob(selectedGearset.JobAbbreviation))
+        if (selectedGearset != null && _config.ShowBisBadges && _bisService.SupportsBis(_bisService.KeyForJob(selectedGearset.ClassJobId)))
         {
-            var sheet = _bisService.GetOrStartFetch(selectedGearset.JobAbbreviation);
+            var sheet = _bisService.GetOrStartFetch(_bisService.KeyForJob(selectedGearset.ClassJobId));
             stageBis = _bisService.CompareGearset(selectedGearset, sheet);
         }
 
@@ -554,6 +562,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             if (_inspect == null && !_classOverviewOpen) DrawMinimalBottomPoseStrip(dl, min, max, size, selectedGearset, uiScale);
             else DrawTryOnBackIcon(dl, min, size, selectedGearset, uiScale);
         }
+
+        // materia extraction: a game-like progress bar on the stage (the stage actor can't play the extraction
+        // animation: its portrait pose overrides any other body timeline every frame, tested)
+        // materia actions (extract, meld — success or failure, retrieve): the stage copies the character's bones, so it
+        // performs whatever animation the game plays; extraction also gets a progress bar
+        _stageRenderer.SetLivePoseFromPlayer(_gearActions.IsMateriaAnimating && _inspect == null);
+        DrawActionCastBar(dl, min, max, uiScale); // only while extracting (and its short fade-out)
 
         // === LAYER 9: BOTTOM-LEFT CLOSE (✕) & BOTTOM-RIGHT STUDIO GEAR (⚙) CIRCLE BUTTONS ===
         DrawCornerCircleButtons(dl, min, max, uiScale);
@@ -832,10 +847,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             heroAvoidX,
             heroAvoidBottom);
 
-        // hovering the «FC tag»: the Free Company's full name (only known for the local player)
-        if (!inspecting && _backdropRenderer.LastFcTagRect is { } fcRect && ImGui.IsMouseHoveringRect(fcRect.Min, fcRect.Max)
-            && _gameData.GetLocalFreeCompanyName() is { } fcName)
-            ImGui.SetTooltip(fcName);
+        // hovering the «FC tag»: the Free Company's full name (both local player and inspected player)
+        if (_backdropRenderer.LastFcTagRect is { } fcRect && ImGui.IsMouseHoveringRect(fcRect.Min, fcRect.Max))
+        {
+            var fcFull = inspecting ? _inspect!.FreeCompanyName : _gameData.GetLocalFreeCompanyName();
+            if (!string.IsNullOrWhiteSpace(fcFull))
+                ImGui.SetTooltip(fcFull);
+        }
 
         // Live HP/MP centred at the top of the stage — only for the worn gear (a previewed gearset would have
         // different numbers) and never while inspecting someone else.
@@ -1229,42 +1247,49 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
             if (slot.SlotIndex == 0)
             {
-                var drawn = _stageRenderer.WeaponDrawn;
-                if (DrawSlotMiniToggle(dl, "##inlineWepDraw", new Vector2(cursorX, miniY), miniSz, drawn,
-                    drawn ? Loc.T("Arma: Sacada (clique para guardar)") : Loc.T("Arma: Guardada (clique para sacar)"),
-                    DrawSwordToggleGlyph))
+                var wepHidden = _stageRenderer.WeaponHidden;
+                if (DrawSlotMiniToggle(dl, "##inlineHideWep", new Vector2(cursorX, miniY), miniSz, wepHidden,
+                    wepHidden ? Loc.T("Arma: Oculta (clique para mostrar)") : Loc.T("Arma: Visível (clique para ocultar)"),
+                    (d, c, s, col) => DrawSwordToggleGlyph(d, c, s, col, wepHidden)))
                 {
-                    _stageRenderer.SetWeaponDrawn(!drawn);
+                    _stageRenderer.SetWeaponHidden(!wepHidden);
                 }
             }
             else if (slot.SlotIndex == 2)
             {
-                var helmHidden = _config.UseHeadgearOverride && _config.HideHeadgearOverride;
+                var helmHidden = _stageRenderer.EffectiveHeadgearHidden;
+                var visorClosed = _stageRenderer.EffectiveVisorClosed;
                 if (DrawSlotMiniToggle(dl, "##inlineHideHelm", new Vector2(cursorX, miniY), miniSz, helmHidden,
                     helmHidden ? Loc.T("Elmo: Oculto (clique para mostrar)") : Loc.T("Elmo: Visível (clique para ocultar)"),
                     (d, c, s, col) => DrawHelmToggleGlyph(d, c, s, col, helmHidden)))
                 {
                     var nextHide = !helmHidden;
-                    _config.UseHeadgearOverride = nextHide;
-                    _config.HideHeadgearOverride = nextHide;
-                    _config.Save();
-                    _stageRenderer.SetGearVisibilityLive(nextHide, _config.CloseVisorOverride);
+                    if (_inspect == null)
+                    {
+                        _config.UseHeadgearOverride = nextHide;
+                        _config.HideHeadgearOverride = nextHide;
+                        _config.Save();
+                    }
+                    _stageRenderer.SetGearVisibilityLive(nextHide, visorClosed);
                 }
 
-                var visorClosed = _config.CloseVisorOverride;
                 if (DrawSlotMiniToggle(dl, "##inlineVisor", new Vector2(cursorX - miniSz - miniGap, miniY), miniSz, visorClosed,
                     visorClosed ? Loc.T("Visor: Alternado (clique para restaurar)") : Loc.T("Visor: Padrão (clique para ajustar visor)"),
                     (d, c, s, col) => DrawVisorToggleGlyph(d, c, s, col, visorClosed)))
                 {
                     var nextVisor = !visorClosed;
-                    _config.CloseVisorOverride = nextVisor;
-                    _config.Save();
-                    _stageRenderer.SetGearVisibilityLive(_config.UseHeadgearOverride && _config.HideHeadgearOverride, nextVisor);
+                    if (_inspect == null)
+                    {
+                        _config.CloseVisorOverride = nextVisor;
+                        _config.Save();
+                    }
+                    _stageRenderer.SetGearVisibilityLive(helmHidden, nextVisor);
                 }
 
-                DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, midY, gearset, uiScale);
+                if (_inspect == null)
+                    DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, midY, gearset, uiScale);
             }
-            else if (slot.SlotIndex == 3 && !_tryOnMode)
+            else if (slot.SlotIndex == 3 && !_tryOnMode && _inspect == null)
             {
                 // Recommended Gear (game feature): equips the best inventory gear for the job you're currently on.
                 var canRecommend = gearset.IsEquipped && !_gearActions.IsBusy;
@@ -1388,9 +1413,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         if (sbReady)
         {
-            var sbPt = new Vector2(iconMax.X - 3f * uiScale, iconMax.Y - 3f * uiScale);
-            dl.AddCircleFilled(sbPt, 4.5f * uiScale, ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.06f, 0.09f, 0.95f)), 10);
-            dl.AddCircleFilled(sbPt, 3.0f * uiScale, ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.94f, 0.58f, 1.0f)), 10);
+            // Tucked cleanly inside the top-right corner of the icon so it never overlaps the bottom durability bar or sticks out of the frame.
+            var sbPt = new Vector2(iconMax.X - 5.5f * uiScale, iconMin.Y + 5.5f * uiScale);
+            dl.AddCircleFilled(sbPt, 3.8f * uiScale, ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.06f, 0.09f, 0.92f)), 10);
+            dl.AddCircleFilled(sbPt, 2.4f * uiScale, ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.92f, 0.52f, 1.0f)), 10);
         }
 
         if (hovered && !ImGui.IsPopupOpen($"##radCtx_{slot.SlotIndex}") && !ImGui.IsPopupOpen("##WardrobePicker"))
@@ -2310,14 +2336,30 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         return clicked;
     }
 
-    private static void DrawSwordToggleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    private static void DrawSwordToggleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col, bool hidden = false)
     {
         var r = sz * 0.28f;
         var t = MathF.Max(1.3f, sz * 0.085f);
-        // Diagonal blade bottom-left to top-right
-        dl.AddLine(c + new Vector2(-r, r), c + new Vector2(r, -r), col, t);
-        // Crossguard
-        dl.AddLine(c + new Vector2(-r * 0.72f, r * 0.05f), c + new Vector2(-r * 0.05f, r * 0.72f), col, t);
+        if (!hidden)
+        {
+            // Diagonal blade bottom-left to top-right
+            dl.AddLine(c + new Vector2(-r, r), c + new Vector2(r, -r), col, t);
+            // Crossguard
+            dl.AddLine(c + new Vector2(-r * 0.72f, r * 0.05f), c + new Vector2(-r * 0.05f, r * 0.72f), col, t);
+            return;
+        }
+
+        // Hidden state: upright dimmed sword with a crisp diagonal slash + subtle cutout so it reads unmistakably as "hidden".
+        var vCol = ImGui.ColorConvertU32ToFloat4(col);
+        var dimCol = ImGui.ColorConvertFloat4ToU32(vCol with { W = vCol.W * 0.45f });
+        var vR = sz * 0.29f;
+        // Upright blade + horizontal crossguard
+        dl.AddLine(c + new Vector2(0f, vR), c + new Vector2(0f, -vR), dimCol, t);
+        dl.AddLine(c + new Vector2(-vR * 0.62f, vR * 0.42f), c + new Vector2(vR * 0.62f, vR * 0.42f), dimCol, t);
+        // Dark cutout behind the slash so the slash separates cleanly from the sword
+        var sR = sz * 0.30f;
+        dl.AddLine(c + new Vector2(-sR, -sR), c + new Vector2(sR, sR), ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.06f, 0.09f, 0.90f)), t * 2.1f);
+        dl.AddLine(c + new Vector2(-sR, -sR), c + new Vector2(sR, sR), col, t * 1.1f);
     }
 
     /// <summary>Floppy-disk "save" glyph.</summary>

@@ -54,6 +54,7 @@ public sealed class GearActionService : IDisposable
 
     private readonly IGameGui _gameGui;
     private readonly ICondition _condition;
+    private readonly IToastGui _toastGui;
     private readonly IPluginLog _log;
 
     private TaskKind _activeTask = TaskKind.None;
@@ -64,11 +65,20 @@ public sealed class GearActionService : IDisposable
     private readonly Queue<int> _extractQueue = new();
     private int _extractTargetSlot = -1;
     private float _extractOpenAskedAt = -1f;
+    private float _meldOpenAskedAt = -1f;
+    private float _extractItemTime;      // time spent on the current piece (never reset by retries)
+    private int _extractConfirmRetries;  // re-clicks while waiting for the game's confirm dialog
     private int _extractDoneCount;
 
     private int _meldTargetSlot = -1;
     private uint _meldMateriaItemId;
     private int _meldExpectedItemIdx = -1;
+    private int _meldConfirmRetries;
+    private int _meldTryPhase;
+    private int _meldInitialMateriaCount;
+    private int _meldInitialBagQty;
+    private float _meldReadyTimer;
+    private bool _meldSawPrompt;
 
     private float _stepTimer;
     private float _waitAfterAnim;
@@ -81,8 +91,42 @@ public sealed class GearActionService : IDisposable
     private (short X, short Y, bool Saved) _savedMeldPos;
     private (short X, short Y, bool Saved) _savedMeldDlgPos;
     private (short X, short Y, bool Saved) _savedRetrieveDlgPos;
+    private bool _promptRootHidden;
+    private float _suppressLiveAnimTimer;
 
     public bool IsBusy => _activeTask != TaskKind.None;
+
+    /// <summary>Extracting materia right now (the stage shows a progress bar).</summary>
+    public bool IsExtracting => _activeTask == TaskKind.ExtractMateria;
+
+    /// <summary>Any materia action whose animation the stage copies (extract, meld — success or failure — and retrieve).</summary>
+    public bool IsMateriaAnimating =>
+        _suppressLiveAnimTimer <= 0f
+        && !IsGamePromptVisible()
+        && (_activeTask == TaskKind.ExtractMateria
+            || _activeTask == TaskKind.RetrieveMateria
+            || (_activeTask == TaskKind.MeldMateria && _meldStep == MeldStep.WaitFinish && !IsMeldDialogVisible() && (!_meldSawPrompt || _waitAfterAnim >= 0.25f))
+            || (_activeTask == TaskKind.None && _condition[ConditionFlag.MeldingMateria] && !IsMeldDialogVisible()));
+
+    /// <summary>True while the game's SelectYesno prompt is currently open.</summary>
+    public unsafe bool HasOpenGamePrompt => IsGamePromptVisible();
+
+    private unsafe bool IsMeldDialogVisible()
+    {
+        var d = GetAddon("MateriaAttachDialog");
+        return d != null && d->IsVisible;
+    }
+
+    // The extraction isn't a cast (no cast time anywhere). From the click to the end a piece takes about 3.8 s
+    // (dalamud.log; with Automaton the whole animation even happens before we see the confirmation), so the bar fills
+    // over that from the piece's start and holds at 95% until the game is really done; the window completes it.
+    private const float ExtractPieceSeconds = 3.8f;
+
+    /// <summary>0..1 progress of the piece being extracted (time since it started; at most 90% until it ends, so the
+    /// last stretch is a visible fill rather than a jump).</summary>
+    public float? ExtractProgress => _activeTask == TaskKind.ExtractMateria
+        ? Math.Clamp(_extractItemTime / ExtractPieceSeconds, 0f, 0.9f)
+        : null;
 
     // ---------- the game's yes/no prompts (they open behind Gearlight's full-bleed window) ----------
 
@@ -90,13 +134,18 @@ public sealed class GearActionService : IDisposable
     public sealed record GamePrompt(nint Addon, string Text, string Yes, string No, bool YesEnabled);
 
     /// <summary>The game's SelectYesno prompt when it is on screen (e.g. "save the gearset without the missing weapon?",
-    /// "update the portrait too?"), else null.</summary>
-    public unsafe GamePrompt? ReadGamePrompt()
+    /// "update the portrait too?"), else null. When <paramref name="hideOffscreen"/> is true, hides SelectYesno's
+    /// RootNode while Gearlight mirrors it on top (leaving its position and opacity untouched for instant Show).</summary>
+    public unsafe GamePrompt? ReadGamePrompt(bool hideOffscreen = false)
     {
         try
         {
             var a = GetAddon("SelectYesno");
-            if (a == null || !a->IsVisible || !a->IsReady) return null;
+            if (a == null || !a->IsVisible || !a->IsReady)
+            {
+                if (_promptRootHidden && a == null) _promptRootHidden = false;
+                return null;
+            }
             var y = (AddonSelectYesno*)a;
             var text = y->PromptText != null ? Dalamud.Utility.Utf8StringExtensions.ExtractText(y->PromptText->NodeText) : string.Empty;
             if (string.IsNullOrWhiteSpace(text)) return null;
@@ -104,6 +153,11 @@ public sealed class GearActionService : IDisposable
             var no = ButtonLabel(y->NoButton);
             // prompts with a "confirm" checkbox keep their Yes disabled until it is ticked in the game's window
             var yesEnabled = y->YesButton != null && y->YesButton->IsEnabled;
+            if (hideOffscreen && a->RootNode != null)
+            {
+                a->RootNode->ToggleVisibility(false);
+                _promptRootHidden = true;
+            }
             return new GamePrompt((nint)a, text.Trim(), yes, no, yesEnabled);
         }
         catch (Exception ex)
@@ -111,6 +165,25 @@ public sealed class GearActionService : IDisposable
             _log.Debug(ex, "[Gearlight] Falha ao ler a pergunta do jogo");
             return null;
         }
+    }
+
+    /// <summary>Restores the game's SelectYesno window immediately (e.g. on "Show" or window close).</summary>
+    public unsafe void RestoreGamePrompt()
+    {
+        var a = GetAddon("SelectYesno");
+        if (a != null)
+        {
+            if (a->RootNode != null) a->RootNode->ToggleVisibility(true);
+            a->SetAlpha(255);
+            a->IsVisible = true;
+        }
+        _promptRootHidden = false;
+    }
+
+    private unsafe bool IsGamePromptVisible()
+    {
+        var a = GetAddon("SelectYesno");
+        return a != null && a->IsVisible;
     }
 
     private static unsafe string ButtonLabel(AtkComponentButton* b)
@@ -125,8 +198,23 @@ public sealed class GearActionService : IDisposable
         var a = GetAddon("SelectYesno");
         if (a == null || (nint)a != prompt.Addon || !a->IsVisible) return;
         if (yes && !(((AddonSelectYesno*)a)->YesButton is var yb && yb != null && yb->IsEnabled)) return;
+        if (_promptRootHidden)
+        {
+            // Keep RootNode hidden while closing so it never flashes; TickAlphaRestore re-enables it once closed.
+            _alphaRestore["SelectYesno"] = 0.25f;
+            _promptRootHidden = false;
+        }
         _log.Information($"[Gearlight] Pergunta do jogo respondida pela Gearlight: {(yes ? "sim" : "não")}.");
         FireSingleInt(a, yes ? 0 : 1, true);
+        if (!yes && _activeTask == TaskKind.MeldMateria)
+        {
+            _suppressLiveAnimTimer = 1.5f;
+            RestoreAndCloseAddon("MateriaAttachDialog", ref _savedMeldDlgPos);
+            RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
+            HideMateriaAttachAgent();
+            _activeTask = TaskKind.None;
+            BusyStatusText = string.Empty;
+        }
     }
     public string BusyStatusText { get; private set; } = string.Empty;
 
@@ -135,13 +223,21 @@ public sealed class GearActionService : IDisposable
     /// </summary>
     public event Action<string, bool>? OnActionCompleted;
 
-    public GearActionService(IGameGui gameGui, ICondition condition, IAddonLifecycle lifecycle, IPluginLog log)
+    public GearActionService(IGameGui gameGui, ICondition condition, IAddonLifecycle lifecycle, IToastGui toastGui, IPluginLog log)
     {
         _gameGui = gameGui;
         _condition = condition;
         _lifecycle = lifecycle;
+        _toastGui = toastGui;
         _log = log;
         _lifecycle.RegisterListener(AddonEvent.PostSetup, PlateWindow, OnPlateWindowSetup);
+        _toastGui.ErrorToast += OnErrorToast;
+    }
+
+    private void OnErrorToast(ref Dalamud.Game.Text.SeStringHandling.SeString message, ref bool isHandled)
+    {
+        if (_activeTask == TaskKind.MeldMateria)
+            _log.Warning($"[Gearlight] Meld ErrorToast do jogo: '{message.TextValue}'");
     }
 
     // ---------- loading Glamour Plates without showing the game's plate window ----------
@@ -411,6 +507,11 @@ public sealed class GearActionService : IDisposable
         _meldTargetSlot = equippedSlot;
         _meldMateriaItemId = materiaItemId;
         _meldExpectedItemIdx = -1;
+        _meldConfirmRetries = 0;
+        _meldTryPhase = 0;
+        _meldInitialMateriaCount = EquippedMateriaCount(equippedSlot);
+        _meldInitialBagQty = InventoryItemCount(materiaItemId);
+        _meldOpenAskedAt = -1f;
         _stepTimer = 0f;
         _waitAfterAnim = 0f;
         BusyStatusText = Loc.T("Engastando matéria...");
@@ -463,6 +564,27 @@ public sealed class GearActionService : IDisposable
     private string _menuPurpose = string.Empty;
 
     /// <summary>
+    /// Discards an item the way the game's own "Discard" does: <c>AgentInventoryContext.DiscardItem</c> opens the
+    /// game's "Discard …?" Yes/No (shown on the stage by the prompt mirror); nothing is thrown away until the player
+    /// confirms there. Going through the item context menu by its label didn't open for Armoury items (feedback).
+    /// </summary>
+    public unsafe bool DiscardItem(InventoryType container, int slot)
+    {
+        var agent = AgentInventoryContext.Instance();
+        var inv = InventoryManager.Instance();
+        if (agent == null || inv == null || slot < 0) return false;
+        var item = inv->GetInventorySlot(container, slot);
+        if (item == null || item->ItemId == 0) return false;
+        // owner window for the confirmation: an open inventory window if there is one (the game passes its own)
+        uint addonId = 0;
+        foreach (var name in new[] { "ArmouryBoard", "InventoryExpansion", "InventoryLarge", "Inventory" })
+            if (GetAddon(name) is var a && a != null) { addonId = a->Id; break; }
+        agent->DiscardItem(item, container, slot, addonId);
+        _log.Information($"[Gearlight] Limpeza: descarte pedido para {item->ItemId} ({container} #{slot}), confirmação do jogo aberta.");
+        return true;
+    }
+
+    /// <summary>
     /// Opens the game's item context menu for an item and picks the entry whose text is one of <paramref name="labels"/>
     /// (the client's own texts). What happens next is the game's own flow (its window / confirmation).
     /// </summary>
@@ -508,7 +630,9 @@ public sealed class GearActionService : IDisposable
 
     public void Update(float dt)
     {
+        if (_suppressLiveAnimTimer > 0f) _suppressLiveAnimTimer = MathF.Max(0f, _suppressLiveAnimTimer - dt);
         TickDyeMenu(dt);
+        TickAlphaRestore(dt);
         if (_pendingRefreshTimer > 0f)
         {
             _pendingRefreshTimer -= dt;
@@ -558,6 +682,8 @@ public sealed class GearActionService : IDisposable
         _activeTask = TaskKind.ExtractMateria;
         _extractStep = ExtractStep.OpenMenu;
         _extractOpenAskedAt = -1f;
+        _extractItemTime = 0f;
+        _extractConfirmRetries = 0;
         _log.Information($"[Gearlight] Extração: começando o slot {_extractTargetSlot} ({_extractQueue.Count} na fila).");
         _stepTimer = 0f;
         _waitAfterAnim = 0f;
@@ -572,8 +698,17 @@ public sealed class GearActionService : IDisposable
         var dlgAddon = GetAddon("MaterializeDialog");
         if (dlgAddon != null) HideAddonOffscreen(dlgAddon, ref _savedMaterializeDlgPos);
 
-        if (_stepTimer > 4.5f)
+        // selecting the piece in the (hidden) extraction list makes the game show that item's tooltip, which popped
+        // up behind Gearlight: keep it hidden while extracting (the game shows it again on the next real hover)
+        var itemTip = GetAddon("ItemDetail");
+        if (itemTip != null && itemTip->IsVisible) itemTip->IsVisible = false;
+
+        // Watchdog per piece that no retry resets: the confirm step re-clicked every 1.4 s and reset _stepTimer, so
+        // when the game's dialog never came the task stayed "Extracting…" forever and blocked every other action.
+        _extractItemTime += dt;
+        if (_stepTimer > 4.5f || _extractItemTime > 12f)
         {
+            _log.Warning($"[Gearlight] Extração: tempo esgotado no passo {_extractStep} (slot {_extractTargetSlot}, {_extractItemTime:F1} s).");
             AbortTask(Loc.T("Tempo limite atingido ao extrair matéria. Tente novamente."));
             return;
         }
@@ -646,8 +781,25 @@ public sealed class GearActionService : IDisposable
             {
                 if (dlgAddon == null || !dlgAddon->IsReady)
                 {
+                    // the extraction started without us (a plugin such as Automaton confirms the game's dialog
+                    // the moment it opens): the piece's spiritbond already dropped or the character is extracting
+                    if (EquippedSpiritbond(_extractTargetSlot) < 10000 || _condition[ConditionFlag.Casting] || _condition[ConditionFlag.MeldingMateria])
+                    {
+                        _log.Information($"[Gearlight] Extração: confirmada fora da Gearlight (slot {_extractTargetSlot}), acompanhando.");
+                        _extractDoneCount++;
+                        _extractStep = ExtractStep.WaitFinish;
+                        _stepTimer = 0f;
+                        _waitAfterAnim = 0f;
+                        return;
+                    }
                     if (_stepTimer > 1.4f)
                     {
+                        if (++_extractConfirmRetries > 3)
+                        {
+                            _log.Warning($"[Gearlight] Extração: a confirmação do jogo não abriu para o slot {_extractTargetSlot}.");
+                            AbortTask(Loc.T("Não foi possível confirmar a extração de matéria."));
+                            return;
+                        }
                         var agent = AgentMaterialize.Instance();
                         if (agent != null && menuAddon != null)
                         {
@@ -709,6 +861,37 @@ public sealed class GearActionService : IDisposable
         return item != null ? item->SpiritbondOrCollectability : 0;
     }
 
+    private static unsafe int EquippedMateriaCount(int equippedSlot)
+    {
+        var inv = InventoryManager.Instance();
+        var item = inv != null ? inv->GetInventorySlot(InventoryType.EquippedItems, equippedSlot) : null;
+        if (item == null || item->ItemId == 0) return 0;
+        var count = 0;
+        for (var i = 0; i < 5; i++)
+            if (item->Materia[i] != 0) count++;
+        return count;
+    }
+
+    private static unsafe int InventoryItemCount(uint baseItemId)
+    {
+        var inv = InventoryManager.Instance();
+        if (inv == null || baseItemId == 0) return 0;
+        InventoryType[] bags = [InventoryType.Inventory1, InventoryType.Inventory2, InventoryType.Inventory3, InventoryType.Inventory4];
+        var total = 0;
+        foreach (var bag in bags)
+        {
+            var c = inv->GetInventoryContainer(bag);
+            if (c == null) continue;
+            for (var i = 0; i < c->Size; i++)
+            {
+                var it = c->GetInventorySlot(i);
+                if (it != null && it->ItemId != 0 && (it->ItemId == baseItemId || it->GetBaseItemId() == baseItemId))
+                    total += Math.Max(1, it->Quantity);
+            }
+        }
+        return total;
+    }
+
     private unsafe void FinishExtractAll()
     {
         _log.Information($"[Gearlight] Extração: fim, {_extractDoneCount} extraída(s).");
@@ -734,7 +917,12 @@ public sealed class GearActionService : IDisposable
         var dlgAddon = GetAddon("MateriaAttachDialog");
         if (dlgAddon != null) HideAddonOffscreen(dlgAddon, ref _savedMeldDlgPos);
 
-        if (_stepTimer > 4.5f)
+        // same as extraction: selections in the hidden window pop the item tooltip up behind Gearlight
+        var itemTip = GetAddon("ItemDetail");
+        if (itemTip != null && itemTip->IsVisible) itemTip->IsVisible = false;
+
+        var timeout = _meldStep == MeldStep.WaitFinish ? 9.0f : 4.5f;
+        if (_stepTimer > timeout)
         {
             AbortTask(Loc.T("Tempo limite atingido no Meld (verifique requisitos do item/Crafter)."));
             return;
@@ -745,31 +933,58 @@ public sealed class GearActionService : IDisposable
             case MeldStep.OpenMenu:
                 if (menuAddon == null)
                 {
-                    if (_stepTimer < 0.05f || _stepTimer > 1.2f)
+                    // GeneralAction 13 = Materia Melding (12 is Repair, 14 is Materia Extraction).
+                    // The action TOGGLES the window and takes a few frames to appear, so retry at most every 1.5 s.
+                    if (_meldOpenAskedAt < 0f || _stepTimer - _meldOpenAskedAt > 1.5f)
                     {
+                        _meldOpenAskedAt = _stepTimer;
                         var am = ActionManager.Instance();
-                        if (am != null && !am->UseAction(ActionType.GeneralAction, 12))
-                            AgentMateriaAttach.Instance()->Show();
+                        var status = am != null ? am->GetActionStatus(ActionType.GeneralAction, 13) : uint.MaxValue;
+                        var used = am != null && am->UseAction(ActionType.GeneralAction, 13);
+                        var agent = AgentMateriaAttach.Instance();
+                        if (!used && agent != null) agent->Show();
+                        _log.Information($"[Gearlight] Meld: abrindo a janela (GeneralAction 13 status={status}, aceita={used}, agente ativo={(agent != null && agent->IsAgentActive())}).");
                     }
                     return;
                 }
+                _meldOpenAskedAt = -1f;
 
                 if (!menuAddon->IsReady) return;
                 _meldStep = MeldStep.SelectCategory;
+                _meldTryPhase = 0;
                 _stepTimer = 0f;
                 break;
 
             case MeldStep.SelectCategory:
             {
                 var agent = AgentMateriaAttach.Instance();
-                if (agent == null || menuAddon == null || !menuAddon->IsReady) return;
+                if (agent == null || agent->Data == null || menuAddon == null || !menuAddon->IsReady) return;
                 if (agent->Category != AgentMateriaAttach.FilterCategory.Equipped)
                 {
-                    if (_stepTimer < 0.06f)
+                    if (_meldTryPhase == 0)
+                    {
+                        _meldTryPhase = 1;
+                        _log.Information($"[Gearlight] Meld: categoria atual={agent->Category} (items={agent->ItemCount}), enviando cb(0, 6) [Equipped].");
+                        FireIntPair(menuAddon, 0, (int)AgentMateriaAttach.FilterCategory.Equipped, false);
+                    }
+                    else if (_meldTryPhase == 1 && _stepTimer > 0.35f)
+                    {
+                        _meldTryPhase = 2;
+                        _log.Information($"[Gearlight] Meld: categoria ainda={agent->Category}, tentando cb(0, 0).");
+                        FireIntPair(menuAddon, 0, 0, false);
+                    }
+                    else if (_meldTryPhase == 2 && _stepTimer > 0.70f)
+                    {
+                        _meldTryPhase = 3;
+                        // Fallback: some clients use 1-indexed dropdown (0=Equipped, 1=Inventory...) via cb(1, 0) or direct category write
+                        _log.Information($"[Gearlight] Meld: categoria ainda={agent->Category}, tentando cb(1, 6) e cb(0, 6).");
                         FireIntPair(menuAddon, 1, (int)AgentMateriaAttach.FilterCategory.Equipped, false);
+                    }
                     return;
                 }
+                _log.Information($"[Gearlight] Meld: categoria Equipped pronta (items={agent->ItemCount}, materias={agent->MateriaCount}).");
                 _meldStep = MeldStep.SelectItem;
+                _meldTryPhase = 0;
                 _stepTimer = 0f;
                 break;
             }
@@ -783,13 +998,32 @@ public sealed class GearActionService : IDisposable
                 var itemIdx = FindMateriaAttachItemIndex(agent, _meldTargetSlot);
                 if (itemIdx < 0)
                 {
+                    _log.Warning($"[Gearlight] Meld: slot {_meldTargetSlot} não encontrado na lista Equipped (ItemCount={agent->ItemCount}).");
                     AbortTask(Loc.T("Este equipamento não está apto para meld no momento."));
                     return;
                 }
 
                 _meldExpectedItemIdx = itemIdx;
-                FireIntPair(menuAddon, 2, itemIdx, false);
+                if (_meldTryPhase == 0)
+                {
+                    _meldTryPhase = 1;
+                    FireIntPair(menuAddon, 1, itemIdx, false);
+                    _log.Information($"[Gearlight] Meld: tentando selecionar item cb(1, {itemIdx}) (slot {_meldTargetSlot}, SelectedItem={agent->SelectedItemIndex}).");
+                    return;
+                }
+                if (agent->SelectedItemIndex != itemIdx && _meldTryPhase == 1 && _stepTimer > 0.35f)
+                {
+                    _meldTryPhase = 2;
+                    FireIntPair(menuAddon, 2, itemIdx, false);
+                    _log.Information($"[Gearlight] Meld: fallback selecionar item cb(2, {itemIdx}) (SelectedItem={agent->SelectedItemIndex}).");
+                    return;
+                }
+                if (agent->SelectedItemIndex != itemIdx && _stepTimer < 0.75f)
+                    return;
+
+                _log.Information($"[Gearlight] Meld: item selecionado (slot {_meldTargetSlot} -> idx {itemIdx}, SelectedItem={agent->SelectedItemIndex}, MateriaCount={agent->MateriaCount}).");
                 _meldStep = MeldStep.SelectMateria;
+                _meldTryPhase = 0;
                 _stepTimer = 0f;
                 break;
             }
@@ -799,27 +1033,42 @@ public sealed class GearActionService : IDisposable
                 if (dlgAddon != null && dlgAddon->IsReady)
                 {
                     _meldStep = MeldStep.ConfirmDialog;
+                    _meldTryPhase = 0;
+                    _meldReadyTimer = 0f;
                     _stepTimer = 0f;
                     return;
                 }
 
                 var agent = AgentMateriaAttach.Instance();
                 if (agent == null || agent->Data == null || menuAddon == null || !menuAddon->IsReady) return;
-                if (_stepTimer < 0.12f) return;
-
-                if (_meldExpectedItemIdx >= 0 && agent->SelectedItemIndex != _meldExpectedItemIdx && _stepTimer < 0.6f)
-                    return;
+                if (_stepTimer < 0.08f) return;
 
                 var matIdx = FindMateriaAttachMateriaIndex(agent, _meldMateriaItemId);
                 if (matIdx < 0)
                 {
+                    _log.Warning($"[Gearlight] Meld: matéria {_meldMateriaItemId} não encontrada (MateriaCount={agent->MateriaCount}, SelectedItem={agent->SelectedItemIndex}).");
                     AbortTask(Loc.T("Matéria incompatível ou indisponível na bolsa."));
                     return;
                 }
 
-                FireIntPair(menuAddon, 3, matIdx, false);
-                _meldStep = MeldStep.ConfirmDialog;
-                _stepTimer = 0f;
+                if (_meldTryPhase == 0)
+                {
+                    _meldTryPhase = 1;
+                    FireIntPair(menuAddon, 2, matIdx, false);
+                    _log.Information($"[Gearlight] Meld: tentando selecionar matéria cb(2, {matIdx}) (item {_meldMateriaItemId}).");
+                    return;
+                }
+                if (_meldTryPhase == 1 && _stepTimer > 0.45f)
+                {
+                    _meldTryPhase = 2;
+                    FireIntPair(menuAddon, 3, matIdx, false);
+                    _log.Information($"[Gearlight] Meld: fallback selecionar matéria cb(3, {matIdx}) (item {_meldMateriaItemId}).");
+                    _meldStep = MeldStep.ConfirmDialog;
+                    _meldTryPhase = 0;
+                    _meldReadyTimer = 0f;
+                    _stepTimer = 0f;
+                    return;
+                }
                 break;
             }
 
@@ -827,42 +1076,142 @@ public sealed class GearActionService : IDisposable
             {
                 if (dlgAddon == null || !dlgAddon->IsReady)
                 {
+                    // Another plugin (e.g. Automaton / YesAlready) may have confirmed MateriaAttachDialog before we saw it.
+                    if (_condition[ConditionFlag.MeldingMateria] || _condition[ConditionFlag.Casting])
+                    {
+                        _log.Information($"[Gearlight] Meld: confirmado fora da Gearlight (slot {_meldTargetSlot}), acompanhando.");
+                        _meldStep = MeldStep.WaitFinish;
+                        _stepTimer = 0f;
+                        _waitAfterAnim = 0f;
+                        return;
+                    }
                     if (_stepTimer > 1.4f)
                     {
+                        if (++_meldConfirmRetries > 2)
+                        {
+                            AbortTask(Loc.T("Não é possível engastar esta matéria (verifique classe/nível de Crafter ou overmeld)."));
+                            return;
+                        }
                         var agent = AgentMateriaAttach.Instance();
                         if (agent != null && agent->Data != null && menuAddon != null)
                         {
                             var matIdx = FindMateriaAttachMateriaIndex(agent, _meldMateriaItemId);
-                            if (matIdx >= 0) FireIntPair(menuAddon, 3, matIdx, false);
+                            if (matIdx >= 0) FireIntPair(menuAddon, 2, matIdx, false);
                         }
                         _stepTimer = 0f;
                     }
                     return;
                 }
 
+                // Opening MateriaAttachDialog requests the server to enter ConditionFlag.MeldingMateria (~220 ms RTT).
+                // Clicking 'Meld' before MeldingMateria is active causes the game to reject it with
+                // "Unable to execute command under normal conditions."
+                if (!_condition[ConditionFlag.MeldingMateria])
+                {
+                    if (_stepTimer < 1.5f) return;
+                }
+                else
+                {
+                    _meldReadyTimer += dt;
+                    if (_meldReadyTimer < 0.08f) return;
+                }
+
                 var meldBtn = dlgAddon->GetComponentButtonById(35);
                 if (meldBtn != null && !meldBtn->IsEnabled)
                 {
+                    if (_stepTimer < 0.6f) return;
                     AbortTask(Loc.T("Não é possível engastar esta matéria (verifique classe/nível de Crafter ou overmeld)."));
                     return;
                 }
 
-                FireSingleInt(dlgAddon, 0, true);
+                var btnLabel = meldBtn != null ? ButtonLabel(meldBtn) : "null";
+                uint evtParam = 0;
+                var clickedViaEvt = meldBtn != null && ClickAddonButton(dlgAddon, meldBtn, out evtParam);
+                if (!clickedViaEvt)
+                {
+                    FireSingleInt(dlgAddon, 0, true);
+                    _log.Information($"[Gearlight] Meld: confirmado via fallback cb(0) no slot {_meldTargetSlot} (btn35='{btnLabel}').");
+                }
+                else
+                {
+                    _log.Information($"[Gearlight] Meld: botão '{btnLabel}' (btn35, param={evtParam}) clicado no slot {_meldTargetSlot}.");
+                }
                 _meldStep = MeldStep.WaitFinish;
+                _meldSawPrompt = false;
                 _stepTimer = 0f;
                 _waitAfterAnim = 0f;
                 break;
             }
 
             case MeldStep.WaitFinish:
+            {
+                // Overmeld / bind confirmation opens SelectYesno: wait for the player to answer without timing out.
+                if (IsGamePromptVisible())
+                {
+                    _meldSawPrompt = true;
+                    _stepTimer = 0f;
+                    _waitAfterAnim = 0f;
+                    return;
+                }
                 _waitAfterAnim += dt;
-                if (_waitAfterAnim < 0.55f || IsPlayerBusyAnimating()) return;
+                var curMatCount = EquippedMateriaCount(_meldTargetSlot);
+                var curBagQty = InventoryItemCount(_meldMateriaItemId);
+                var outcomeSeen = curMatCount > _meldInitialMateriaCount || curBagQty < _meldInitialBagQty;
+
+                // If SelectYesno was closed with No / Escape in the game's own window, FFXIV either keeps
+                // MateriaAttachDialog open (ready to retry) or drops MeldingMateria with no item/bag change:
+                // cancel cleanly instead of waiting 6.5 s or triggering a phantom stage animation.
+                if (_meldSawPrompt && !outcomeSeen && _waitAfterAnim >= 0.25f
+                    && ((dlgAddon != null && dlgAddon->IsVisible) || !IsPlayerBusyAnimating()))
+                {
+                    _log.Information($"[Gearlight] Meld: cancelado na confirmação do jogo (slot {_meldTargetSlot}).");
+                    _suppressLiveAnimTimer = 1.5f;
+                    RestoreAndCloseAddon("MateriaAttachDialog", ref _savedMeldDlgPos);
+                    RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
+                    HideMateriaAttachAgent();
+                    _activeTask = TaskKind.None;
+                    BusyStatusText = string.Empty;
+                    return;
+                }
+
+                // Melding takes ~3.0-4.0 s in FFXIV and closing MateriaAttach early cancels it mid-glow!
+                // Wait until the item/bag actually updates (or 6.5 s safety cap), then let the animation finish cleanly.
+                if (!outcomeSeen)
+                {
+                    if (_waitAfterAnim < 6.5f) return;
+                }
+                else if (IsPlayerBusyAnimating())
+                {
+                    return;
+                }
+
                 RestoreAndCloseAddon("MateriaAttachDialog", ref _savedMeldDlgPos);
                 RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
+                HideMateriaAttachAgent();
                 _activeTask = TaskKind.None;
                 BusyStatusText = string.Empty;
-                ScheduleDelayedRefresh(0.35f, false, Loc.T("Meld concluído!"));
+
+                string resultMsg;
+                if (curMatCount > _meldInitialMateriaCount)
+                {
+                    _log.Information($"[Gearlight] Meld: sucesso no slot {_meldTargetSlot} ({_waitAfterAnim:F1} s, matérias {_meldInitialMateriaCount} -> {curMatCount}, bolsa {_meldInitialBagQty} -> {curBagQty}).");
+                    resultMsg = Loc.T("Meld concluído!");
+                }
+                else if (curBagQty < _meldInitialBagQty)
+                {
+                    _log.Information($"[Gearlight] Meld: overmeld falhou no slot {_meldTargetSlot} ({_waitAfterAnim:F1} s, matéria perdida, bolsa {_meldInitialBagQty} -> {curBagQty}).");
+                    resultMsg = Loc.T("Overmeld falhou — matéria perdida.");
+                }
+                else
+                {
+                    var dlgStillOpen = GetAddon("MateriaAttachDialog") != null;
+                    var menuStillOpen = GetAddon("MateriaAttach") != null;
+                    _log.Warning($"[Gearlight] Meld: sem alteração no slot {_meldTargetSlot} após {_waitAfterAnim:F1} s (matérias={curMatCount}, bolsa={curBagQty}, dlgOpen={dlgStillOpen}, menuOpen={menuStillOpen}, busy={IsPlayerBusyAnimating()}).");
+                    resultMsg = Loc.T("Meld não realizado (verifique os requisitos ou tente novamente).");
+                }
+                ScheduleDelayedRefresh(0.35f, false, resultMsg);
                 break;
+            }
         }
     }
 
@@ -1060,7 +1409,7 @@ public sealed class GearActionService : IDisposable
     private static unsafe void HideAddonOffscreen(AtkUnitBase* addon, ref (short X, short Y, bool Saved) saved)
     {
         if (addon == null) return;
-        if (!saved.Saved)
+        if (!saved.Saved && addon->X > -2000 && addon->Y > -2000)
         {
             saved = (addon->X, addon->Y, true);
         }
@@ -1068,17 +1417,43 @@ public sealed class GearActionService : IDisposable
         addon->SetPosition(-4000, -4000);
     }
 
+    /// <summary>
+    /// Closes a game window we kept hidden, putting its position back first (the game remembers it). It stays
+    /// invisible while it closes — making it opaque before closing flashed it on screen for a frame (feedback) — and
+    /// its opacity is restored a moment later, once closed, so it opens normally next time.
+    /// </summary>
     private unsafe void RestoreAndCloseAddon(string name, ref (short X, short Y, bool Saved) saved)
     {
         var addon = GetAddon(name);
         if (addon != null)
         {
-            addon->SetAlpha(255);
+            addon->IsVisible = false;
             if (saved.Saved)
                 addon->SetPosition(saved.X, saved.Y);
             addon->Close(true);
+            _alphaRestore[name] = 0.5f;
         }
         saved = default;
+    }
+
+    private readonly Dictionary<string, float> _alphaRestore = new();
+
+    /// <summary>Per frame: windows closed by <see cref="RestoreAndCloseAddon"/> get their opacity back once closed.</summary>
+    private unsafe void TickAlphaRestore(float dt)
+    {
+        if (_alphaRestore.Count == 0) return;
+        foreach (var name in _alphaRestore.Keys.ToList())
+        {
+            var left = _alphaRestore[name] - dt;
+            if (left > 0f) { _alphaRestore[name] = left; continue; }
+            _alphaRestore.Remove(name);
+            var addon = GetAddon(name);
+            if (addon != null && !addon->IsVisible)
+            {
+                addon->SetAlpha(255);
+                if (addon->RootNode != null) addon->RootNode->ToggleVisibility(true);
+            }
+        }
     }
 
     /// <summary>The extraction window, hidden off-screen, must never stay open (it greys out the game's Character window).</summary>
@@ -1092,14 +1467,31 @@ public sealed class GearActionService : IDisposable
         catch { /* best effort */ }
     }
 
+    private static unsafe void HideMateriaAttachAgent()
+    {
+        try
+        {
+            var agent = AgentMateriaAttach.Instance();
+            if (agent != null && agent->IsAgentActive()) agent->Hide();
+        }
+        catch { /* best effort */ }
+    }
+
     private unsafe void AbortTask(string message)
     {
-        _log.Warning($"[Gearlight] Ação de matéria interrompida ({_activeTask}, passo {_extractStep}): {message}");
+        var stepName = _activeTask switch
+        {
+            TaskKind.MeldMateria => _meldStep.ToString(),
+            TaskKind.RetrieveMateria => _retrieveStep.ToString(),
+            _ => _extractStep.ToString(),
+        };
+        _log.Warning($"[Gearlight] Ação de matéria interrompida ({_activeTask}, passo {stepName}): {message}");
         RestoreAndCloseAddon("MaterializeDialog", ref _savedMaterializeDlgPos);
         RestoreAndCloseAddon("Materialize", ref _savedMaterializePos);
         if (_activeTask == TaskKind.ExtractMateria) HideMaterializeAgent();
         RestoreAndCloseAddon("MateriaAttachDialog", ref _savedMeldDlgPos);
         RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
+        if (_activeTask == TaskKind.MeldMateria) HideMateriaAttachAgent();
         RestoreAndCloseAddon("MateriaRetrieveDialog", ref _savedRetrieveDlgPos);
 
         _extractQueue.Clear();
@@ -1156,6 +1548,38 @@ public sealed class GearActionService : IDisposable
         return -1;
     }
 
+    private static unsafe bool ClickAddonButton(AtkUnitBase* addon, AtkComponentButton* btn, out uint evtParam)
+    {
+        evtParam = 0;
+        if (addon == null || btn == null) return false;
+        var owner = btn->AtkComponentBase.OwnerNode;
+        if (owner == null) return false;
+
+        // First look for the ButtonClick event whose Listener is the addon itself (not the button's internal visual listener).
+        AtkEvent* addonEvt = null;
+        AtkEvent* anyBtnEvt = null;
+        for (var evt = owner->AtkResNode.AtkEventManager.Event; evt != null; evt = evt->NextEvent)
+        {
+            if (evt->State.EventType != AtkEventType.ButtonClick || evt->Listener == null) continue;
+            if (anyBtnEvt == null) anyBtnEvt = evt;
+            if (evt->Listener == &addon->AtkEventListener)
+            {
+                addonEvt = evt;
+                break;
+            }
+        }
+
+        var chosen = addonEvt != null ? addonEvt : anyBtnEvt;
+        if (chosen != null)
+        {
+            evtParam = chosen->Param;
+            var data = new AtkEventData();
+            chosen->Listener->ReceiveEvent(AtkEventType.ButtonClick, (int)chosen->Param, chosen, &data);
+            return true;
+        }
+        return false;
+    }
+
     private static unsafe void FireSingleInt(AtkUnitBase* addon, int v0, bool close)
     {
         var values = stackalloc AtkValue[1];
@@ -1174,6 +1598,8 @@ public sealed class GearActionService : IDisposable
     public void Dispose()
     {
         _lifecycle.UnregisterListener(AddonEvent.PostSetup, PlateWindow, OnPlateWindowSetup);
+        _toastGui.ErrorToast -= OnErrorToast;
+        RestoreGamePrompt();
         if (_activeTask != TaskKind.None)
         {
             RestoreAndCloseAddon("MaterializeDialog", ref _savedMaterializeDlgPos);

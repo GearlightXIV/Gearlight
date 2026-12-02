@@ -210,10 +210,165 @@ public sealed unsafe class CustomPoseService : IDisposable
         }
     }
 
+    // ---------- live pose: the stage copies another character's bones every frame ----------
+
+    // While materia is extracted the stage actor shows the same movement as the player's character in the world. The
+    // CharaView actor can't play action timelines (tested three ways), but its bones can be posed like a .pose file:
+    // here, each frame, the world character's local bone rotations are copied onto it (rotations only, so the stage
+    // keeps its own proportions / Customize+ scaling).
+    private CharacterBase* _liveSource;
+    private FFXIVClientStructs.FFXIV.Client.Graphics.Scene.DrawObject* _liveHiddenProp;
+    private float _liveWeight = 1f; // 0..1 blend between the stage's own pose and the copied one (smooth in / out)
+    private readonly Dictionary<(nint Src, nint Dst), int[]> _boneMaps = new();
+    private readonly Dictionary<nint, bool[]> _centreBones = new(); // per target skeleton: root / hip / pelvis flags
+
+    public bool HasLiveSource => _liveSource != null;
+
+    public void SetLiveSource(CharacterBase* source, float weight = 1f, FFXIVClientStructs.FFXIV.Client.Graphics.Scene.DrawObject* hiddenProp = null)
+    {
+        lock (_targetLock)
+        {
+            _liveSource = source;
+            _liveHiddenProp = source != null ? hiddenProp : null;
+            _liveWeight = Math.Clamp(weight, 0f, 1f);
+            if (source == null)
+            {
+                _boneMaps.Clear();
+                _centreBones.Clear();
+            }
+        }
+    }
+
+    /// <summary>Root / hip / pelvis: the bones whose position carries the whole body's movement.</summary>
+    private static bool IsBodyCentreBone(string? name)
+        => name is "n_root" or "n_hara" or "j_kosi";
+
+    /// <summary>Shortest-path spherical blend of two Havok quaternions (t = 0 → a, 1 → b).</summary>
+    private static hkQuaternionf Slerp(hkQuaternionf a, hkQuaternionf b, float t)
+    {
+        if (t >= 0.999f) return b;
+        var qa = new Quaternion(a.X, a.Y, a.Z, a.W);
+        var qb = new Quaternion(b.X, b.Y, b.Z, b.W);
+        var q = Quaternion.Slerp(qa, qb, t);
+        return new hkQuaternionf { X = q.X, Y = q.Y, Z = q.Z, W = q.W };
+    }
+
+    /// <summary>Target bone index for each source bone, by name (same race = same order, but never assume it).</summary>
+    private int[] BoneMap(hkaSkeleton* src, hkaSkeleton* dst)
+    {
+        var key = ((nint)src, (nint)dst);
+        if (_boneMaps.TryGetValue(key, out var map)) return map;
+        var byName = new Dictionary<string, int>();
+        for (var i = 0; i < dst->Bones.Length; i++)
+            if (dst->Bones[i].Name.String is { Length: > 0 } n) byName.TryAdd(n, i);
+        map = new int[src->Bones.Length];
+        for (var i = 0; i < map.Length; i++)
+            map[i] = src->Bones[i].Name.String is { Length: > 0 } n && byName.TryGetValue(n, out var d) ? d : -1;
+        _boneMaps[key] = map;
+        return map;
+    }
+
+    /// <summary>Which target bones are the body's centre (computed once per skeleton, not per frame).</summary>
+    private bool[] CentreBones(hkaSkeleton* dst)
+    {
+        if (_centreBones.TryGetValue((nint)dst, out var flags)) return flags;
+        flags = new bool[dst->Bones.Length];
+        for (var i = 0; i < flags.Length; i++) flags[i] = IsBodyCentreBone(dst->Bones[i].Name.String);
+        _centreBones[(nint)dst] = flags;
+        return flags;
+    }
+
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst)
+    {
+        var count = Math.Min(src->PartialSkeletonCount, dst->PartialSkeletonCount);
+        if (count <= 0 || count > 16 || src->PartialSkeletons == null || dst->PartialSkeletons == null) return;
+        for (var p = 0; p < count; p++)
+        {
+            var sPart = &src->PartialSkeletons[p];
+            var dPart = &dst->PartialSkeletons[p];
+            if (sPart->HavokPoses.Length == 0 || dPart->HavokPoses.Length == 0) continue;
+            var sPose = sPart->GetHavokPose(0);
+            var dPose = dPart->GetHavokPose(0);
+            if (sPose == null || dPose == null || sPose->Skeleton == null || dPose->Skeleton == null) continue;
+            var sLocal = sPose->GetSyncedPoseLocalSpace();
+            if (sLocal == null) continue;
+            var map = BoneMap(sPose->Skeleton, dPose->Skeleton);
+            var centre = p == 0 ? CentreBones(dPose->Skeleton) : null;
+            var n = Math.Min(map.Length, sLocal->Length);
+            for (var i = 0; i < n; i++)
+            {
+                var d = map[i];
+                if (d < 0) continue;
+                var target = dPose->AccessBoneLocalSpace(d);
+                if (target == null) continue;
+                // blended with the stage's own rotation (what the game just computed for it) for a smooth in / out
+                target->Rotation = Slerp(target->Rotation, sLocal->Data[i].Rotation, _liveWeight);
+                // the body's centre also takes the character's position: with rotations only, a bouncy stage pose
+                // (e.g. "Happy") kept moving the hips up and down while extracting
+                if (centre != null && d < centre.Length && centre[d])
+                {
+                    var a = target->Translation;
+                    var b = sLocal->Data[i].Translation;
+                    var w = _liveWeight;
+                    target->Translation = new hkVector4f { X = a.X + (b.X - a.X) * w, Y = a.Y + (b.Y - a.Y) * w, Z = a.Z + (b.Z - a.Z) * w, W = a.W };
+                }
+            }
+            dPose->SyncModelSpace();
+
+            // face / hair / tail partials hang from a bone of the body: re-anchor them like ApplyPoseToGameSkeleton
+            if (p > 0 && dPart->ConnectedParentBoneIndex >= 0 && dPart->ConnectedBoneIndex >= 0 && dst->PartialSkeletons[0].HavokPoses.Length > 0)
+            {
+                var root = dst->PartialSkeletons[0].GetHavokPose(0);
+                if (root != null && root->Skeleton != null && dPart->ConnectedParentBoneIndex < root->Skeleton->Bones.Length
+                    && dPart->ConnectedBoneIndex < dPose->Skeleton->Bones.Length)
+                {
+                    var parentMs = root->AccessBoneModelSpace(dPart->ConnectedParentBoneIndex, hkaPose.PropagateOrNot.DontPropagate);
+                    var childMs = dPose->AccessBoneModelSpace(dPart->ConnectedBoneIndex, hkaPose.PropagateOrNot.Propagate);
+                    if (parentMs != null && childMs != null)
+                    {
+                        childMs->Translation = parentMs->Translation;
+                        childMs->Rotation = parentMs->Rotation;
+                        childMs->Scale = parentMs->Scale;
+                    }
+                    dPose->SyncLocalSpace();
+                }
+            }
+        }
+    }
+
     private nint UpdateBonePhysicsDetour(nint a1)
     {
         var result = _updateBonePhysicsHook!.Original(a1);
         if (_disposed) return result;
+
+        CharacterBase* liveSrc;
+        CharacterBase* liveDst;
+        FFXIVClientStructs.FFXIV.Client.Graphics.Scene.DrawObject* liveProp;
+        lock (_targetLock)
+        {
+            liveSrc = _liveSource;
+            liveDst = _targetBody;
+            liveProp = _liveHiddenProp;
+        }
+        if (liveSrc != null && liveDst != null)
+        {
+            try
+            {
+                if (liveSrc->Skeleton != null && liveDst->Skeleton != null)
+                    lock (_targetLock) CopyLivePose(liveSrc->Skeleton, liveDst->Skeleton);
+                if (liveProp != null)
+                {
+                    // Runs after the emote timeline updates, so re-hiding the prop here beats timeline visibility resets.
+                    liveProp->IsVisible = false;
+                    liveProp->Object.Scale = new FFXIVClientStructs.FFXIV.Common.Math.Vector3(0f, 0f, 0f);
+                }
+            }
+            catch
+            {
+                // transient teardown pointers must never break the frame
+            }
+            return result; // the live pose wins over a .pose file while it runs
+        }
 
         var poseData = _activePose;
         if (poseData == null) return result;

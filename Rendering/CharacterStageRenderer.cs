@@ -72,6 +72,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private uint _stageJobId; // job whose stage state is currently loaded into the fields below     // > 0 while replaying an emote up to its saved paused frame
     private const float HibernateTimeoutSeconds = 15f * 60f;
     private bool _weaponDrawn;
+    private bool _weaponHidden;
+    private bool _inspectWeaponDrawn;
+    private bool _inspectWeaponHidden;
+    private bool _inspectHelmHidden;
+    private bool _inspectVisorClosed;
     private byte _expressionId;
     private ushort _facialTimelineId;
     private int _facialSlot = -1;
@@ -178,7 +183,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         else _charaView->ResetHeadDirection();
         if (force) _log.Information($"[Gearlight] Olhar: modo={_gazeMode}, dir=({d.X:F2}, {d.Y:F2}), cabeça={_gazeHead}.");
     }
-    public bool WeaponDrawn => _weaponDrawn;
+    public bool WeaponDrawn => InspectMode ? _inspectWeaponDrawn : _weaponDrawn;
+    public bool WeaponHidden => InspectMode ? _inspectWeaponHidden : _weaponHidden;
+    public bool EffectiveHeadgearHidden => InspectMode ? _inspectHelmHidden : (_config.UseHeadgearOverride && _config.HideHeadgearOverride);
+    public bool EffectiveVisorClosed => InspectMode ? _inspectVisorClosed : _config.CloseVisorOverride;
     public int? PreviewingGearsetId => _previewingGearsetId;
 
     /// <summary>True while a CharaView scene exists (also while hibernating with the window closed).</summary>
@@ -377,6 +385,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             // Bind our seamless painterly background texture directly into OffscreenRenderingManager
             ApplyOffscreenBackground();
 
+            if (_posePropHidden) SetPosePropHidden(true);
             _charaView->Render(frameIndex);
             _framesRenderedSinceOpen++;
             SamplePauseStability();
@@ -482,7 +491,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                         if (!_emoteViaController) activeChara->Timeline.BaseOverride = _activeEmoteTimelineId;
                         EnforceBodyEmote(activeChara);
                     }
-                    if (!_weaponDrawn && activeChara != null)
+                    if (_weaponHidden && activeChara != null)
                     {
                         ApplyWeaponVisibilityToCharacter(activeChara, drawn: false);
                     }
@@ -655,6 +664,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (!IsSafeToRender()) return;
         StashForInspect();
         InspectMode = true;
+        _inspectWeaponDrawn = false;
+        _inspectWeaponHidden = false;
+        _inspectHelmHidden = false;
+        _inspectVisorClosed = false;
         _inspectLoadedUtc = DateTime.UtcNow;
         _gameInspectRedrawPending = true; // each examined player: let Penumbra resolve them again once they show
         _inspectTargetEntityId = inspect.EntityId;
@@ -932,7 +945,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         data->HeadgearHidden = _config.UseHeadgearOverride && !inspect
             ? _config.HideHeadgearOverride
             : !headgearVisible;
-        data->WeaponHidden = !_weaponDrawn && !weaponsVisible;
+        data->WeaponHidden = _weaponHidden;
         data->VisorClosed = _config.CloseVisorOverride || visorEnabled;
 
         var itemIds = data->ItemIds;
@@ -1296,7 +1309,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
         _charaView->ToggleGearVisibility(
             _config.UseHeadgearOverride && _config.HideHeadgearOverride,
-            hideWeapon: !_weaponDrawn,
+            hideWeapon: _weaponHidden,
             _config.CloseVisorOverride,
             false);
 
@@ -1305,13 +1318,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             // Toggle false -> true so CharaViewPortrait cleanly draws & attaches the weapon into hands!
             _charaView->ToggleDrawWeapon(false);
             _charaView->ToggleDrawWeapon(true);
-            ApplyWeaponVisibilityToCharacter(ch, drawn: true);
         }
         else
         {
             _charaView->ToggleDrawWeapon(false);
-            ApplyWeaponVisibilityToCharacter(ch, drawn: false);
         }
+        ApplyWeaponVisibilityToCharacter(ch, drawn: !_weaponHidden);
 
         _charaView->ToggleAnimationPlayback(_isPaused);
 
@@ -1396,7 +1408,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         // which may already be at its limit, stays as it was)
         if (InspectMode && _gameInspectReady)
         {
-            _gameInspectZoom = Math.Clamp(_gameInspectZoom * MathF.Exp(-deltaDistance * 1.2f), 1f, 3f);
+            _gameInspectZoom = Math.Clamp(_gameInspectZoom * MathF.Exp(-deltaDistance * 1.2f), 0.55f, 3f);
             return;
         }
         if (_charaView == null || !IsReady) return;
@@ -1650,6 +1662,125 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
     }
 
+    /// <summary>
+    /// While materia is extracted: the stage actor copies the player's bones from the world every frame, so it shows
+    /// the extraction movement (the CharaView actor never plays action animations itself, only portrait poses / emotes).
+    /// </summary>
+    // Live pose timing: it blends in when the extraction starts, keeps following the character after the task ends
+    // until it is back in the stance it had before (the game's "finish" animation runs a little longer — stopping at the
+    // task's end looked abrupt), then blends back to the stage's own pose.
+    private float _liveWeight;
+    private float _liveAfter;          // seconds since the extraction task ended
+    private ushort _liveIdleTimeline;  // the character's body timeline right before the extraction
+    private bool _liveSawAction;       // the character left that stance at least once (the animation really started)
+    private const float LiveBlendIn = 0.25f, LiveBlendOut = 0.6f, LiveMaxAfter = 4f; // a failed meld animates longer
+
+    public void SetLivePoseFromPlayer(bool extracting)
+    {
+        var lp = _objectTable.LocalPlayer;
+        var world = lp != null && lp.Address != nint.Zero ? (Character*)lp.Address : null;
+        var body = world != null ? (CharacterBase*)world->GameObject.DrawObject : null;
+        if (body == null || !IsReady || InspectMode)
+        {
+            if (_customPose.HasLiveSource) _customPose.SetLiveSource(null);
+            SetPosePropHidden(false);
+            _liveWeight = 0f;
+            return;
+        }
+
+        var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.1f);
+        var worldBody = (ushort)world->Timeline.TimelineSequencer.GetSlotTimeline(0);
+        bool follow;
+        if (extracting)
+        {
+            if (!_customPose.HasLiveSource)
+            {
+                _liveIdleTimeline = worldBody; // the stance it will come back to
+                _liveSawAction = false;
+                _log.Information($"[Gearlight] Palco: copiando os ossos do personagem (ação de matéria, postura inicial {worldBody}).");
+            }
+            _liveAfter = 0f;
+            follow = true;
+            if (worldBody != _liveIdleTimeline) _liveSawAction = true;
+        }
+        else
+        {
+            if (!_customPose.HasLiveSource) return;
+            _liveAfter += dt;
+            if (worldBody != _liveIdleTimeline) _liveSawAction = true;
+            // keep following while the character is still animating (not back in its stance) — and, when the task
+            // ended before the animation even started (a meld can), wait up to 2 s for it — within the safety limit
+            follow = _liveAfter < LiveMaxAfter && (worldBody != _liveIdleTimeline || (!_liveSawAction && _liveAfter < 2f));
+        }
+
+        _liveWeight = follow
+            ? MathF.Min(1f, _liveWeight + dt / LiveBlendIn)
+            : MathF.Max(0f, _liveWeight - dt / LiveBlendOut);
+
+        // the stage pose's hand prop (e.g. "Paint It"'s brush) sits in the third weapon slot: hide it while the
+        // stage copies the materia action, show it again after
+        var propToHide = SetPosePropHidden(follow || _liveWeight > 0f);
+
+        if (!follow && _liveWeight <= 0f)
+        {
+            SetPosePropHidden(false);
+            _customPose.SetLiveSource(null);
+            _log.Information($"[Gearlight] Palco: cópia dos ossos terminada ({_liveAfter:F1} s depois do fim da extração).");
+            return;
+        }
+        _customPose.SetLiveSource(body, SmoothStep(_liveWeight), propToHide);
+    }
+
+    private static float SmoothStep(float x) => x * x * (3f - 2f * x);
+
+    private bool _posePropHidden;
+    private FFXIVClientStructs.FFXIV.Common.Math.Vector3 _savedPropScale = new(1f, 1f, 1f);
+    private bool _hasSavedPropScale;
+
+    private FFXIVClientStructs.FFXIV.Client.Graphics.Scene.DrawObject* SetPosePropHidden(bool hidden)
+    {
+        if (_charaView == null) return null;
+        var ch = _charaView->GetCharacter();
+        if (ch == null) return null;
+
+        // System/Unk weapon slot (slot 2): emote hand props like "Paint It"'s brush (do not touch MainHand/OffHand weapons).
+        ref var propSlot = ref ch->DrawData.Weapon((DrawDataContainer.WeaponSlot)2);
+        var prop = propSlot.DrawData.DrawObject;
+        if (hidden)
+        {
+            if (prop != null)
+            {
+                if (!_hasSavedPropScale)
+                {
+                    var curScale = prop->Object.Scale;
+                    _savedPropScale = (curScale.X > 0.01f || curScale.Y > 0.01f || curScale.Z > 0.01f)
+                        ? curScale
+                        : new FFXIVClientStructs.FFXIV.Common.Math.Vector3(1f, 1f, 1f);
+                    _hasSavedPropScale = true;
+                }
+                propSlot.IsHidden = true;
+                prop->IsVisible = false;
+                prop->Object.Scale = new FFXIVClientStructs.FFXIV.Common.Math.Vector3(0f, 0f, 0f);
+            }
+            _posePropHidden = true;
+            return prop;
+        }
+        else if (_posePropHidden)
+        {
+            propSlot.IsHidden = false;
+            if (prop != null)
+            {
+                prop->Object.Scale = _hasSavedPropScale
+                    ? _savedPropScale
+                    : new FFXIVClientStructs.FFXIV.Common.Math.Vector3(1f, 1f, 1f);
+                prop->IsVisible = true;
+            }
+            _hasSavedPropScale = false;
+            _posePropHidden = false;
+        }
+        return null;
+    }
+
     private void SyncCustomPoseTargets(Character* ch)
     {
         if (ch == null || ch->GameObject.DrawObject == null)
@@ -1763,6 +1894,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _currentAnimTime = s.PoseTime;
             _emoteElapsed = s.EmoteElapsed;
             _weaponDrawn = s.WeaponDrawn;
+            _weaponHidden = s.WeaponHidden;
             _userCamera = s.Camera;
             _config.Lighting = s.Lighting;
             _config.UseHeadgearOverride = s.UseHeadgearOverride;
@@ -1844,6 +1976,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         PoseTime = s.PoseTime,
         EmoteElapsed = s.EmoteElapsed,
         WeaponDrawn = s.WeaponDrawn,
+        WeaponHidden = s.WeaponHidden,
         Camera = s.Camera,
         Lighting = s.Lighting,
         UseHeadgearOverride = s.UseHeadgearOverride,
@@ -1869,6 +2002,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             PoseTime = keepPrev && _isPaused ? prev!.PoseTime : _currentAnimTime,
             EmoteElapsed = keepPrev && _isPaused ? prev!.EmoteElapsed : _emoteElapsed,
             WeaponDrawn = _weaponDrawn,
+            WeaponHidden = _weaponHidden,
             Camera = _userCamera != null && _isSetup && _cameraCalibrated && settled ? CaptureCamera() : _userCamera,
             Lighting = _config.Lighting,
             UseHeadgearOverride = _config.UseHeadgearOverride,
@@ -2204,13 +2338,72 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void SetWeaponDrawn(bool drawn)
     {
+        if (InspectMode)
+        {
+            _inspectWeaponDrawn = drawn;
+            if (drawn) _inspectWeaponHidden = false;
+            ApplyInspectWeaponAndGear(animateDraw: true);
+            return;
+        }
         _weaponDrawn = drawn;
+        if (drawn) _weaponHidden = false;
         _config.AutoDrawWeapon = drawn;
+        SaveWeaponStateForJob();
         _config.Save();
         if (_charaView != null && IsReady)
         {
             ForceWeaponAndPoseState(reapplyPose: false);
         }
+    }
+
+    public void SetWeaponHidden(bool hidden)
+    {
+        if (InspectMode)
+        {
+            _inspectWeaponHidden = hidden;
+            ApplyInspectWeaponAndGear(animateDraw: false);
+            return;
+        }
+        _weaponHidden = hidden;
+        SaveWeaponStateForJob();
+        _config.Save();
+        if (_charaView != null && IsReady)
+        {
+            ForceWeaponAndPoseState(reapplyPose: false);
+        }
+    }
+
+    /// <summary>Drawn / hidden weapon kept per job right away (not only when the job changes or the window closes).</summary>
+    private void SaveWeaponStateForJob()
+    {
+        var job = _activeClassJobId;
+        if (job == 0 || InspectMode) return;
+        if (!_config.StageByJob.TryGetValue(job, out var st))
+        {
+            StoreJobStage(job);
+            return;
+        }
+        st.WeaponDrawn = _weaponDrawn;
+        st.WeaponHidden = _weaponHidden;
+    }
+
+    private void ApplyInspectWeaponAndGear(bool animateDraw)
+    {
+        var agent = AgentInspect.Instance();
+        if (agent == null || !agent->AgentInterface.IsAgentActive()) return;
+        var cv = (CharaView*)&agent->CharaView;
+        var ch = cv->State >= 6 ? cv->GetCharacter() : null;
+        if (ch == null) return;
+
+        ch->DrawData.HideHeadgear(0, _inspectHelmHidden);
+        ch->DrawData.SetVisor(_inspectVisorClosed);
+        if (animateDraw)
+        {
+            ch->Timeline.OverallSpeed = 1f;
+            _gameInspectFrames = -35; // give ~55 frames (~0.9 s) for the draw/sheathe animation to complete and settle
+            cv->ToggleDrawWeapon(_inspectWeaponDrawn);
+        }
+        ApplyWeaponVisibilityToCharacter(ch, drawn: !_inspectWeaponHidden);
     }
 
     public void SetExpression(byte expressionId)
@@ -2316,8 +2509,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void SetGearVisibilityLive(bool hideHeadgear, bool closeVisor)
     {
+        if (InspectMode)
+        {
+            _inspectHelmHidden = hideHeadgear;
+            _inspectVisorClosed = closeVisor;
+            ApplyInspectWeaponAndGear(animateDraw: false);
+            return;
+        }
         if (_charaView == null || !IsReady) return;
-        _charaView->ToggleGearVisibility(hideHeadgear, !_weaponDrawn, closeVisor, false);
+        _charaView->ToggleGearVisibility(hideHeadgear, _weaponHidden, closeVisor, false);
     }
 
     /// <summary>Directional + ambient lighting values for a preset (Custom reads the user's saved values).</summary>
@@ -2567,20 +2767,28 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var cur = ch->DrawData.CustomizeData;
             var sameBody = cur.Race == cust.Race && cur.Sex == cust.Sex && cur.Tribe == cust.Tribe && cur.BodyType == cust.BodyType;
             if (!sameBody) cust = cur; // a different body needs a full rebuild, which this actor doesn't allow
-            ch->DrawData.CustomizeData = cust;
-            // zeroed ids = "changed": the game reloads those parts (Glamourer forces hair the same way)
-            human->HairId = 0;
-            human->FaceId = 0;
-            human->TailEarId = 0;
-            var data = stackalloc byte[0x80];
-            new Span<byte>(data, 0x80).Clear();
-            *(CustomizeData*)data = cust;
-            var customizeOk = human->UpdateDrawData((Human.DrawData*)data, true);
+
+            var isIndividualCol = _modIntegration.DescribeCollection(ch->GameObject.ObjectIndex).Contains("individual=True", StringComparison.Ordinal);
+            var custChanged = !cur.Data.SequenceEqual(cust.Data);
+            var customizeOk = true;
+            if (custChanged || isIndividualCol)
+            {
+                ch->DrawData.CustomizeData = cust;
+                // zeroed ids = "changed": the game reloads those parts (Glamourer forces hair the same way)
+                human->HairId = 0;
+                human->FaceId = 0;
+                human->TailEarId = 0;
+                var data = stackalloc byte[0x80];
+                new Span<byte>(data, 0x80).Clear();
+                *(CustomizeData*)data = cust;
+                customizeOk = human->UpdateDrawData((Human.DrawData*)data, true);
+            }
 
             for (var i = 0; i < 10; i++)
             {
                 var id = worldHuman != null ? worldHuman->EquipmentModels[i]
                          : worldChara != null ? worldChara->DrawData.EquipmentModelIds[i] : ch->DrawData.EquipmentModelIds[i];
+                if (!isIndividualCol && ch->DrawData.EquipmentModelIds[i].Value == id.Value) continue;
                 ch->DrawData.LoadEquipment((DrawDataContainer.EquipmentSlot)i, &id, true);
             }
             // weapons: Glamourer (sync) swaps the world player's weapon models without touching its game data, so they

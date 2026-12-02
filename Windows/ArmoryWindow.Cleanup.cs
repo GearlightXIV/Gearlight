@@ -65,7 +65,11 @@ public sealed partial class ArmoryWindow
 
         var list = report.Items.Where(x => x.Kind == _cleanupTab).ToList();
         ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
-        if (ImGui.BeginChild("##CleanupList", new Vector2(availW, 0f), false))
+        // inner margin: the first row sat flush against the list's top edge
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(MathF.Round(6f * dScale), MathF.Round(7f * dScale)));
+        var listOpen = ImGui.BeginChild("##CleanupList", new Vector2(availW, 0f), false, ImGuiWindowFlags.AlwaysUseWindowPadding);
+        ImGui.PopStyleVar();
+        if (listOpen)
         {
             if (list.Count == 0)
                 ImGui.TextColored(ColTextDim, Loc.T("Nada aqui."));
@@ -118,7 +122,8 @@ public sealed partial class ArmoryWindow
         var dl = ImGui.GetWindowDrawList();
         var rowStart = ImGui.GetCursorScreenPos();
         var availW = ImGui.GetContentRegionAvail().X;
-        var iconSz = MathF.Round(32f * dScale);
+        // icon as tall as the two text lines (name + item level), so they line up with it
+        var iconSz = MathF.Round(MathF.Max(32f * dScale, ImGui.GetTextLineHeight() * 2f + ImGui.GetStyle().ItemSpacing.Y));
         var rarityCol = GameDataService.GetRarityColor(it.Rarity);
 
         if (_textureProvider.TryGetIcon(it.Icon, it.Hq, false) is { } icon)
@@ -161,7 +166,10 @@ public sealed partial class ArmoryWindow
         ImGui.EndGroup();
         var textHovered = ImGui.IsItemHovered();
 
-        var midY = MathF.Round(rowStart.Y + iconSz * 0.5f);
+        // the two text lines (Axis font) can be taller than the icon: centre badges and the button on the real row
+        // height, and start the next row below it (using the icon height made the button sit off-centre / overlap)
+        var rowH = MathF.Max(iconSz, ImGui.GetItemRectMax().Y - rowStart.Y);
+        var midY = MathF.Round(rowStart.Y + rowH * 0.5f);
         var badgeHovered = false;
         if (badges.Count > 0)
         {
@@ -190,14 +198,14 @@ public sealed partial class ArmoryWindow
             if (DrawGlassIconButton(dl, "##discard", c, btnSz, false,
                     Loc.T("Descartar") + "\n" + Loc.T("Usa o \"Descartar\" do próprio jogo: ele pede confirmação antes."), DrawDiscardGlyph))
             {
-                if (_gearActions.OpenItemMenuEntry(it.Container, it.ContainerSlot, _gameData.GetDiscardMenuLabels(), "descartar"))
+                if (_gearActions.DiscardItem(it.Container, it.ContainerSlot))
                     ShowToast(Loc.T("Confirme o descarte na pergunta do jogo."));
                 else
                     ShowToast(Loc.T("Não deu para abrir o menu deste item."));
                 _cleanupAt = DateTime.MinValue;
             }
         }
-        ImGui.SetCursorScreenPos(new Vector2(rowStart.X, rowStart.Y + iconSz));
+        ImGui.SetCursorScreenPos(new Vector2(rowStart.X, rowStart.Y + rowH));
 
         ImGui.Dummy(new Vector2(1f, 3f * dScale));
         ImGui.PopID();

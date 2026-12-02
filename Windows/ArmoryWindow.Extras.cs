@@ -216,56 +216,158 @@ public sealed partial class ArmoryWindow
     /// the stage; the buttons press the game's own Yes / No. "Show" closes Gearlight to answer in the game's window
     /// (needed when the prompt has a checkbox to tick first).
     /// </summary>
+    private bool _reopenAfterGamePrompt;
+    private OverlayDrawer _drawerBeforeGamePrompt;
+
+    /// <summary>Called every framework tick even while closed: reopens Gearlight once the player finishes answering a game prompt opened via "Show".</summary>
+    public void TickBackground()
+    {
+        if (!_reopenAfterGamePrompt) return;
+        if (IsOpen)
+        {
+            _reopenAfterGamePrompt = false;
+            return;
+        }
+        if (!_gearActions.HasOpenGamePrompt)
+        {
+            _reopenAfterGamePrompt = false;
+            IsOpen = true;
+            _activeDrawer = _drawerBeforeGamePrompt;
+        }
+    }
+
     private void DrawGamePromptMirror(Vector2 min, Vector2 size, float uiScale)
     {
-        var prompt = _gearActions.ReadGamePrompt();
+        var prompt = _gearActions.ReadGamePrompt(hideOffscreen: true);
         if (prompt == null) return;
 
-        var w = MathF.Round(MathF.Min(460f * uiScale, size.X * 0.6f));
-        var textW = w - 28f * uiScale;
-        var textH = ImGui.CalcTextSize(prompt.Text, false, textW).Y;
-        var h = MathF.Round(textH + 82f * uiScale);
-        var pos = new Vector2(MathF.Round(min.X + (size.X - w) * 0.5f), MathF.Round(min.Y + 64f * uiScale));
+        var s = Math.Clamp(uiScale, 0.9f, 1.3f);
+        var padX = MathF.Round(16f * s);
+        var padY = MathF.Round(14f * s);
+        var gap = MathF.Round(10f * s);
+        var btnH = MathF.Round(26f * s);
+
+        // Reflow FFXIV's narrow hard-wrapped lines and collapse any double spaces so text flows cleanly.
+        var cleanText = System.Text.RegularExpressions.Regex.Replace(prompt.Text.Replace("\r\n", "\n"), @"[ \t]*\n[ \t]*", " ");
+        cleanText = System.Text.RegularExpressions.Regex.Replace(cleanText, @" {2,}", " ").Trim();
+
+        var w = MathF.Round(Math.Clamp(380f * s, 300f * s, size.X * 0.48f));
+        var innerW = w - padX * 2f;
+
+        float titleH;
+        string titleText = Loc.T("O jogo está perguntando:").TrimEnd(':').ToUpperInvariant();
+        using (_fonts.MiedingerSmall.Push())
+            titleH = ImGui.GetTextLineHeight();
+
+        Vector2 textSz;
+        using (_fonts.AxisSmall.Push())
+            textSz = ImGui.CalcTextSize(cleanText, false, innerW);
+
+        var showLabel = Loc.T("Mostrar");
+        float showBtnW;
+        using (_fonts.MiedingerSmall.Push())
+            showBtnW = MathF.Round(ImGui.CalcTextSize(showLabel.ToUpperInvariant()).X + 18f * s);
+        var showBtnH = MathF.Round(MathF.Max(titleH + 6f * s, 20f * s));
+        var headerH = MathF.Max(titleH, showBtnH);
+
+        var h = MathF.Round(padY + headerH + 8f * s + 1f + gap + textSz.Y + gap * 1.4f + btnH + padY);
+
+        // Place cleanly above the bottom EXP track & pose strip so the character's face and EXP line stay unobstructed.
+        var posY = Math.Clamp(min.Y + size.Y - h - MathF.Round(126f * s), min.Y + MathF.Round(48f * s), min.Y + size.Y - h - MathF.Round(20f * s));
+        var pos = new Vector2(MathF.Round(min.X + (size.X - w) * 0.5f), MathF.Round(posY));
+        var cardMax = pos + new Vector2(w, h);
+        var rounding = MathF.Round(12f * s);
+
+        // Soft outer shadow on parent draw list
+        var parentDl = ImGui.GetWindowDrawList();
+        parentDl.AddRectFilled(pos - new Vector2(5f * s, 3f * s), cardMax + new Vector2(5f * s, 7f * s),
+            ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.48f)), rounding + 4f * s);
+
         ImGui.SetCursorScreenPos(pos);
-        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.035f, 0.045f, 0.065f, 0.94f));
-        ImGui.PushStyleColor(ImGuiCol.Border, ColGlassHairlineGold);
-        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 10f * uiScale);
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.03f, 0.04f, 0.06f, 0.94f));
+        ImGui.PushStyleColor(ImGuiCol.Border, ColGold with { W = 0.48f });
+        ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, rounding);
         ImGui.PushStyleVar(ImGuiStyleVar.ChildBorderSize, 1.2f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(padX, padY));
         try
         {
             if (ImGui.BeginChild("##gamePromptMirror", new Vector2(w, h), true, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.AlwaysUseWindowPadding))
             {
-                ImGui.TextColored(ColGold, Loc.T("O jogo está perguntando:"));
-                ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + textW);
-                ImGui.TextUnformatted(prompt.Text);
-                ImGui.PopTextWrapPos();
-                ImGui.Spacing();
+                var cDl = ImGui.GetWindowDrawList();
+                // Subtle top gold sheen inside the card
+                cDl.AddLine(new Vector2(pos.X + rounding, pos.Y + 1f), new Vector2(cardMax.X - rounding, pos.Y + 1f),
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(ColGold.X, ColGold.Y, ColGold.Z, 0.35f)), 1f);
 
+                var headerPos = ImGui.GetCursorScreenPos();
+
+                // Gold diamond + Miedinger uppercase title (matching Gearlight drawers & Welcome card)
+                StageBackdropRenderer.DrawDiamondFilled(cDl, new Vector2(headerPos.X + 4f * s, headerPos.Y + headerH * 0.5f), 3.0f * s,
+                    ImGui.ColorConvertFloat4ToU32(ColGold));
+                using (_fonts.MiedingerSmall.Push())
+                {
+                    StageBackdropRenderer.AddScaledTextShadow(cDl,
+                        new Vector2(headerPos.X + 13f * s, MathF.Round(headerPos.Y + (headerH - titleH) * 0.5f)),
+                        ImGui.GetFontSize(), ImGui.ColorConvertFloat4ToU32(ColGold), titleText, 0.4f);
+                }
+
+                // Native Miedinger "Show" button right-aligned in the header
+                var showPos = new Vector2(MathF.Round(headerPos.X + innerW - showBtnW), MathF.Round(headerPos.Y + (headerH - showBtnH) * 0.5f));
+                ImGui.SetCursorScreenPos(showPos);
+                var showClicked = DrawFf80MiedingerButton("##gpShow", showLabel, new Vector2(showBtnW, showBtnH), primaryGold: false, dScale: s);
+                if (ImGui.IsItemHovered())
+                {
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    ImGui.SetTooltip(Loc.T("Fecha a Gearlight para responder na janela do jogo."));
+                }
+                if (showClicked)
+                {
+                    _drawerBeforeGamePrompt = _activeDrawer;
+                    _reopenAfterGamePrompt = true;
+                    _gearActions.RestoreGamePrompt();
+                    IsOpen = false;
+                }
+
+                // Hairline divider
+                var divY = MathF.Round(headerPos.Y + headerH + 7f * s);
+                cDl.AddLine(new Vector2(headerPos.X, divY), new Vector2(headerPos.X + innerW, divY),
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(ColGold.X, ColGold.Y, ColGold.Z, 0.24f)), 1f);
+
+                // Body question text in Gearlight's AxisSmall font
+                using (_fonts.AxisSmall.Push())
+                {
+                    cDl.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(headerPos.X, divY + gap),
+                        ImGui.ColorConvertFloat4ToU32(ColIvory), cleanText, innerW);
+                }
+
+                // Balanced 50/50 native Miedinger Yes / No buttons
+                var btnGap = MathF.Round(10f * s);
+                var btnW = MathF.Floor((innerW - btnGap) * 0.5f);
+                var btnY = MathF.Round(cardMax.Y - padY - btnH);
                 var yesLabel = string.IsNullOrEmpty(prompt.Yes) ? Loc.T("Sim") : prompt.Yes;
                 var noLabel = string.IsNullOrEmpty(prompt.No) ? Loc.T("Não") : prompt.No;
+
+                ImGui.SetCursorScreenPos(new Vector2(headerPos.X, btnY));
                 if (!prompt.YesEnabled) ImGui.BeginDisabled();
-                if (ImGui.Button(yesLabel + "##gpYes", new Vector2(MathF.Round(110f * uiScale), 0f)))
+                if (DrawFf80MiedingerButton("##gpYes", yesLabel, new Vector2(btnW, btnH), primaryGold: true, dScale: s))
                     _gearActions.AnswerGamePrompt(prompt, true);
+                if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
                 if (!prompt.YesEnabled)
                 {
                     ImGui.EndDisabled();
                     if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                         ImGui.SetTooltip(Loc.T("Marque a caixa de confirmação na janela do jogo (botão Mostrar)."));
                 }
-                ImGui.SameLine();
-                if (ImGui.Button(noLabel + "##gpNo", new Vector2(MathF.Round(110f * uiScale), 0f)))
+
+                ImGui.SetCursorScreenPos(new Vector2(headerPos.X + btnW + btnGap, btnY));
+                if (DrawFf80MiedingerButton("##gpNo", noLabel, new Vector2(btnW, btnH), primaryGold: false, dScale: s))
                     _gearActions.AnswerGamePrompt(prompt, false);
-                ImGui.SameLine();
-                if (ImGui.Button(Loc.T("Mostrar") + "##gpShow"))
-                    IsOpen = false;
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip(Loc.T("Fecha a Gearlight para responder na janela do jogo."));
+                if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
             }
             ImGui.EndChild();
         }
         finally
         {
-            ImGui.PopStyleVar(2);
+            ImGui.PopStyleVar(3);
             ImGui.PopStyleColor(2);
         }
     }
@@ -299,6 +401,101 @@ public sealed partial class ArmoryWindow
             else if (gs.IsEquipped) _stageRenderer.LoadLocalPlayer();
             else _stageRenderer.LoadGearsetPreview(gs);
         }
+    }
+
+    // ---------- cast bar (materia extraction) ----------
+
+    private float _castShown;      // bar fill drawn (eases towards the target)
+    private float _castFade;       // 1 while extracting; fades out after the last piece
+    private string _castLabel = string.Empty;
+
+    /// <summary>
+    /// Progress bar above the pose strip while materia is extracted, in the style of the HP/MP bars: diamond +
+    /// Miedinger title and percentage, glass track with a gold hairline, gradient fill with gloss and a diamond at the
+    /// value. When a piece finishes it fills up to 100% smoothly and fades out (the game ends the extraction before
+    /// the estimated time, which left it at half).
+    /// </summary>
+    private void DrawActionCastBar(ImDrawListPtr dl, Vector2 min, Vector2 max, float uiScale)
+    {
+        var dt = ImGui.GetIO().DeltaTime;
+        var extracting = _gearActions.IsExtracting && _inspect == null;
+        float target;
+        if (extracting)
+        {
+            _castFade = 1f;
+            if (_gearActions.BusyStatusText.Length > 0) _castLabel = _gearActions.BusyStatusText;
+            var cast = _gameData.GetLocalCast();
+            target = cast is { } c ? Math.Clamp(c.Current / c.Total, 0f, 1f) : _gearActions.ExtractProgress ?? 0f;
+            if (target < _castShown - 0.5f) _castShown = 0f; // a new piece began (Extract All): restart from empty
+        }
+        else
+        {
+            if (_castFade <= 0f) return;
+            target = 1f; // finished: complete the bar at a steady pace (no jump), then fade
+            if (_castShown >= 0.995f) _castFade = MathF.Max(0f, _castFade - dt * 1.6f); // ~0.6 s fade
+        }
+        if (extracting) _castShown += (target - _castShown) * MathF.Min(1f, dt * 8f);
+        else _castShown = MathF.Min(1f, _castShown + dt * 0.35f); // the last ~10% in ~0.3 s
+        if (_castFade <= 0f) return;
+
+        var a = _castFade;
+        var s = MathF.Min(uiScale, 1.3f);
+        var gold = new Vector4(0.95f, 0.80f, 0.42f, 1f);
+        var label = (_castLabel.Length > 0 ? _castLabel : Loc.T("Extraindo matéria...")).ToUpperInvariant();
+        var pct = $"{_castShown * 100f:F0}%";
+        // wide enough for the title and the percentage side by side ("EXTRACTING MATERIA (1)..." ran into it)
+        float titleW, pctMaxW;
+        using (_fonts.PickMiedinger(MathF.Round(15.5f * uiScale)).Push())
+        {
+            titleW = StageBackdropRenderer.CalcScaledTextSize(label, MathF.Round(15.5f * uiScale)).X;
+            pctMaxW = StageBackdropRenderer.CalcScaledTextSize("100%", MathF.Round(15.5f * uiScale)).X;
+        }
+        var barW = MathF.Round(MathF.Max(300f * s, 11f * s + titleW + 24f * s + pctMaxW));
+        var barH = MathF.Max(5f, MathF.Round(6f * uiScale));
+        var cx = (min.X + max.X) * 0.5f;
+        var x = MathF.Round(cx - barW * 0.5f);
+        var barY = MathF.Round(max.Y - 112f * s);
+        var textSz = MathF.Round(15.5f * uiScale); // same size as the HP/MP labels
+
+        using (_fonts.PickMiedinger(textSz).Push())
+        {
+            var lh = StageBackdropRenderer.CalcScaledTextSize(label, textSz);
+            var ty = MathF.Round(barY - lh.Y - 9f * s); // clear of the bar and its glow
+            StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(x + 3.5f * s, ty + lh.Y * 0.5f), 3f * s, ImGui.ColorConvertFloat4ToU32(gold with { W = a }));
+            StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(x + 11f * s, ty), textSz, ImGui.ColorConvertFloat4ToU32(gold with { W = a }), label, 0.6f);
+            var pw = StageBackdropRenderer.CalcScaledTextSize(pct, textSz).X;
+            StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(x + barW - pw, ty), textSz,
+                ImGui.ColorConvertFloat4ToU32(new Vector4(0.97f, 0.97f, 0.95f, 0.95f * a)), pct, 0.6f);
+        }
+
+        // glass track
+        var r = barH * 0.5f;
+        var tMin = new Vector2(x, barY);
+        var tMax = new Vector2(x + barW, barY + barH);
+        dl.AddRectFilled(tMin - new Vector2(1f), tMax + new Vector2(1f), ImGui.ColorConvertFloat4ToU32(new Vector4(0.02f, 0.03f, 0.05f, 0.62f * a)), r + 1f);
+
+        var frac = Math.Clamp(_castShown, 0f, 1f);
+        if (frac > 0.002f)
+        {
+            var fMax = new Vector2(x + MathF.Max(barH, barW * frac), barY + barH);
+            for (var g = 3; g >= 1; g--) // soft glow
+                dl.AddRectFilled(tMin - new Vector2(g * 1.5f * s), fMax + new Vector2(g * 1.5f * s),
+                    ImGui.ColorConvertFloat4ToU32(gold with { W = 0.07f * a }), r + g * 1.5f * s);
+            var dark = ImGui.ColorConvertFloat4ToU32(new Vector4(gold.X * 0.55f, gold.Y * 0.55f, gold.Z * 0.55f, a));
+            var bright = ImGui.ColorConvertFloat4ToU32(gold with { W = a });
+            dl.PushClipRect(tMin, fMax, true);
+            dl.AddRectFilledMultiColor(tMin, fMax, dark, bright, bright, dark);
+            dl.PopClipRect();
+            dl.AddLine(new Vector2(x + r, barY + 1f), new Vector2(fMax.X - r, barY + 1f), ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.38f * a)), 1f);
+            StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(fMax.X, barY + barH * 0.5f), barH * 0.85f, ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.95f * a)));
+        }
+        else
+        {
+            // waiting for the game to start the piece: a soft pulse on the empty track
+            var p = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 4f);
+            dl.AddRectFilled(tMin, tMax, ImGui.ColorConvertFloat4ToU32(gold with { W = (0.06f + 0.10f * p) * a }), r);
+        }
+        dl.AddRect(tMin - new Vector2(1f), tMax + new Vector2(1f), ImGui.ColorConvertFloat4ToU32(gold with { W = 0.42f * a }), r + 1f, ImDrawFlags.None, 1f);
     }
 
     // ---------- stage undo (Ctrl+Z) ----------
@@ -376,7 +573,7 @@ public sealed partial class ArmoryWindow
             s.PoseId, s.EmoteTimelineId, s.CustomPosePath, s.CameraPreset,
             st.ExpressionId, st.FacialEmoteTimelineId, st.Paused,
             Time = st.Paused ? MathF.Round(st.PoseTime, 2) : 0f,
-            st.WeaponDrawn, st.Lighting, st.UseHeadgearOverride, st.HideHeadgearOverride, st.CloseVisorOverride,
+            st.WeaponDrawn, st.WeaponHidden, st.Lighting, st.UseHeadgearOverride, st.HideHeadgearOverride, st.CloseVisorOverride,
             Camera = _config.AutoTurntable || st.Camera == null ? null : JsonSerializer.Serialize(st.Camera),
             Bg = s.Background.Key.ToString(),
         });

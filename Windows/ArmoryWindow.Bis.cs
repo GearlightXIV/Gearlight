@@ -18,7 +18,7 @@ public sealed partial class ArmoryWindow
             selectedGearset != null ? Loc.T("Atualizar") : null,
             selectedGearset != null ? () =>
             {
-                _bisService.RefreshJob(selectedGearset.JobAbbreviation);
+                _bisService.RefreshJob(_bisService.KeyForJob(selectedGearset.ClassJobId));
             }
             : null);
 
@@ -28,14 +28,15 @@ public sealed partial class ArmoryWindow
             return;
         }
 
-        var jobAbbr = selectedGearset.JobAbbreviation;
+        // English abbreviation, whatever the client language (the gearset's own one differs in German / French)
+        var jobAbbr = _bisService.KeyForJob(selectedGearset.ClassJobId);
         if (_customBisUrlForJob != jobAbbr)
         {
             _customBisUrlForJob = jobAbbr;
             _customBisUrlInput = _config.CustomBisUrlByJob.TryGetValue(jobAbbr, out var saved) ? saved : string.Empty;
         }
 
-        if (!_bisService.IsCombatJob(jobAbbr))
+        if (!_bisService.SupportsBis(jobAbbr))
         {
             ImGui.TextColored(ColTextDim, Loc.T("O comparador automático de BiS cobre Jobs de combate. ({0} é DoH/DoL)", selectedGearset.JobName));
             return;

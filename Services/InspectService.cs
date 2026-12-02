@@ -17,6 +17,7 @@ public sealed record InspectSnapshot(
     CustomizeData Customize,
     bool HideVieraEars,
     string? FreeCompanyTag,
+    string? FreeCompanyName,
     string? SearchComment);
 
 /// <summary>
@@ -324,11 +325,13 @@ public sealed unsafe class InspectService : IDisposable
 
         var world = obj is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc ? pc.HomeWorld.ValueNullable?.Name.ExtractText() ?? string.Empty : string.Empty;
         var fcTag = obj is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc2 ? pc2.CompanyTag.TextValue : null;
+        var fcName = agent->FreeCompany.GuildName.ToString();
         var comment = agent->SearchComment.ToString();
         _log.Information($"[Gearlight] Inspect diag: nível struct={chara->CharacterData.Level}, nível Dalamud={(obj as Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter)?.Level}, job={classJobId}, iLv médio={avgIlv}, fonte={(obj != null ? "mundo" : "prévia do Examine")}.");
 
         return new InspectSnapshot(entityId, name, world, gs, draw->CustomizeData, draw->VieraEarsHidden,
             string.IsNullOrWhiteSpace(fcTag) ? null : fcTag,
+            string.IsNullOrWhiteSpace(fcName) ? null : fcName.Trim(),
             string.IsNullOrWhiteSpace(comment) ? null : comment);
     }
 }
