@@ -245,6 +245,7 @@ public sealed class StageBackdropRenderer
 
         var heroY = topRight.Y;
         var rightX = topRight.X;
+        LastHudRightX = rightX;
 
         // The HP/MP bars sit at the top centre. A long name + FC tag (or a long title) on a narrow window would run
         // into them: measure the block first and, if it doesn't fit beside them, start it just below the bars.
@@ -485,6 +486,9 @@ public sealed class StageBackdropRenderer
 
     /// <summary>Screen rect of the "ILV … · BIS …" segment from the last DrawFf80TopRightHero call (click → BiS).</summary>
     public (Vector2 Min, Vector2 Max)? LastItemLevelRect { get; private set; }
+
+    /// <summary>Right edge every identity HUD line is aligned to (last draw).</summary>
+    public float LastHudRightX { get; private set; }
 
     /// <summary>Left edge (job icon), top and height of the job row from the last DrawFf80TopRightHero call.</summary>
     public (float LeftX, float Y, float Height) LastJobRow { get; private set; }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.27
+
+- Examine: the player's search comment now sits under their name and job on the right, in a readable size, wrapped over up to three lines (the full text on hover); the gear slots move down to make room.
+- Profile: the header card no longer has an empty band at the bottom.
+
 ## 0.1.26
 
 - Cleanup: pieces you already have a copy of in the Glamour Dresser get a dresser badge, and the Armoire badge turns gold when a copy is already stored there, so you know discarding that one won't lose the look. (The game only knows the Dresser's contents after you open it once per session.)

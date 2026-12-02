@@ -948,6 +948,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var topY = stageMin.Y + MathF.Max(150f * uiScale, stageSize.Y * 0.14f);
         // Bottom row clears the pose strip / EXP bar / corner buttons (the old item-level dial no longer needs room).
         var botY = stageMin.Y + stageSize.Y - MathF.Max(140f * uiScale, stageSize.Y * 0.185f);
+        // Examine: the player's search comment sits under the HUD; start the rows below it (never squeezing them
+        // below the minimum spacing)
+        if (_inspect != null && _inspectCommentBottom > 0f)
+            topY = MathF.Min(MathF.Max(topY, _inspectCommentBottom + capsuleH * 0.5f + 14f * uiScale), botY - 230f);
         if (botY - topY < 230f) return;
 
         var heroHalfW = MathF.Min(stageSize.X, stageSize.Y * MathF.Min(_stageRenderer.LayoutHeroAspect, CharacterStageRenderer.GearLayoutAspect)) * 0.5f;

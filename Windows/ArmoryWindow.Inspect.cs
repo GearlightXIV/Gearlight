@@ -41,7 +41,7 @@ public sealed partial class ArmoryWindow
 
     /// <summary>
     /// Top-left while inspecting, borderless like the navigation menu it replaces: a small "◂ MY CHARACTER" link and
-    /// the player's search comment (identity, job, level and item level are on the right-hand HUD).
+    /// "Copy glamour"; the search comment is drawn under the right-hand identity HUD.
     /// </summary>
     private void DrawInspectPanel(ImDrawListPtr dl, Vector2 min, float uiScale)
     {
@@ -49,7 +49,6 @@ public sealed partial class ArmoryWindow
         var s = Math.Clamp(uiScale, 1f, 1.4f);
         var x = MathF.Round(min.X + 30f * uiScale);
         var y = MathF.Round(min.Y + 26f * uiScale);
-        var maxW = MathF.Round(240f * s);
         var gs = ins.Gearset;
 
         // back link first, as the top line (where the menu's first item sits)
@@ -94,17 +93,72 @@ public sealed partial class ArmoryWindow
         }
         y += copyH + 10f * s;
 
-        // Name, job, level, item level and FC are already on the right-hand HUD; only the search comment is extra.
-        var lineH = ImGui.GetTextLineHeight();
-        if (ins.SearchComment != null)
+        // Name, job, level, item level and FC are on the right-hand HUD; the search comment goes right under them,
+        // right-aligned, up to a few lines ("…" + full text on hover). The right-hand gear slots move down to make room
+        // (DrawFf80RadialGearArcs reads _inspectCommentBottom). The HUD rect is last frame's.
+        _inspectCommentBottom = 0f;
+        if (!string.IsNullOrWhiteSpace(ins.SearchComment) && _backdropRenderer.LastItemLevelRect is { } hud)
         {
-            // one line (keeps clear of the first gear slot); the full text in a tooltip
-            var comment = ins.SearchComment.Replace('\n', ' ');
-            var shown = TruncateText(comment, maxW);
-            StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(x, y), ImGui.GetFontSize(), ImGui.ColorConvertFloat4ToU32(ColIvory with { W = 0.70f }), shown, 0.45f);
-            if (ImGui.IsMouseHoveringRect(new Vector2(x, y), new Vector2(x + maxW, y + lineH)))
-                ImGui.SetTooltip(comment);
+            using (_fonts.PickAxis(18.7f * s).Push())
+            {
+                var comment = ins.SearchComment.Replace("\r", "").Replace("\n", " ").Trim();
+                var width = MathF.Round(320f * s);
+                var lines = WrapText(comment, width, MaxCommentLines, out var cut);
+                var lineH = ImGui.GetTextLineHeight();
+                var right = _backdropRenderer.LastHudRightX > 0f ? _backdropRenderer.LastHudRightX : hud.Max.X; // same edge as the HUD lines
+                var top = MathF.Round(hud.Max.Y + 8f * s);
+                var col = ImGui.ColorConvertFloat4ToU32(ColIvory with { W = 0.78f });
+                for (var i = 0; i < lines.Count; i++)
+                {
+                    var w = ImGui.CalcTextSize(lines[i]).X;
+                    StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(MathF.Round(right - w), top + i * lineH), ImGui.GetFontSize(), col, lines[i], 0.5f);
+                }
+                _inspectCommentBottom = top + lines.Count * lineH;
+                if (cut && ImGui.IsMouseHoveringRect(new Vector2(right - width, top), new Vector2(right, top + lines.Count * lineH)))
+                    ImGui.SetTooltip(comment);
+            }
         }
+    }
+
+    private const int MaxCommentLines = 3;
+
+    /// <summary>Bottom of the inspect search comment this frame (0 = none); the gear slots start below it.</summary>
+    private float _inspectCommentBottom;
+
+    /// <summary>
+    /// Word-wraps <paramref name="text"/> to <paramref name="maxW"/> with the current font (words longer than a line,
+    /// like links, are split by character). Past <paramref name="maxLines"/> the last line ends in "…".
+    /// </summary>
+    private static List<string> WrapText(string text, float maxW, int maxLines, out bool cut)
+    {
+        var lines = new List<string>();
+        var line = "";
+        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var w = word;
+            while (true)
+            {
+                var candidate = line.Length == 0 ? w : line + " " + w;
+                if (ImGui.CalcTextSize(candidate).X <= maxW) { line = candidate; break; }
+                if (line.Length > 0) { lines.Add(line); line = ""; continue; }
+                // a single word wider than the line: take as many characters as fit
+                var n = 1;
+                while (n < w.Length && ImGui.CalcTextSize(w[..(n + 1)]).X <= maxW) n++;
+                lines.Add(w[..n]);
+                w = w[n..];
+                if (w.Length == 0) break;
+            }
+        }
+        if (line.Length > 0) lines.Add(line);
+
+        cut = lines.Count > maxLines;
+        if (cut)
+        {
+            lines.RemoveRange(maxLines, lines.Count - maxLines);
+            lines[^1] = TruncateText(lines[^1] + " …", maxW);
+            if (!lines[^1].EndsWith('…')) lines[^1] = lines[^1].TrimEnd() + "…";
+        }
+        return lines;
     }
 
     private void StartCopyInspectGlamour(InspectSnapshot ins)

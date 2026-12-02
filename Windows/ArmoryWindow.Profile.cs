@@ -51,7 +51,10 @@ public sealed partial class ArmoryWindow
             var lineH = ImGui.GetTextLineHeight();
             var pad = MathF.Round(9f * dScale);
             var hasTitle = !string.IsNullOrWhiteSpace(p.Title);
-            var heroH = MathF.Round((hasTitle ? 4 : 3) * lineH + pad * 2.2f + 6f * dScale);
+            float nameSize;
+            using (_fonts.MiedingerMedium.Push()) nameSize = ImGui.GetFontSize();
+            // exactly the rows drawn below (title, name, world + mentor pill), no empty band at the bottom
+            var heroH = MathF.Round(pad * 2f + (hasTitle ? lineH + 2f : 0f) + MathF.Max(nameSize, lineH) + 3f + lineH + 2f * dScale);
             dl.AddRectFilled(cardPos, cardPos + new Vector2(cardW, heroH), ImGui.ColorConvertFloat4ToU32(ColBgCardSelected), 7f);
             dl.AddRect(cardPos, cardPos + new Vector2(cardW, heroH), ImGui.ColorConvertFloat4ToU32(ColGlassHairlineGold), 7f);
 
