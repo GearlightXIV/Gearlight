@@ -46,6 +46,7 @@ public sealed class Plugin : IDalamudPlugin
         IGameInteropProvider gameInterop,
         ISigScanner sigScanner,
         IKeyState keyState,
+        IGamepadState gamepadState,
         ICondition condition,
         IToastGui toastGui,
         IPluginLog pluginLog)
@@ -178,6 +179,7 @@ public sealed class Plugin : IDalamudPlugin
         var photo = new StagePhotoService(textureProvider, textureReadback, pluginLog);
         _armoryWindow = new ArmoryWindow(config, gameData, _gearActions, _customPoseService, _bisService, _stageRenderer, backdropRenderer, fxaa, _fonts, textureProvider, clientState, honorific, photo);
         _windowSystem.AddWindow(_armoryWindow);
+        _armoryWindow.Gamepad = gamepadState;
         _hotkey = new HotkeyService(keyState, config, ToggleMainUi, _armoryWindow.HandleEscape);
         _inspect = new InspectService(gameGui, objectTable, targetManager, addonLifecycle, gameData, config, pluginLog);
         _inspect.Inspected += _armoryWindow.ShowInspect;
@@ -266,6 +268,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         var dt = (float)framework.UpdateDelta.TotalSeconds;
         _hotkey.Update();
+        _armoryWindow.TickGamepad();
         _inspect.Update();
         _gearActions.Update(dt);
         _armoryWindow.TickBackground();

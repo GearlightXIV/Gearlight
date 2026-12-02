@@ -666,5 +666,7 @@
   "Sempre buscar automaticamente": "常に自動で検索",
   "Origem desconhecida: nem o jogo nem o Garland Tools informam.": "入手先不明：ゲームにもGarland Toolsにも情報がありません。",
   "A origem não está nos dados do jogo.": "入手先はゲームデータにありません。",
-  "Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft": "右クリック：入手先をオンライン検索、またはGarland Tools / Teamcraftで開く"
+  "Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft": "右クリック：入手先をオンライン検索、またはGarland Tools / Teamcraftで開く",
+  "Controle (experimental)": "コントローラー（試験的）",
+  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1でGearlightを開閉。左スティックでカーソル移動、十字キーでボタン間を移動、Aでクリック、Xで装備のメニュー、Bで戻る、Startで閉じる。\n右スティックでカメラ回転、L2/R2でズーム、R3でリセット、Yで一時停止、L1/R1でジョブ切り替え。\nゲームが同時に反応しないよう、Dalamudの設定でプラグインのコントローラー入力を許可してください。"
 }

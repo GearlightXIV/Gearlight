@@ -666,5 +666,7 @@
   "Sempre buscar automaticamente": "Always look up automatically",
   "Origem desconhecida: nem o jogo nem o Garland Tools informam.": "Unknown source: neither the game nor Garland Tools lists it.",
   "A origem não está nos dados do jogo.": "The source isn't in the game data.",
-  "Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft": "Right-click: look up the source online or open in Garland Tools / Teamcraft"
+  "Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft": "Right-click: look up the source online or open in Garland Tools / Teamcraft",
+  "Controle (experimental)": "Controller (experimental)",
+  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1 opens and closes Gearlight. Left stick moves the cursor, D-pad jumps between buttons, A clicks, X opens the piece's menu, B goes back, Start closes.\nRight stick rotates the camera, L2/R2 zoom, R3 resets, Y pauses, L1/R1 switch jobs.\nSo the game doesn't react at the same time, allow plugin gamepad input in Dalamud's settings."
 }

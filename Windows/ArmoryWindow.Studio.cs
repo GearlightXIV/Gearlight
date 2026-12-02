@@ -215,6 +215,7 @@ public sealed partial class ArmoryWindow
             ImGui.SetTooltip("Idioma / Language");
 
         DrawOnlineSourcesToggle();
+        DrawGamepadSetting();
 
         var useInspect = _config.UseGearlightInspect;
         if (ImGui.Checkbox(Loc.T("Abrir o Inspect (Examine) na Gearlight"), ref useInspect)) { _config.UseGearlightInspect = useInspect; _config.Save(); }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.29
+
+- Controller support (experimental, on by default, can be turned off in Studio 3D → Settings): Select + R1 opens and closes Gearlight. The left stick moves a pointer and the D-pad jumps between buttons; A clicks, X opens a piece's menu, B goes back, Start closes. The right stick rotates the camera (or scrolls lists), L2/R2 zoom, R3 resets the camera, Y pauses and L1/R1 switch jobs. So the game doesn't react at the same time, allow plugin gamepad input in Dalamud's settings.
+- The "Replay the Gearlight tour" button in Settings now has the right size.
+
 ## 0.1.28
 
 - New guided tour: a short step-by-step walk through the window that highlights each part (stage, gear slots, menu, HUD, bottom bar, galleries, Try On / Examine). It shows once for everyone, and can be replayed from Studio 3D → Settings.

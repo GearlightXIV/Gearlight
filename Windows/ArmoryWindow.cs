@@ -394,6 +394,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (_inspect != null) selectedGearset = _inspect.Gearset;
         else selectedGearset = GearsetWithBackground(selectedGearset);
         TickTour();
+        UpdateGamepad(min, max, selectedGearset);
         TourInputBlocker(min, size);
         TourHideMouse();
         TickPendingTryOnLook(selectedGearset);
@@ -520,10 +521,12 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             orbitLeft = MathF.Max(orbitLeft, dPos.X + dSize.X);
             _jobsDrawerRect = (dPos, dPos + dSize);
         }
+        _activeDrawerRect = null;
         if (_activeDrawer != OverlayDrawer.None)
         {
-            var (dPos, _, _, _) = ComputeDrawerLayout(_activeDrawer, min, size, uiScale);
+            var (dPos, dSize, _, _) = ComputeDrawerLayout(_activeDrawer, min, size, uiScale);
             orbitRight = MathF.Min(orbitRight, dPos.X);
+            _activeDrawerRect = (dPos, dPos + dSize);
         }
 
         ImGui.SetCursorScreenPos(new Vector2(orbitLeft, min.Y + 42f));
@@ -644,6 +647,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // === LAYER 13: guided tour (first run / replay) over everything ===
         TourRestoreMouse();
         DrawTour(dl, min, max, uiScale);
+        DrawGamepadPointer();
         }
         finally
         {
@@ -775,6 +779,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 ImGui.SetCursorScreenPos(pos - new Vector2(4f * uiScale, 2f * uiScale));
                 var clicked = ImGui.InvisibleButton($"##nav80_{drawer}", new Vector2(dim.X + 28f * uiScale, rowStep - 1f));
+                if (row < visibleRows) PadTarget(ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
                 var hovered = ImGui.IsItemHovered();
 
                 if (clicked)
@@ -1316,6 +1321,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         float uiScale)
     {
         TourAnchor("slot", capMin, capMin + capSize);
+        PadTarget(capMin, capMin + capSize);
         var capMax = capMin + capSize;
         var midY = capMin.Y + capSize.Y * 0.5f;
         var isEquipped = gearset.IsEquipped;
@@ -2080,7 +2086,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     private static bool DrawFf80ActionButton(string id, string label, Vector2 size, bool primaryGold, float dScale, bool highlighted = false)
     {
         var pos = ImGui.GetCursorScreenPos();
+        if (size.X < 0f) size.X = ImGui.GetContentRegionAvail().X + size.X + 1f;
         var max = pos + size;
+        PadTarget(pos, max);
         var dl = ImGui.GetWindowDrawList();
 
         var clicked = ImGui.InvisibleButton(id, size);
@@ -2457,6 +2465,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         ImGui.SetCursorScreenPos(pos);
         var clicked = ImGui.InvisibleButton(id, new Vector2(sz, sz));
+        PadTarget(pos, pos + new Vector2(sz, sz));
         var hovered = ImGui.IsItemHovered();
 
         var fill = isActive
@@ -2660,6 +2669,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     public void Dispose()
     {
+        if (_padBlocking && Gamepad != null) Gamepad.EnableGamepadNav = false; // give the controller back to the game
         _gearActions.OnActionCompleted -= OnGearActionCompleted;
         _onlineSources.Dispose();
         _fxaa.Dispose();

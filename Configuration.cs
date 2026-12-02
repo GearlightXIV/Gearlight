@@ -113,6 +113,8 @@ public class Configuration : IPluginConfiguration
     public List<WardrobeLook> WardrobeLooks { get; set; } = new();
     // opt-in: ask Garland Tools where an item drops (dungeon loot isn't in the game files); off = no network for this
     public bool FetchOnlineItemSources { get; set; } = false;
+    /// <summary>Controller support (experimental): Select + R1 toggles the window, the pad drives a pointer.</summary>
+    public bool EnableGamepad { get; set; } = true;
     // bottom pose strip (pose picker, play/pause, gaze, camera, photo): eye toggle beside it hides it
     public bool ShowPoseStrip { get; set; } = true;
     // Jobs list: one row per job; the gearset shown for a job with several (right-click picks), by ClassJob id
