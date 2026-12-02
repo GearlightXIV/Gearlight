@@ -224,6 +224,24 @@ public sealed unsafe class CustomPoseService : IDisposable
 
     public bool HasLiveSource => _liveSource != null;
 
+    // Showcase mirror (Examine): our stage actor plays the examined player's shared pose and its bones are copied
+    // onto the game's Examine actor, which is the one rendered with that player's mods.
+    private int _mirrorDiag;
+    private CharacterBase* _mirrorSrc;
+    private CharacterBase* _mirrorDst;
+
+    public void SetMirror(CharacterBase* source, CharacterBase* target)
+    {
+        lock (_targetLock)
+        {
+            if (_mirrorSrc == source && _mirrorDst == target) return;
+            _mirrorSrc = source;
+            _mirrorDst = target;
+            _boneMaps.Clear();
+            _centreBones.Clear();
+        }
+    }
+
     public void SetLiveSource(CharacterBase* source, float weight = 1f, FFXIVClientStructs.FFXIV.Client.Graphics.Scene.DrawObject* hiddenProp = null)
     {
         lock (_targetLock)
@@ -278,7 +296,9 @@ public sealed unsafe class CustomPoseService : IDisposable
         return flags;
     }
 
-    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst)
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst) => CopyLivePose(src, dst, _liveWeight);
+
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst, float weight)
     {
         var count = Math.Min(src->PartialSkeletonCount, dst->PartialSkeletonCount);
         if (count <= 0 || count > 16 || src->PartialSkeletons == null || dst->PartialSkeletons == null) return;
@@ -302,14 +322,14 @@ public sealed unsafe class CustomPoseService : IDisposable
                 var target = dPose->AccessBoneLocalSpace(d);
                 if (target == null) continue;
                 // blended with the stage's own rotation (what the game just computed for it) for a smooth in / out
-                target->Rotation = Slerp(target->Rotation, sLocal->Data[i].Rotation, _liveWeight);
+                target->Rotation = Slerp(target->Rotation, sLocal->Data[i].Rotation, weight);
                 // the body's centre also takes the character's position: with rotations only, a bouncy stage pose
                 // (e.g. "Happy") kept moving the hips up and down while extracting
                 if (centre != null && d < centre.Length && centre[d])
                 {
                     var a = target->Translation;
                     var b = sLocal->Data[i].Translation;
-                    var w = _liveWeight;
+                    var w = weight;
                     target->Translation = new hkVector4f { X = a.X + (b.X - a.X) * w, Y = a.Y + (b.Y - a.Y) * w, Z = a.Z + (b.Z - a.Z) * w, W = a.W };
                 }
             }
@@ -340,6 +360,23 @@ public sealed unsafe class CustomPoseService : IDisposable
     {
         var result = _updateBonePhysicsHook!.Original(a1);
         if (_disposed) return result;
+
+        CharacterBase* mirrorSrc, mirrorDst;
+        lock (_targetLock) { mirrorSrc = _mirrorSrc; mirrorDst = _mirrorDst; }
+        if (mirrorSrc != null && mirrorDst != null)
+        {
+            try
+            {
+                if (mirrorSrc->Skeleton != null && mirrorDst->Skeleton != null)
+                    lock (_targetLock) CopyLivePose(mirrorSrc->Skeleton, mirrorDst->Skeleton, 1f);
+                if (++_mirrorDiag % 120 == 1)
+                    _log.Information($"[Gearlight] Vitrine diag: cópia rodando (src partials={(mirrorSrc->Skeleton != null ? mirrorSrc->Skeleton->PartialSkeletonCount : -1)}, dst partials={(mirrorDst->Skeleton != null ? mirrorDst->Skeleton->PartialSkeletonCount : -1)}, mapas={_boneMaps.Count}).");
+            }
+            catch
+            {
+                // transient teardown pointers must never break the frame
+            }
+        }
 
         CharacterBase* liveSrc;
         CharacterBase* liveDst;

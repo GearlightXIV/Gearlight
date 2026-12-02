@@ -222,6 +222,7 @@ public sealed partial class ArmoryWindow
     /// <summary>Called every framework tick even while closed: reopens Gearlight once the player finishes answering a game prompt opened via "Show".</summary>
     public void TickBackground()
     {
+        TickShowcaseUpload();
         if (!_reopenAfterGamePrompt) return;
         if (IsOpen)
         {

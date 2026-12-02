@@ -180,6 +180,7 @@ public sealed class Plugin : IDalamudPlugin
         _armoryWindow = new ArmoryWindow(config, gameData, _gearActions, _customPoseService, _bisService, _stageRenderer, backdropRenderer, fxaa, _fonts, textureProvider, clientState, honorific, photo);
         _windowSystem.AddWindow(_armoryWindow);
         _armoryWindow.Gamepad = gamepadState;
+        _armoryWindow.Showcase = new ShowcaseService(pluginLog);
         _hotkey = new HotkeyService(keyState, config, ToggleMainUi, _armoryWindow.HandleEscape);
         _inspect = new InspectService(gameGui, objectTable, targetManager, addonLifecycle, gameData, config, pluginLog);
         _inspect.Inspected += _armoryWindow.ShowInspect;

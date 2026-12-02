@@ -668,5 +668,17 @@
   "A origem não está nos dados do jogo.": "The source isn't in the game data.",
   "Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft": "Right-click: look up the source online or open in Garland Tools / Teamcraft",
   "Controle (experimental)": "Controller (experimental)",
-  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1 opens and closes Gearlight. Left stick moves the cursor, D-pad jumps between buttons, A clicks, X opens the piece's menu, B goes back, Start closes.\nRight stick rotates the camera, L2/R2 zoom, R3 resets, Y pauses, L1/R1 switch jobs.\nSo the game doesn't react at the same time, allow plugin gamepad input in Dalamud's settings."
+  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1 opens and closes Gearlight. Left stick moves the cursor, D-pad jumps between buttons, A clicks, X opens the piece's menu, B goes back, Start closes.\nRight stick rotates the camera, L2/R2 zoom, R3 resets, Y pauses, L1/R1 switch jobs.\nSo the game doesn't react at the same time, allow plugin gamepad input in Dalamud's settings.",
+  "Apagar minha vitrine do servidor": "Delete my showcase from the server",
+  "Cena compartilhada por {0}: a pose, o fundo e as partículas que essa pessoa escolheu.": "Scene shared by {0}: the pose, background and particles they picked.",
+  "Compartilhar minha cena com quem me examinar": "Share my scene with people who examine me",
+  "Não foi possível apagar agora; tente de novo.": "Couldn't delete it now; try again.",
+  "Não foi possível enviar a vitrine agora; tento de novo em instantes.": "Couldn't send the showcase now; trying again shortly.",
+  "VITRINE (BETA)": "SHOWCASE (BETA)",
+  "Ver a cena de quem eu examino": "Show the scene of people I examine",
+  "Vitrine": "Showcase",
+  "Vitrine apagada do servidor.": "Showcase deleted from the server.",
+  "Vitrine atualizada às {0}.": "Showcase updated at {0}.",
+  "Quem usa a Gearlight e examinar você vê a sua pose, fundo e partículas de cada job.\nSuas imagens e arquivos .pose não são enviados.": "People using Gearlight who examine you see your pose, background and particles for each job.\nYour own images and .pose files are not sent.",
+  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "When you examine someone who shares their showcase, shows their pose, background and particles."
 }

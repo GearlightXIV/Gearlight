@@ -668,5 +668,17 @@
   "A origem não está nos dados do jogo.": "入手先はゲームデータにありません。",
   "Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft": "右クリック：入手先をオンライン検索、またはGarland Tools / Teamcraftで開く",
   "Controle (experimental)": "コントローラー（試験的）",
-  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1でGearlightを開閉。左スティックでカーソル移動、十字キーでボタン間を移動、Aでクリック、Xで装備のメニュー、Bで戻る、Startで閉じる。\n右スティックでカメラ回転、L2/R2でズーム、R3でリセット、Yで一時停止、L1/R1でジョブ切り替え。\nゲームが同時に反応しないよう、Dalamudの設定でプラグインのコントローラー入力を許可してください。"
+  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1でGearlightを開閉。左スティックでカーソル移動、十字キーでボタン間を移動、Aでクリック、Xで装備のメニュー、Bで戻る、Startで閉じる。\n右スティックでカメラ回転、L2/R2でズーム、R3でリセット、Yで一時停止、L1/R1でジョブ切り替え。\nゲームが同時に反応しないよう、Dalamudの設定でプラグインのコントローラー入力を許可してください。",
+  "Apagar minha vitrine do servidor": "サーバーから自分のショーケースを削除",
+  "Cena compartilhada por {0}: a pose, o fundo e as partículas que essa pessoa escolheu.": "{0}が共有したシーン：選んだポーズ・背景・パーティクル。",
+  "Compartilhar minha cena com quem me examinar": "自分を調べた人にシーンを共有",
+  "Não foi possível apagar agora; tente de novo.": "今は削除できませんでした。もう一度お試しください。",
+  "Não foi possível enviar a vitrine agora; tento de novo em instantes.": "ショーケースを送信できませんでした。まもなく再試行します。",
+  "VITRINE (BETA)": "ショーケース（ベータ）",
+  "Ver a cena de quem eu examino": "調べた人のシーンを表示",
+  "Vitrine": "ショーケース",
+  "Vitrine apagada do servidor.": "サーバーからショーケースを削除しました。",
+  "Vitrine atualizada às {0}.": "{0}にショーケースを更新しました。",
+  "Quem usa a Gearlight e examinar você vê a sua pose, fundo e partículas de cada job.\nSuas imagens e arquivos .pose não são enviados.": "Gearlightを使っている人があなたを調べると、ジョブごとのポーズ・背景・パーティクルが表示されます。\n自分の画像や.poseファイルは送信されません。",
+  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "ショーケースを共有している人を調べると、その人のポーズ・背景・パーティクルを表示します。"
 }

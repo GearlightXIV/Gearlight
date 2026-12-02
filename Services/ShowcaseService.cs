@@ -1,0 +1,153 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using Dalamud.Plugin.Services;
+using Newtonsoft.Json;
+
+namespace Gearlight.Services;
+
+/// <summary>One job's shared stage scene (what other Gearlight users see when they examine this character).</summary>
+public sealed class ShowcaseJob
+{
+    [JsonProperty("pose")] public ushort Pose { get; set; }
+    [JsonProperty("emote")] public ushort EmoteTimeline { get; set; }
+    [JsonProperty("expr")] public byte Expression { get; set; }
+    [JsonProperty("paused")] public bool Paused { get; set; }
+    [JsonProperty("time")] public float PoseTime { get; set; }
+    [JsonProperty("weapon")] public bool WeaponDrawn { get; set; }
+    [JsonProperty("weaponHidden")] public bool WeaponHidden { get; set; }
+    [JsonProperty("bg", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseBackground? Background { get; set; }
+}
+
+/// <summary>A game background (no custom images: they are files on the owner's PC) plus the particles.</summary>
+public sealed class ShowcaseBackground
+{
+    [JsonProperty("theme")] public int Theme { get; set; }
+    [JsonProperty("region")] public ushort Region { get; set; }
+    [JsonProperty("card")] public ushort CharaCard { get; set; }
+    [JsonProperty("banner")] public ushort Banner { get; set; }
+    [JsonProperty("panX")] public float PanX { get; set; }
+    [JsonProperty("particles")] public int Particles { get; set; }
+}
+
+public sealed class ShowcaseDoc
+{
+    [JsonProperty("v")] public int Version { get; set; } = 1;
+    [JsonProperty("jobs")] public Dictionary<string, ShowcaseJob> Jobs { get; set; } = new();
+}
+
+/// <summary>
+/// Client of the Gearlight showcase server (Cloudflare Worker, see the Gearlight-sync project): a character is keyed
+/// by SHA-256("name@world") — no names are sent — and the first upload claims the key with a random secret kept in the
+/// configuration. Only used when the user turned the showcase options on.
+/// </summary>
+public sealed class ShowcaseService : IDisposable
+{
+    public const string BaseUrl = "https://gearlight-sync.gearlightxiv.workers.dev";
+
+    public enum State { Loading, Found, None, Failed }
+
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private readonly IPluginLog _log;
+    private readonly ConcurrentDictionary<string, (State State, ShowcaseDoc? Doc, DateTime At)> _cache = new();
+    private int _uploading;
+
+    public ShowcaseService(IPluginLog log)
+    {
+        _log = log;
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("Gearlight-Showcase/1");
+    }
+
+    public static string Key(string name, string world)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes($"{name.Trim()}@{world.Trim()}".ToLowerInvariant()));
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    public static string NewSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+
+    /// <summary>The examined character's showcase: cached for a few minutes, fetched in the background.</summary>
+    public (State State, ShowcaseDoc? Doc) Get(string name, string world)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return (State.None, null);
+        var key = Key(name, world);
+        if (_cache.TryGetValue(key, out var hit) && (hit.State == State.Loading || DateTime.UtcNow - hit.At < TimeSpan.FromMinutes(3)))
+            return (hit.State, hit.Doc);
+        _cache[key] = (State.Loading, null, DateTime.UtcNow);
+        _ = FetchAsync(key);
+        return (State.Loading, null);
+    }
+
+    private async Task FetchAsync(string key)
+    {
+        try
+        {
+            using var resp = await _http.GetAsync($"{BaseUrl}/v1/scene/{key}").ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.NotFound) { _cache[key] = (State.None, null, DateTime.UtcNow); return; }
+            resp.EnsureSuccessStatusCode();
+            var doc = JsonConvert.DeserializeObject<ShowcaseDoc>(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
+            _cache[key] = (doc is { Version: 1 } ? State.Found : State.None, doc, DateTime.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Vitrine: falha ao buscar");
+            _cache[key] = (State.Failed, null, DateTime.UtcNow);
+        }
+    }
+
+    /// <summary>Uploads (replaces) the user's own showcase. One upload at a time; result through <paramref name="done"/>.</summary>
+    public void Upload(string name, string world, string secret, ShowcaseDoc doc, Action<bool> done)
+    {
+        if (Interlocked.Exchange(ref _uploading, 1) == 1) return;
+        var key = Key(name, world);
+        var body = JsonConvert.SerializeObject(doc);
+        _ = Task.Run(async () =>
+        {
+            var ok = false;
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Put, $"{BaseUrl}/v1/scene/{key}") { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+                req.Headers.Add("X-Gearlight-Secret", secret);
+                using var resp = await _http.SendAsync(req).ConfigureAwait(false);
+                ok = resp.IsSuccessStatusCode;
+                if (!ok) _log.Warning($"[Gearlight] Vitrine: envio recusado ({(int)resp.StatusCode}).");
+                else _cache.TryRemove(key, out _);
+            }
+            catch (Exception ex)
+            {
+                _log.Debug(ex, "[Gearlight] Vitrine: falha ao enviar");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _uploading, 0);
+                done(ok);
+            }
+        });
+    }
+
+    public void Delete(string name, string world, string secret, Action<bool> done)
+    {
+        var key = Key(name, world);
+        _ = Task.Run(async () =>
+        {
+            var ok = false;
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Delete, $"{BaseUrl}/v1/scene/{key}");
+                req.Headers.Add("X-Gearlight-Secret", secret);
+                using var resp = await _http.SendAsync(req).ConfigureAwait(false);
+                ok = resp.IsSuccessStatusCode;
+                _cache.TryRemove(key, out _);
+            }
+            catch (Exception ex)
+            {
+                _log.Debug(ex, "[Gearlight] Vitrine: falha ao apagar");
+            }
+            done(ok);
+        });
+    }
+
+    public void Dispose() => _http.Dispose();
+}

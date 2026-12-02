@@ -113,6 +113,15 @@ public class Configuration : IPluginConfiguration
     public List<WardrobeLook> WardrobeLooks { get; set; } = new();
     // opt-in: ask Garland Tools where an item drops (dungeon loot isn't in the game files); off = no network for this
     public bool FetchOnlineItemSources { get; set; } = false;
+    /// <summary>Showcase (Vitrine): share my stage scene with Gearlight users who examine me.</summary>
+    public bool ShowcaseShare { get; set; }
+    /// <summary>Showcase: show the shared scene of players I examine.</summary>
+    public bool ShowcaseView { get; set; }
+    /// <summary>Per character (showcase key): the secret that owns its showcase on the server.</summary>
+    public Dictionary<string, string> ShowcaseSecrets { get; set; } = new();
+    /// <summary>Per character: hash of the last uploaded document (only changes are sent).</summary>
+    public Dictionary<string, string> ShowcaseUploadedHash { get; set; } = new();
+
     /// <summary>Controller support (experimental): Select + R1 toggles the window, the pad drives a pointer.</summary>
     public bool EnableGamepad { get; set; } = true;
     // bottom pose strip (pose picker, play/pause, gaze, camera, photo): eye toggle beside it hides it

@@ -1560,6 +1560,14 @@ public sealed class GameDataService
     }
 
     /// <summary>Base stats of an item (HQ bonus included when <paramref name="isHq"/>), no materia.</summary>
+    /// <summary>The logged-in character's name and home world (null while not loaded).</summary>
+    public (string Name, string World)? LocalIdentity()
+    {
+        if (!_playerState.IsLoaded || string.IsNullOrWhiteSpace(_playerState.CharacterName)) return null;
+        var world = _playerState.HomeWorld.ValueNullable?.Name.ExtractText();
+        return string.IsNullOrWhiteSpace(world) ? null : (_playerState.CharacterName, world);
+    }
+
     public List<StatLine> GetItemStats(uint itemId, bool isHq)
     {
         var stats = new List<StatLine>();

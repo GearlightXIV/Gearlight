@@ -111,6 +111,7 @@ public sealed partial class ArmoryWindow
             if (clicked) CopyGlamourText(ins.Name, InspectPieces(ins));
         }
         y += copyH + 10f * s;
+        DrawInspectShowcaseTag(dl, new Vector2(x, y), ins.Name, s);
 
         // Name, job, level, item level and FC are on the right-hand HUD; the search comment goes right under them,
         // right-aligned, up to a few lines ("…" + full text on hover). The right-hand gear slots move down to make room

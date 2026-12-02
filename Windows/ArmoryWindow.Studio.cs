@@ -198,6 +198,7 @@ public sealed partial class ArmoryWindow
     /// <summary>Plugin settings (language, shortcut, anti-aliasing, supersampling) — kept together at the end of Studio 3D.</summary>
     private void DrawStudioSettingsSection(float dScale)
     {
+        DrawShowcaseSettings(dScale);
         DrawFf80SectionDivider(Loc.T("CONFIGURAÇÕES"), dScale);
         if (DrawFf80ActionButton("##ReplayTour", Loc.T("Rever o tour da Gearlight"), new Vector2(-1f, ImGui.GetFrameHeight()), primaryGold: false, dScale))
             StartTour();

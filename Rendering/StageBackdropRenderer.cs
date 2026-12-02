@@ -226,7 +226,7 @@ public sealed class StageBackdropRenderer : IDisposable
         }
     }
 
-    public void DrawForegroundAtmosphere(ImDrawListPtr dl, Vector2 min, Vector2 max, Configuration config)
+    public void DrawForegroundAtmosphere(ImDrawListPtr dl, Vector2 min, Vector2 max, Configuration config, ParticleStyle? particlesOverride = null)
     {
         var size = max - min;
         if (size.X < 4f || size.Y < 4f) return;
@@ -236,7 +236,7 @@ public sealed class StageBackdropRenderer : IDisposable
         // Soft edge scrims (top, bottom, subtle side framing) so the borderless text always reads.
         DrawEdgeScrims(dl, min, max);
 
-        DrawParticles(dl, min, max, config.GetEffectiveParticles(), config.Theme, config.ParticleDensity, 1f);
+        DrawParticles(dl, min, max, particlesOverride ?? config.GetEffectiveParticles(), config.Theme, config.ParticleDensity, 1f);
 
         // Crisp 1px burnished-gold outer window hairline
         dl.AddRect(min + new Vector2(0.5f, 0.5f), max - new Vector2(0.5f, 0.5f),

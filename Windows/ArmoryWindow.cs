@@ -222,6 +222,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     public override void OnClose()
     {
+        ShowcaseOnWindowClosed();
         _gearActions.RestoreGamePrompt();
         _pendingTryOnLook = null;
         if (_tryOnReturnInspect != null)
@@ -394,6 +395,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (_inspect != null) selectedGearset = _inspect.Gearset;
         else selectedGearset = GearsetWithBackground(selectedGearset);
         TickTour();
+        TickInspectShowcase();
         UpdateGamepad(min, max, selectedGearset);
         TourInputBlocker(min, size);
         TourHideMouse();
@@ -500,7 +502,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         TourAnchor("stage", new Vector2(stageCenter.X - gearRingR * 0.66f, min.Y + size.Y * 0.06f),
             new Vector2(stageCenter.X + gearRingR * 0.66f, max.Y - size.Y * 0.11f));
 
-        _backdropRenderer.DrawForegroundAtmosphere(dl, min, max, _config);
+        _backdropRenderer.DrawForegroundAtmosphere(dl, min, max, _config, _stageRenderer.InspectParticles);
 
         // Pre-fetch BiS summary for the active/previewed job
         GearsetBisSummary? stageBis = null;
@@ -2669,6 +2671,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     public void Dispose()
     {
+        Showcase?.Dispose();
         if (_padBlocking && Gamepad != null) Gamepad.EnableGamepadNav = false; // give the controller back to the game
         _gearActions.OnActionCompleted -= OnGearActionCompleted;
         _onlineSources.Dispose();

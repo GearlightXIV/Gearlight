@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.30
+
+- Showcase (beta, off by default): share your stage scene with other Gearlight users who examine you, and see theirs. For each job it keeps your pose or emote, expression, paused frame, weapon, game background and particles; the examined player keeps their own mods while posing. Turn it on in Studio 3D → Settings → Showcase. Your own background images and .pose files are not shared (yet). Sharing uses the project's own server: only a code made from your character's name and world is sent, never the name, and "Delete my showcase from the server" removes it at once.
+
 ## 0.1.29
 
 - Controller support (experimental, on by default, can be turned off in Studio 3D → Settings): Select + R1 opens and closes Gearlight. The left stick moves a pointer and the D-pad jumps between buttons; A clicks, X opens a piece's menu, B goes back, Start closes. The right stick rotates the camera (or scrolls lists), L2/R2 zoom, R3 resets the camera, Y pauses and L1/R1 switch jobs. So the game doesn't react at the same time, allow plugin gamepad input in Dalamud's settings.

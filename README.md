@@ -39,6 +39,13 @@ full-screen stage inspired by modern RPG showcases.
   piece (inventory, Armoury Chest, saddlebag, retainer, Glamour Dresser, Armoire).
 - **Examine in 3D**: examining someone opens them in Gearlight with their gear and their own mods (synced
   collections), never yours; zoom and rotate (can be turned off).
+- **Showcase (beta, off by default)**: share your stage scene (pose or emote, expression, paused frame, weapon, game
+  background and particles, per job) with other Gearlight users who examine you, and see theirs — with their own
+  mods. Turn it on in Studio 3D → Settings → Showcase.
+- **Particles**: stardust, snow, embers, petals, fireflies, rain, aether crystals or autumn leaves over the stage.
+- **Controller (experimental)**: Select + R1 opens Gearlight; the left stick moves a pointer, the right stick turns the
+  camera.
+- **Guided tour** on first use (replay it from Settings).
 - **Materia, extraction, repair**, profile, titles and allied society reputation.
 
 ## Commands
@@ -63,9 +70,14 @@ until the plugin is updated.
 - Actions that touch the game (equip, apply plates, extract materia, repair, open the dye window) only happen when
   you click them. Dyeing itself is always confirmed in the game's own window.
 - Supersampling uses about 160 / 290 / 650 MB of VRAM at 1.5× / 2× / 3× while the window is open.
-- Online requests: BiS sets come from The Balance / XivGear / Etro. Try On's "Find drops online" (off by default)
-  asks Garland Tools where an item drops (only the item's number is sent) and reads Teamcraft's public Mog Station
-  list from GitHub. Nothing about you or your character is sent.
+- Online requests: BiS sets come from The Balance / XivGear / Etro. "Find where to get it (online)" (on request, or
+  always if you turn it on) asks Garland Tools where an item drops (only the item's number is sent) and reads
+  Teamcraft's public Mog Station list from GitHub.
+- Showcase (only when you turn it on): sharing sends your per-job stage scene to the Gearlight server (a Cloudflare
+  Worker run by this project) under a SHA-256 code made from your character's name and world — the name itself is
+  not sent. Your own background images and .pose files stay on your PC. Viewing sends that same kind of code for the
+  player you examine. Scenes expire after 90 days without updates, and "Delete my showcase from the server" in
+  Settings removes yours at once.
 
 ## Translations
 

@@ -668,5 +668,17 @@
   "A origem não está nos dados do jogo.": "Die Herkunft ist nicht in den Spieldaten.",
   "Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft": "Rechtsklick: Herkunft online suchen oder in Garland Tools / Teamcraft öffnen",
   "Controle (experimental)": "Controller (experimentell)",
-  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1 öffnet und schließt Gearlight. Linker Stick bewegt den Zeiger, Steuerkreuz springt zwischen Schaltflächen, A klickt, X öffnet das Menü des Teils, B geht zurück, Start schließt.\nRechter Stick dreht die Kamera, L2/R2 zoomen, R3 setzt zurück, Y pausiert, L1/R1 wechseln den Job.\nDamit das Spiel nicht gleichzeitig reagiert, erlaube Controller-Eingaben für Plugins in den Dalamud-Einstellungen."
+  "Select + R1 abre e fecha a Gearlight. Analógico esquerdo move o cursor, D-pad pula entre os botões, A clica, X abre o menu da peça, B volta, Start fecha.\nAnalógico direito gira a câmera, L2/R2 zoom, R3 reseta, Y pausa, L1/R1 troca de job.\nPara o jogo não reagir junto, permita a entrada de controle para plugins nas configurações do Dalamud.": "Select + R1 öffnet und schließt Gearlight. Linker Stick bewegt den Zeiger, Steuerkreuz springt zwischen Schaltflächen, A klickt, X öffnet das Menü des Teils, B geht zurück, Start schließt.\nRechter Stick dreht die Kamera, L2/R2 zoomen, R3 setzt zurück, Y pausiert, L1/R1 wechseln den Job.\nDamit das Spiel nicht gleichzeitig reagiert, erlaube Controller-Eingaben für Plugins in den Dalamud-Einstellungen.",
+  "Apagar minha vitrine do servidor": "Meine Vitrine vom Server löschen",
+  "Cena compartilhada por {0}: a pose, o fundo e as partículas que essa pessoa escolheu.": "Von {0} geteilte Szene: die gewählte Pose, der Hintergrund und die Partikel.",
+  "Compartilhar minha cena com quem me examinar": "Meine Szene mit Leuten teilen, die mich untersuchen",
+  "Não foi possível apagar agora; tente de novo.": "Löschen gerade nicht möglich; versuche es erneut.",
+  "Não foi possível enviar a vitrine agora; tento de novo em instantes.": "Vitrine konnte gerade nicht gesendet werden; neuer Versuch gleich.",
+  "VITRINE (BETA)": "VITRINE (BETA)",
+  "Ver a cena de quem eu examino": "Szene von Leuten zeigen, die ich untersuche",
+  "Vitrine": "Vitrine",
+  "Vitrine apagada do servidor.": "Vitrine vom Server gelöscht.",
+  "Vitrine atualizada às {0}.": "Vitrine aktualisiert um {0}.",
+  "Quem usa a Gearlight e examinar você vê a sua pose, fundo e partículas de cada job.\nSuas imagens e arquivos .pose não são enviados.": "Wer Gearlight nutzt und dich untersucht, sieht deine Pose, deinen Hintergrund und deine Partikel für jeden Job.\nEigene Bilder und .pose-Dateien werden nicht gesendet.",
+  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "Zeigt beim Untersuchen von jemandem mit geteilter Vitrine dessen Pose, Hintergrund und Partikel."
 }
