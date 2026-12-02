@@ -14,7 +14,7 @@ namespace Gearlight.Windows;
 /// </summary>
 public sealed partial class ArmoryWindow
 {
-    private enum BgCategory { Regions, Plates, Portraits, Gradients, Custom }
+    private enum BgCategory { Regions, Plates, Portraits, Gradients, Custom, Particles }
 
     private BgCategory _bgCategory = BgCategory.Regions;
     private bool _bgCategorySynced;
@@ -71,7 +71,7 @@ public sealed partial class ArmoryWindow
 
         // Sliders + the per-job checkbox live under the grid; reserve their height so only the grid scrolls and the
         // footer always stays in view.
-        var sliderRows = (_config.Theme == StageTheme.FfxivRegion ? 3 : 2) + 1;
+        var sliderRows = (_bgCategory == BgCategory.Particles ? 1 : _config.Theme == StageTheme.FfxivRegion ? 3 : 2) + 1;
         var footerH = sliderRows * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.Y) + MathF.Round(6f * dScale);
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
@@ -84,12 +84,14 @@ public sealed partial class ArmoryWindow
                 case BgCategory.Portraits: DrawIconCards(_gameData.BannerBackgrounds.Select(b => (b.RowId, b.Name, b.ImageIconId)), StageTheme.InGameBannerBg, dScale); break;
                 case BgCategory.Gradients: DrawGradientCards(dScale); break;
                 case BgCategory.Custom: DrawCustomImageCard(dScale); break;
+                case BgCategory.Particles: DrawParticleCards(dScale); break;
             }
         }
         ImGui.EndChild();
         ImGui.PopStyleColor();
 
-        DrawBackgroundSliders();
+        if (_bgCategory == BgCategory.Particles) DrawParticleDensitySlider();
+        else DrawBackgroundSliders();
 
         var perJob = _config.BackgroundPerJob;
         if (ImGui.Checkbox(Loc.T("Fundo diferente para cada job"), ref perJob))
@@ -104,7 +106,7 @@ public sealed partial class ArmoryWindow
 
     private void DrawBgCategoryTabs(float dScale)
     {
-        string[] names = [Loc.T("Regiões"), Loc.T("Placas"), Loc.T("Retratos"), Loc.T("Gradientes"), Loc.T("Imagem")];
+        string[] names = [Loc.T("Regiões"), Loc.T("Placas"), Loc.T("Retratos"), Loc.T("Gradientes"), Loc.T("Imagem"), Loc.T("Partículas")];
         var idx = (int)_bgCategory;
         if (DrawUnderlineTabs("bgTab", names, ref idx, dScale))
         {
@@ -119,13 +121,18 @@ public sealed partial class ArmoryWindow
         var changed = false;
         var dl = ImGui.GetWindowDrawList();
         var availW = ImGui.GetContentRegionAvail().X;
-        var tabW = MathF.Floor(availW / names.Length);
         var tabH = MathF.Round(ImGui.GetTextLineHeight() + 8f * dScale);
+        // Each tab gets its label width plus an equal share of what's left (long labels don't get cut by short ones).
+        var textW = names.Select(n => ImGui.CalcTextSize(n).X).ToArray();
+        var spare = availW - textW.Sum();
+        var used = 0f;
         for (var i = 0; i < names.Length; i++)
         {
             if (i > 0) ImGui.SameLine(0, 0);
             var pos = ImGui.GetCursorScreenPos();
-            var w = i == names.Length - 1 ? availW - tabW * (names.Length - 1) : tabW;
+            var w = i == names.Length - 1 ? availW - used
+                : MathF.Floor(spare >= 0f ? textW[i] + spare / names.Length : availW * textW[i] / textW.Sum());
+            used += w;
             if (ImGui.InvisibleButton($"##{id}_{i}", new Vector2(w, tabH)) && active != i)
             {
                 active = i;
@@ -332,6 +339,55 @@ public sealed partial class ArmoryWindow
             }
         }
         EndGrid();
+    }
+
+    private static readonly (ParticleStyle Style, string Name, Vector3 Top, Vector3 Bottom)[] ParticleCards =
+    [
+        (ParticleStyle.None, "Nenhuma", new(0.07f, 0.08f, 0.11f), new(0.03f, 0.03f, 0.05f)),
+        (ParticleStyle.Stardust, "Poeira estelar", new(0.10f, 0.09f, 0.16f), new(0.03f, 0.03f, 0.06f)),
+        (ParticleStyle.Snow, "Neve", new(0.12f, 0.17f, 0.26f), new(0.04f, 0.06f, 0.10f)),
+        (ParticleStyle.Embers, "Brasas", new(0.08f, 0.03f, 0.03f), new(0.24f, 0.07f, 0.03f)),
+        (ParticleStyle.Petals, "Pétalas", new(0.20f, 0.12f, 0.18f), new(0.06f, 0.04f, 0.07f)),
+        (ParticleStyle.Fireflies, "Vaga-lumes", new(0.03f, 0.06f, 0.08f), new(0.04f, 0.10f, 0.06f)),
+        (ParticleStyle.Rain, "Chuva", new(0.10f, 0.12f, 0.15f), new(0.04f, 0.05f, 0.07f)),
+        (ParticleStyle.Crystals, "Cristais de éter", new(0.04f, 0.08f, 0.14f), new(0.02f, 0.03f, 0.07f)),
+        (ParticleStyle.Leaves, "Folhas de outono", new(0.16f, 0.10f, 0.05f), new(0.05f, 0.04f, 0.03f)),
+    ];
+
+    private void DrawParticleCards(float dScale)
+    {
+        var current = _config.GetEffectiveParticles();
+        BeginGrid();
+        foreach (var (style, name, top, bottom) in ParticleCards)
+        {
+            if (DrawGalleryCard($"##bgpart_{style}", Loc.T(name), current == style, 16f / 9f, (dl, a, b) =>
+                {
+                    var cTop = ImGui.ColorConvertFloat4ToU32(new Vector4(top, 1f));
+                    var cBot = ImGui.ColorConvertFloat4ToU32(new Vector4(bottom, 1f));
+                    var mid = new Vector2(b.X, a.Y + (b.Y - a.Y) * 0.7f);
+                    dl.AddRectFilled(a, b, cBot, 6f);
+                    dl.AddRectFilledMultiColor(a + new Vector2(0f, 3f), mid, cTop, cTop, cBot, cBot);
+                    dl.PushClipRect(a, b, true);
+                    _backdropRenderer.DrawParticles(dl, a, b, style, _config.Theme, 0.7f, Math.Max(0.55f, dScale * 0.6f));
+                    dl.PopClipRect();
+                }, dScale))
+            {
+                _config.SetParticles(style);
+                _config.Save();
+            }
+        }
+        EndGrid();
+    }
+
+    private void DrawParticleDensitySlider()
+    {
+        var pct = _config.ParticleDensity * 100f;
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.SliderFloat("##ParticleDensity", ref pct, 25f, 200f, Loc.T("Quantidade de partículas: %.0f%%")))
+        {
+            _config.ParticleDensity = Math.Clamp(pct / 100f, 0.25f, 2f);
+            _config.Save();
+        }
     }
 
     private void DrawCustomImageCard(float dScale)

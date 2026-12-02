@@ -62,6 +62,12 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
     public Texture* KernelTexture => _currentKernelTex;
     public IDalamudTextureWrap? PreviewWrap => _currentWrap;
     public IDalamudTextureWrap? FullBackgroundWrap => _currentWrap;
+
+    /// <summary>A background build is in flight or waiting to be uploaded.</summary>
+    public bool IsBuilding
+    {
+        get { lock (_asyncLock) return _inFlightKey.HasValue || _readyPixels != null; }
+    }
     public Texture* HeroSliceKernelTexture => _heroSliceKernelTex;
     public bool HasSplitHeroBackground => _currentWrap != null && _heroSliceKernelTex != null;
 
@@ -430,7 +436,9 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
         var startY = (srcH - cropH) * 0.5f;
 
         var bright = Math.Clamp(brightness, 0.35f, 1.25f);
-        var dst = new byte[OutWidth * OutHeight * 4];
+        // Kept in float until the very end: the blur used to truncate to bytes on each of its 6 passes, which turned
+        // dark, smooth areas into flat blotches (each channel stepping on its own -> odd colour patches).
+        var buf = new float[OutWidth * OutHeight * 3];
 
         for (var y = 0; y < OutHeight; y++)
         {
@@ -441,8 +449,6 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
             var fy = sy - y0;
             var row0 = y0 * srcW * 4;
             var row1 = y1 * srcW * 4;
-            var dstRow = y * OutWidth * 4;
-
             var vy = (v - 0.5f) * 2.0f;
             var edgeY = MathF.Max(0f, MathF.Abs(vy) - 0.72f) / 0.28f;
             var vigY = edgeY * edgeY * 0.38f;
@@ -473,20 +479,32 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                 var edgeX = MathF.Max(0f, MathF.Abs(vx) - 0.76f) / 0.24f;
                 var vig = Math.Clamp(1f - (edgeX * edgeX * 0.24f + vigY), 0.42f, 1.0f);
 
-                var col = new Vector3(r, g, b) * (bright * vig);
+                var col = new Vector3(r, g, b) * (bright * vig * 255f);
 
-                var dIdx = dstRow + x * 4;
-                dst[dIdx + 0] = (byte)Math.Clamp((int)(col.X * 255f), 0, 255);
-                dst[dIdx + 1] = (byte)Math.Clamp((int)(col.Y * 255f), 0, 255);
-                dst[dIdx + 2] = (byte)Math.Clamp((int)(col.Z * 255f), 0, 255);
-                dst[dIdx + 3] = 255;
+                var fIdx = (y * OutWidth + x) * 3;
+                buf[fIdx + 0] = col.X;
+                buf[fIdx + 1] = col.Y;
+                buf[fIdx + 2] = col.Z;
             }
         }
 
         // 1. Silky Depth-of-Field Gaussian Blur on the scenic landscape
         if (blurRadius > 0)
         {
-            ApplyGaussianBlurRgba(dst, OutWidth, OutHeight, blurRadius);
+            ApplyGaussianBlurRgb(buf, OutWidth, OutHeight, blurRadius);
+        }
+
+        // 2. Back to bytes with a fine triangular dither (±1 level, independent per channel): smooth gradients
+        // instead of visible steps in the dark, blurred background.
+        var dst = new byte[OutWidth * OutHeight * 4];
+        for (var i = 0; i < OutWidth * OutHeight; i++)
+        {
+            for (var c = 0; c < 3; c++)
+            {
+                var n = DitherNoise((uint)i * 3u + (uint)c);
+                dst[i * 4 + c] = (byte)Math.Clamp((int)MathF.Floor(buf[i * 3 + c] + 0.5f + n), 0, 255);
+            }
+            dst[i * 4 + 3] = 255;
         }
 
         byte[]? sliceBuf = heroAspect < targetAspect - 0.04f
@@ -548,78 +566,65 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
         return sliceBuf;
     }
 
-    /// <summary>
-    /// Fast O(W*H) 3-pass separable sliding-window Gaussian approximation blur on RGBA32 pixels.
-    /// Produces buttery photographic Depth-of-Field blur in ~10ms once per background change (0ms per frame!).
-    /// </summary>
-    private static void ApplyGaussianBlurRgba(byte[] rgba, int width, int height, int radius)
+    /// <summary>Triangular-distributed noise in (-1, 1) from an integer seed (two hashed uniforms summed).</summary>
+    private static float DitherNoise(uint seed)
     {
-        var temp = new byte[rgba.Length];
+        static float Hash(uint v)
+        {
+            v ^= v >> 16; v *= 0x7feb352dU; v ^= v >> 15; v *= 0x846ca68bU; v ^= v >> 16;
+            return (v & 0xFFFFFF) / 16777216f;
+        }
+        return Hash(seed * 2u) + Hash(seed * 2u + 1u) - 1f;
+    }
+
+    /// <summary>
+    /// 3-pass separable sliding-window box blur (≈ Gaussian) on an RGB float buffer, ~O(W*H) per pass; runs once per
+    /// background change on a worker thread.
+    /// </summary>
+    private static void ApplyGaussianBlurRgb(float[] rgb, int width, int height, int radius)
+    {
+        var temp = new float[rgb.Length];
         var r = Math.Clamp(radius, 1, 24);
-        var diam = r * 2 + 1;
+        var inv = 1f / (r * 2 + 1);
 
         for (var pass = 0; pass < 3; pass++)
         {
-            // Horizontal pass: rgba -> temp
+            // Horizontal pass: rgb -> temp
             for (var y = 0; y < height; y++)
             {
-                var row = y * width * 4;
-                int sumR = 0, sumG = 0, sumB = 0;
+                var row = y * width * 3;
+                float sumR = 0, sumG = 0, sumB = 0;
                 for (var k = -r; k <= r; k++)
                 {
-                    var cx = Math.Clamp(k, 0, width - 1);
-                    var idx = row + cx * 4;
-                    sumR += rgba[idx];
-                    sumG += rgba[idx + 1];
-                    sumB += rgba[idx + 2];
+                    var idx = row + Math.Clamp(k, 0, width - 1) * 3;
+                    sumR += rgb[idx]; sumG += rgb[idx + 1]; sumB += rgb[idx + 2];
                 }
-
                 for (var x = 0; x < width; x++)
                 {
-                    var outIdx = row + x * 4;
-                    temp[outIdx] = (byte)(sumR / diam);
-                    temp[outIdx + 1] = (byte)(sumG / diam);
-                    temp[outIdx + 2] = (byte)(sumB / diam);
-                    temp[outIdx + 3] = 255;
-
-                    var remX = Math.Clamp(x - r, 0, width - 1);
-                    var addX = Math.Clamp(x + r + 1, 0, width - 1);
-                    var remIdx = row + remX * 4;
-                    var addIdx = row + addX * 4;
-                    sumR += rgba[addIdx] - rgba[remIdx];
-                    sumG += rgba[addIdx + 1] - rgba[remIdx + 1];
-                    sumB += rgba[addIdx + 2] - rgba[remIdx + 2];
+                    var o = row + x * 3;
+                    temp[o] = sumR * inv; temp[o + 1] = sumG * inv; temp[o + 2] = sumB * inv;
+                    var rem = row + Math.Clamp(x - r, 0, width - 1) * 3;
+                    var add = row + Math.Clamp(x + r + 1, 0, width - 1) * 3;
+                    sumR += rgb[add] - rgb[rem]; sumG += rgb[add + 1] - rgb[rem + 1]; sumB += rgb[add + 2] - rgb[rem + 2];
                 }
             }
 
-            // Vertical pass: temp -> rgba
+            // Vertical pass: temp -> rgb
             for (var x = 0; x < width; x++)
             {
-                int sumR = 0, sumG = 0, sumB = 0;
+                float sumR = 0, sumG = 0, sumB = 0;
                 for (var k = -r; k <= r; k++)
                 {
-                    var cy = Math.Clamp(k, 0, height - 1);
-                    var idx = (cy * width + x) * 4;
-                    sumR += temp[idx];
-                    sumG += temp[idx + 1];
-                    sumB += temp[idx + 2];
+                    var idx = (Math.Clamp(k, 0, height - 1) * width + x) * 3;
+                    sumR += temp[idx]; sumG += temp[idx + 1]; sumB += temp[idx + 2];
                 }
-
                 for (var y = 0; y < height; y++)
                 {
-                    var outIdx = (y * width + x) * 4;
-                    rgba[outIdx] = (byte)(sumR / diam);
-                    rgba[outIdx + 1] = (byte)(sumG / diam);
-                    rgba[outIdx + 2] = (byte)(sumB / diam);
-                    rgba[outIdx + 3] = 255;
-
-                    var remY = Math.Clamp(y - r, 0, height - 1);
-                    var addY = Math.Clamp(y + r + 1, 0, height - 1);
-                    var remIdx = (remY * width + x) * 4;
-                    var addIdx = (addY * width + x) * 4;
-                    sumR += temp[addIdx] - temp[remIdx];
-                    sumG += temp[addIdx + 1] - temp[remIdx + 1];
-                    sumB += temp[addIdx + 2] - temp[remIdx + 2];
+                    var o = (y * width + x) * 3;
+                    rgb[o] = sumR * inv; rgb[o + 1] = sumG * inv; rgb[o + 2] = sumB * inv;
+                    var rem = (Math.Clamp(y - r, 0, height - 1) * width + x) * 3;
+                    var add = (Math.Clamp(y + r + 1, 0, height - 1) * width + x) * 3;
+                    sumR += temp[add] - temp[rem]; sumG += temp[add + 1] - temp[rem + 1]; sumB += temp[add + 2] - temp[rem + 2];
                 }
             }
         }

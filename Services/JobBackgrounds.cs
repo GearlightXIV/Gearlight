@@ -13,9 +13,12 @@ public class JobBackgroundChoice
     public ushort BannerBgId { get; set; }
     public string CustomPath { get; set; } = string.Empty;
     public float PanX { get; set; }
+    /// <summary>Stage particles for this job (null = never picked: the classic stardust).</summary>
+    public ParticleStyle? Particles { get; set; }
 
     public static JobBackgroundChoice Capture(Configuration c) => new()
     {
+        Particles = c.GetEffectiveParticles(),
         Theme = c.Theme,
         RegionId = c.SelectedRegionBgId,
         FollowCurrentZone = c.FollowCurrentZoneBg,
@@ -34,10 +37,11 @@ public class JobBackgroundChoice
         c.SelectedBannerBgId = BannerBgId;
         c.CustomBackgroundPath = CustomPath;
         c.BackgroundPanX = PanX;
+        c.SetParticles(Particles ?? ParticleStyle.Stardust);
     }
 
-    public (StageTheme, ushort, bool, ushort, ushort, string, int) Key
-        => (Theme, RegionId, FollowCurrentZone, CharaCardId, BannerBgId, CustomPath, (int)MathF.Round(PanX * 100f));
+    public (StageTheme, ushort, bool, ushort, ushort, string, int, int) Key
+        => (Theme, RegionId, FollowCurrentZone, CharaCardId, BannerBgId, CustomPath, (int)MathF.Round(PanX * 100f), (int)(Particles ?? ParticleStyle.Stardust));
 }
 
 /// <summary>

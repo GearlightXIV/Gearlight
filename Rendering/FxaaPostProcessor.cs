@@ -484,6 +484,43 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
     private byte[]? _psResolveBytecode;
 
     public bool IsActive => _initSucceeded && _outSrv != null;
+    // Copy of the last output, shown while a Try On weapon rebuilds the stage and faded out over the new render
+    // (the output target itself is overwritten as soon as the new character renders, so it can't be cross-faded).
+    private ID3D11Texture2D* _heldTex;
+    private ID3D11RenderTargetView* _heldRtv;
+    private ID3D11ShaderResourceView* _heldSrv;
+    private int _heldW, _heldH;
+
+    /// <summary>Copies the last resolved frame aside and returns it (Null when there is no output yet).</summary>
+    public ImTextureID SnapshotOutput()
+    {
+        if (_disposed || !_initSucceeded || _outTex == null || _outWidth <= 0) return ImTextureID.Null;
+        var kernelDev = Device.Instance();
+        if (kernelDev == null || kernelDev->D3D11Forwarder == null || kernelDev->D3D11DeviceContext == null) return ImTextureID.Null;
+        var device = (ID3D11Device*)kernelDev->D3D11Forwarder;
+        var ctx = (ID3D11DeviceContext*)kernelDev->D3D11DeviceContext;
+        if (_heldTex == null || _heldW != _outWidth || _heldH != _outHeight)
+        {
+            ReleaseHeld();
+            if (!CreateTarget(device, _outWidth, _outHeight, DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, out _heldTex, out _heldRtv, out _heldSrv))
+            {
+                ReleaseHeld();
+                return ImTextureID.Null;
+            }
+            _heldW = _outWidth;
+            _heldH = _outHeight;
+        }
+        ctx->CopyResource((ID3D11Resource*)_heldTex, (ID3D11Resource*)_outTex);
+        return new ImTextureID(_heldSrv);
+    }
+
+    private void ReleaseHeld()
+    {
+        SafeRelease(ref _heldSrv);
+        SafeRelease(ref _heldRtv);
+        SafeRelease(ref _heldTex);
+        _heldW = _heldH = 0;
+    }
     private bool _lastWasSupersampled;
 
     public string ActivePipelineSummary => !IsActive
@@ -1047,6 +1084,7 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
 
     private void ReleaseOutputTargets()
     {
+        ReleaseHeld();
         SafeRelease(ref _natSrvA);
         SafeRelease(ref _natRtvA);
         SafeRelease(ref _natTexA);

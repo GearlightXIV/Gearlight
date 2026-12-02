@@ -3,6 +3,20 @@ using Dalamud.Configuration;
 
 namespace Gearlight;
 
+/// <summary>Animated particles drawn over the stage (background gallery → Particles).</summary>
+public enum ParticleStyle
+{
+    None = 0,
+    Stardust = 1,
+    Snow = 2,
+    Embers = 3,
+    Petals = 4,
+    Fireflies = 5,
+    Rain = 6,
+    Crystals = 7,
+    Leaves = 8,
+}
+
 public enum StageTheme
 {
     DarkForest = 0,
@@ -55,7 +69,7 @@ public class StageSceneSnapshot
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 15;
+    public int Version { get; set; } = 17;
 
     public StageTheme Theme { get; set; } = StageTheme.FfxivRegion;
     public LightingPreset Lighting { get; set; } = LightingPreset.NaturalStudio;
@@ -71,7 +85,22 @@ public class Configuration : IPluginConfiguration
     public float BackgroundPanX { get; set; } = 0.0f;
     public float BackgroundBrightness { get; set; } = 0.88f;
     public int BackgroundBlurRadius { get; set; } = 6;
+    /// <summary>Master switch for the stage particles (the Studio 3D checkbox; "None" in the gallery turns it off).</summary>
     public bool AnimateParticles { get; set; } = true;
+    /// <summary>Particle style picked in the background gallery (kept while particles are switched off).</summary>
+    public ParticleStyle ParticleStyle { get; set; } = ParticleStyle.Stardust;
+    /// <summary>Particle amount multiplier (0.25 – 2).</summary>
+    public float ParticleDensity { get; set; } = 1f;
+
+    /// <summary>The style actually drawn: None while particles are switched off.</summary>
+    public ParticleStyle GetEffectiveParticles() => AnimateParticles ? ParticleStyle : ParticleStyle.None;
+
+    /// <summary>Picks a style; None switches the particles off but remembers the last style.</summary>
+    public void SetParticles(ParticleStyle style)
+    {
+        AnimateParticles = style != ParticleStyle.None;
+        if (style != ParticleStyle.None) ParticleStyle = style;
+    }
     public bool WidescreenStage { get; set; } = true;
     public bool EnableFxaa { get; set; } = true;
     public int FxaaPasses { get; set; } = 2;
@@ -91,7 +120,8 @@ public class Configuration : IPluginConfiguration
     public bool PauseAnimation { get; set; } = false;
     public bool DoubleClickToEquip { get; set; } = true;
     public string UiLanguage { get; set; } = "en"; // Localization/<code>.json; "pt-BR" = source texts
-    public bool SeenWelcomeTips { get; set; }
+    /// <summary>Last guided tour version seen (see ArmoryWindow.TourVersion); a higher one shows the tour again.</summary>
+    public int TourVersionSeen { get; set; }
     /// <summary>Examine (Inspect) opens in Gearlight instead of the game's window.</summary>
     public bool UseGearlightInspect { get; set; } = true;
     /// <summary>Live HP/MP (CP/GP) bars at the top of the stage.</summary>

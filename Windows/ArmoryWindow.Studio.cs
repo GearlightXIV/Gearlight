@@ -28,7 +28,7 @@ public sealed partial class ArmoryWindow
             }
 
             var animPart = _config.AnimateParticles;
-            if (ImGui.Checkbox(Loc.T("Partículas"), ref animPart)) { _config.AnimateParticles = animPart; _config.Save(); }
+            if (ImGui.Checkbox(Loc.T("Partículas"), ref animPart)) { _config.AnimateParticles = animPart; if (animPart && _config.ParticleStyle == ParticleStyle.None) _config.ParticleStyle = ParticleStyle.Stardust; _config.Save(); }
             ImGui.SameLine();
             var turn = _config.AutoTurntable;
             if (ImGui.Checkbox(Loc.T("Giro 360° Auto"), ref turn)) { _config.AutoTurntable = turn; _config.Save(); }
@@ -199,6 +199,8 @@ public sealed partial class ArmoryWindow
     private void DrawStudioSettingsSection(float dScale)
     {
         DrawFf80SectionDivider(Loc.T("CONFIGURAÇÕES"), dScale);
+        if (DrawFf80ActionButton("##ReplayTour", Loc.T("Rever o tour da Gearlight"), new Vector2(-1f, ImGui.GetFrameHeight()), primaryGold: false, dScale))
+            StartTour();
         var languages = Loc.Available;
         var langIdx = Math.Max(0, languages.ToList().FindIndex(l => l.Code.Equals(Loc.CurrentCode, StringComparison.OrdinalIgnoreCase)));
         var langNames = languages.Select(l => l.Name).ToArray();
@@ -211,6 +213,8 @@ public sealed partial class ArmoryWindow
         }
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Idioma / Language");
+
+        DrawOnlineSourcesToggle();
 
         var useInspect = _config.UseGearlightInspect;
         if (ImGui.Checkbox(Loc.T("Abrir o Inspect (Examine) na Gearlight"), ref useInspect)) { _config.UseGearlightInspect = useInspect; _config.Save(); }

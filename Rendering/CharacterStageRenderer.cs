@@ -67,7 +67,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private float _restoreEmoteRemaining;
     private int _customizePlusSyncTicks;
     private uint _backgroundJobId;
-    private (StageTheme, ushort, bool, ushort, ushort, string, int)? _backgroundJobKey;
+    private (StageTheme, ushort, bool, ushort, ushort, string, int, int)? _backgroundJobKey;
     private int _backgroundSaveCountdown;
     private uint _stageJobId; // job whose stage state is currently loaded into the fields below     // > 0 while replaying an emote up to its saved paused frame
     private const float HibernateTimeoutSeconds = 15f * 60f;
@@ -110,6 +110,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public const float HeroColumnAspect = 1.0f;
     /// <summary>Column width the gear arcs are laid out around (kept at the original size so the layout doesn't spread).</summary>
     public const float GearLayoutAspect = 0.76f;
+
+    /// <summary>
+    /// The stage is only building its model (no error or waiting reason): the window shows nothing then instead of a
+    /// "Loading 3D model" line — the background and HUD are already up and the character just appears.
+    /// </summary>
+    public bool IsLoadingModel => _charaView != null && _isSetup && (_stylePending || _charaView->State < 6 || !_cameraCalibrated);
 
     public bool IsReady
     {
@@ -196,6 +202,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public bool UsesSplitHeroColumn => ExpectsSplitHeroColumn && _bgTexture.HasSplitHeroBackground;
     public float ActiveHeroAspect => LayoutHeroAspect;
     public IDalamudTextureWrap? FullBackgroundWrap => _bgTexture.FullBackgroundWrap;
+    /// <summary>A new background is being built (off-thread) and not shown yet.</summary>
+    public bool BackgroundBuilding => _bgTexture.IsBuilding;
 
     public CharacterStageRenderer(
         IClientState clientState,
@@ -353,19 +361,35 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             }
             var modsChanged = _modIntegration.PenumbraChangedUtc;
             if (_isSetup && _previewingGearsetId == null && !InspectMode && modsChanged > _lastModReloadUtc
+                && modsChanged <= _lastLiveLoadUtc)
+            {
+                // the change happened before the last live rebuild started (a job change rebuilds right away and
+                // Glamourer reacts to the same change): that rebuild already read it, don't load a second time
+                _lastModReloadUtc = modsChanged;
+            }
+            else if (_isSetup && _previewingGearsetId == null && !InspectMode && modsChanged > _lastModReloadUtc
                 && DateTime.UtcNow - modsChanged > TimeSpan.FromSeconds(0.6))
             {
+                // a mod setting change always rebuilds (new files); a redraw / Glamourer change only when the
+                // character data differs (Glamourer re-applies a job's automation just after a job change, which
+                // the rebuild for that job already included)
+                var modFiles = _modIntegration.ModSettingsChangedUtc > _lastModReloadUtc;
                 _lastModReloadUtc = modsChanged;
                 _log.Information("[Gearlight] Penumbra/Glamourer mudou: recarregando o palco.");
-                LoadLocalPlayerInternal();
+                _onlyIfLookChanged = !modFiles;
+                try { LoadLocalPlayerInternal(); }
+                finally { _onlyIfLookChanged = false; }
             }
 
             // Auto-detect equipment or job change when showing live player
             var localSig = ComputeLocalPlayerSignature();
             if (_isSetup && _previewingGearsetId == null && localSig != 0 && localSig != _lastLocalSignature)
             {
+                // Not right away: Glamourer / Penumbra redraw the player a moment after a gear change and that
+                // reloaded the stage a second time ("Loading 3D model" twice). Both go through the 0.6 s debounce
+                // above, so one reload covers them.
                 _lastLocalSignature = localSig;
-                LoadLocalPlayerInternal();
+                _modIntegration.MarkAppearanceChanged();
             }
 
             if (!_isSetup)
@@ -402,7 +426,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 if (_stylePending)
                 {
                     _loadedSettleFrames++;
-                    if (_loadedSettleFrames >= 4)
+                    var neededSettle = _tryOnHoldingFrame && _holdIsTryOn ? 2 : 4;
+                    if (_loadedSettleFrames >= neededSettle)
                     {
                         var chara = _charaView->GetCharacter();
 
@@ -430,7 +455,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                             _modsSynced = true;
                             _modIntegration.QueryPreviewCollection(chara);
                             _customizePlusSyncTicks = 0; // apply Customize+ right after the model settles
-                            _postModReapplyTicks = 4;
+                            _postModReapplyTicks = _tryOnHoldingFrame && _holdIsTryOn ? 2 : 4;
                         }
                     }
                 }
@@ -450,8 +475,17 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                                 _currentAnimTime = keepTime;
                                 RestorePausedFrame();
                             }
+                            else if (_tryOnResumeTime is { } resume && !_isPaused && CurrentPortraitPose > 0 && !_customPose.HasActivePose)
+                            {
+                                // Try On weapon rebuild: carry on from the frame shown before it (the held image
+                                // cross-fades into the same moment instead of the animation starting over)
+                                _charaView->SetPoseTimed(CurrentPortraitPose, resume);
+                                _charaView->ToggleAnimationPlayback(false);
+                                _currentAnimTime = resume;
+                            }
+                            _tryOnResumeTime = null;
                             _sceneSettled = true;
-                            _emotePropRestartTicks = 60;
+                            if (!(_tryOnHoldingFrame && _holdIsTryOn)) _emotePropRestartTicks = 60;
                         }
                     }
 
@@ -512,6 +546,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                     // While the stage is still restoring (equipping a gearset reloads it several times in a row) the
                     // timeline may read 0: keep the frame we're restoring instead of overwriting it.
                     if (SceneSettled) _currentAnimTime = _charaView->GetAnimationTime();
+                    HoldOneShotPoseEnd(activeChara);
                     StatusText = string.Empty;
                 }
             }
@@ -547,17 +582,22 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private void ApplyOffscreenBackground()
     {
-        if (_charaView == null || !_isSetup || !_hasStageAspect || _charaView->State < 4) return;
-
-        var idx = (int)_charaView->ClientObjectIndex;
-        var orm = OffscreenRenderingManager.Instance();
-        if (orm == null || idx < 0 || idx >= orm->BackgroundTextures.Length) return;
+        if (_charaView == null || !_isSetup || !_hasStageAspect) return;
 
         var desiredHeroAspect = ExpectsSplitHeroColumn
             ? HeroColumnAspect
             : _stageAspect;
 
+        // Built (off-thread) as soon as it's wanted, even while the model is still loading: it used to wait for the
+        // CharaView to reach state 4, so a job's background came in well after its gear (later still with heavy
+        // mods). Only binding it to the stage needs the CharaView that far.
         var kTex = _bgTexture.EnsureForConfig(_config, _stageAspect, desiredHeroAspect, _clientState.TerritoryType);
+        if (_charaView->State < 4) return;
+
+        var idx = (int)_charaView->ClientObjectIndex;
+        var orm = OffscreenRenderingManager.Instance();
+        if (orm == null || idx < 0 || idx >= orm->BackgroundTextures.Length) return;
+
         if (kTex != null)
         {
             _charaView->BackgroundState = 0;
@@ -844,9 +884,22 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
     }
 
+    private DateTime _lastLiveLoadUtc;
+    private bool _onlyIfLookChanged;   // the reload running now may be skipped when the character data is unchanged
+    private int _setupDataHash;        // hash of the CharaViewCharacterData the stage was last set up with
+    private Guid _setupCollection;     // the player's Penumbra collection at that setup
+
+    private static int HashCharacterData(CharaViewCharacterData* data)
+    {
+        var h = new HashCode();
+        h.AddBytes(new ReadOnlySpan<byte>(data, sizeof(CharaViewCharacterData)));
+        return h.ToHashCode();
+    }
+
     private void LoadLocalPlayerInternal()
     {
         NoteLoad(LoadLocalPlayer); // also reached from automatic reloads (job change, Glamourer/Penumbra changes)
+        _lastLiveLoadUtc = DateTime.UtcNow;
         try
         {
             var local = _objectTable.LocalPlayer;
@@ -887,6 +940,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             if (data == null)
             {
                 StatusText = Loc.T("Aguardando dados do personagem...");
+                return;
+            }
+
+            if (_onlyIfLookChanged && _charaView != null && _isSetup && HashCharacterData(data) == _setupDataHash
+                && _modIntegration.PlayerCollectionId() == _setupCollection)
+            {
+                IMemorySpace.Free(data, (ulong)sizeof(CharaViewCharacterData));
+                _tryOnHoldingFrame = false; // NoteLoad started holding for a rebuild that isn't needed
+                _log.Information("[Gearlight] ... visual igual ao do palco: nada a recarregar.");
                 return;
             }
 
@@ -1027,6 +1089,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
         _charaView = ptr;
         _ownedCharData = charData;
+        _setupDataHash = HashCharacterData(charData);
+        _setupCollection = _modIntegration.PlayerCollectionId();
+        // another job: its background and gear change right away, so the old character (drawn over the old
+        // background) is not held; it fades out and the new one fades in when it's loaded
+        if (_tryOnHoldingFrame && !_holdIsTryOn && _activeClassJobId != 0 && classJobId != _activeClassJobId)
+            _tryOnHoldingFrame = false;
         _activeClassJobId = classJobId;
 
         _activeSlotIndex = ResolveSafeSlotIndex();
@@ -1057,6 +1125,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _sceneSettled = false;
         _cameraCalibrated = false;
         _loadedSettleFrames = 0;
+        _holdEndPose = 0; _hePose = 0; _chainedPose = 0;
         _ticksSinceSetup = 0;
         _loggedDiag = false;
         StatusText = Loc.T("Carregando modelo 3D...");
@@ -1313,7 +1382,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _config.CloseVisorOverride,
             false);
 
-        if (_weaponDrawn)
+        if (WeaponDrawnNow)
         {
             // Toggle false -> true so CharaViewPortrait cleanly draws & attaches the weapon into hands!
             _charaView->ToggleDrawWeapon(false);
@@ -1430,6 +1499,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void SetPose(ushort bannerTimelineId, bool saveAsPreferred = true)
     {
+        _holdEndPose = 0; _hePose = 0; _chainedPose = 0; // picking a pose (even the same one) plays it again
         if (_activeEmoteTimelineId != 0 && _charaView != null && IsReady)
             StopBodyEmote(_charaView->GetCharacter(), _activeEmoteTimelineId);
         _activePoseId = bannerTimelineId;
@@ -1482,15 +1552,67 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private bool _emoteViaController;
 
+    // One-shot portrait poses are looped by the preview. Draw Weapon (event_bt_active, ~1.7 s) restarting looked
+    // wrong, so when its body timeline ends it moves on to its follow-up pose instead.
+    private ushort _holdEndPose;   // pose currently held on its last frame (0 = none)
+    private ushort _hePose;
+    private float _hePrev, _heMax;
+    private bool _heOneShot;
+    // One-shot poses the game follows with another animation (world /draw: event_bt_active -> b_pose01_start/loop,
+    // which is portrait pose 9 = emote 93). The chosen pose stays the saved one; the follow-up only plays after it.
+    private static readonly Dictionary<ushort, ushort> PoseFollowUps = new() { [122] = 9 };
+    private ushort _chainedPose;
+
+    private void HoldOneShotPoseEnd(Character* ch)
+    {
+        var pose = CurrentPortraitPose;
+        if (ch == null || pose == 0 || _isPaused || _activeEmoteTimelineId != 0 || _customPose.HasActivePose)
+        {
+            if (pose != _holdEndPose) _holdEndPose = 0;
+            _hePose = 0;
+            return;
+        }
+        if (_holdEndPose == pose) return;
+        // Other one-shot poses (Joy…) keep repeating like the game's portrait preview; only poses with a follow-up
+        // are tracked.
+        if (_chainedPose != 0 || !PoseFollowUps.ContainsKey(pose)) { _hePose = 0; return; }
+        if (_hePose != pose) { _hePose = pose; _hePrev = _heMax = 0f; _heOneShot = false; }
+
+        // A one-shot ends (the body slot is empty for a frame) before the preview starts it again; that is when the
+        // follow-up starts. (ActionTimeline.IsLoop didn't tell them apart: event_bt_active reads as a loop.)
+        var body = ch->Timeline.TimelineSequencer.GetSlotTimeline(0);
+        var t = _charaView->GetAnimationTime();
+        if (body != 0)
+        {
+            _heOneShot = true; // seen playing
+            if (t > _heMax) _heMax = t;
+        }
+        else if (_heOneShot && _heMax > 0.5f && PoseFollowUps.TryGetValue(pose, out var next))
+        {
+            // like the game: after /draw's weapon draw the character settles into its battle stance (b_pose01)
+            _chainedPose = next;
+            _charaView->SetPose(next);
+            if (!_weaponHidden) _charaView->ToggleDrawWeapon(true);
+            _hePose = 0;
+            _log.Information($"[Gearlight] Pose {pose} terminou: seguindo para a pose {next}.");
+        }
+        _hePrev = t;
+    }
+
     /// <summary>
     /// Plays a body emote the way /emote does: EmoteController.PlayEmote (intro + loop + face/upper-body layers), built
     /// with the game's own PlayEmoteOption vtable, no target and DisableLogMessage (no "You dance." in chat). Falls back
     /// to BaseOverride + raw timeline playback if the controller refuses.
     /// </summary>
     private ushort _emoteBannerPose; // portrait pose playing the active emote (0 = emote controller path)
+    private bool _emoteDrawsWeapon;  // the active emote draws the weapon (Emote.DrawsWeapon): keep it drawn meanwhile
+
+    /// <summary>Weapon drawn on the stage: the user's choice, or forced while a weapon-drawing emote plays.</summary>
+    private bool WeaponDrawnNow => _weaponDrawn || (_activeEmoteTimelineId != 0 && _emoteBannerPose != 0 && _emoteDrawsWeapon);
 
     /// <summary>Portrait pose currently driving the body: the emote's own pose while one is active, else the chosen pose.</summary>
-    private ushort CurrentPortraitPose => _activeEmoteTimelineId != 0 ? _emoteBannerPose : _activePoseId;
+    private ushort CurrentPortraitPose => _activeEmoteTimelineId != 0 ? _emoteBannerPose
+        : _chainedPose != 0 ? _chainedPose : _activePoseId;
 
     /// <summary>
     /// Starts a body emote. Emotes that exist as portrait poses (most of them, e.g. /blowkiss = pose 36) are played
@@ -1508,6 +1630,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _emoteViaController = false;
             ch->Timeline.BaseOverride = 0;
             _charaView->SetPose(_emoteBannerPose);
+            // Emotes that draw the weapon (e.g. Draw Weapon) loop a draw animation: with the stage's weapon sheathed
+            // the preview put it away again mid-loop (battle_end), restarting the emote over and over.
+            _emoteDrawsWeapon = _gameData.EmoteDrawsWeapon(emoteId);
+            if (!_weaponHidden && _emoteDrawsWeapon)
+                _charaView->ToggleDrawWeapon(true);
             return;
         }
         StartBodyEmote(ch, timelineId);
@@ -1819,7 +1946,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (_charaView == null) return;
 
-        var wantPaused = (_isPaused && _restoreEmoteRemaining <= 0f) || _customPose.HasActivePose;
+        var wantPaused = (_isPaused && _restoreEmoteRemaining <= 0f) || _customPose.HasActivePose
+                         || (_holdEndPose != 0 && _holdEndPose == CurrentPortraitPose && _activeEmoteTimelineId == 0);
         // "Resume" on the portrait restarts its pose timeline, which cancels a running emote (one-shots like
         // /blowkiss were cut on the next frame). While an emote is active and we want playback, leave it alone —
         // SetPaused(false) already resumes explicitly.
@@ -1878,7 +2006,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     /// <summary>
     /// Saves the outgoing job's stage look and loads the incoming one. A job seen for the first time inherits the
-    /// current look (lighting, camera, weapon, expression...) but starts unpaused, since its pose is different.
+    /// current look (lighting, camera, weapon...) but starts unpaused and with a neutral face, since its pose is different.
     /// </summary>
     private void SwitchJobStage(uint job)
     {
@@ -1904,13 +2032,19 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _gazeManual = new Vector2(s.GazeX, s.GazeY);
             _gazeHead = s.GazeHead;
         }
-        else if (_stageJobId != 0)
+        else
         {
-            _isPaused = false;
-            _currentAnimTime = 0f;
-            _emoteElapsed = 0f;
+            // a job seen for the first time: neutral face (an expression only fits the pose it was picked for)
+            _expressionId = 0;
+            _facialTimelineId = 0;
+            if (_stageJobId != 0)
+            {
+                _isPaused = false;
+                _currentAnimTime = 0f;
+                _emoteElapsed = 0f;
+            }
+            // else: very first job of the session keeps the rest of the legacy global state restored from SavedScene.
         }
-        // else: very first job of the session keeps the legacy global state restored from SavedScene.
 
         _restoreEmoteRemaining = 0f;
         _facialSlot = -1;
@@ -2073,13 +2207,43 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private readonly Dictionary<int, (uint Item, byte Stain0, byte Stain1)> _weaponTryOn = new();
     private Action? _reloadCurrent;        // re-runs the last Load* call (live player / gearset / plate preview)
     private bool _tryOnRebuild;            // true while that reload runs for a weapon try-on (keeps _weaponTryOn)
+    private float? _tryOnResumeTime;      // animation time before a Try On weapon rebuild (playing poses resume there)
+    private bool _tryOnHoldingFrame;       // true while a rebuild (Try On weapon, job / gearset / look change) hasn't rendered cleanly yet
+    private bool _holdIsTryOn;             // that rebuild is a Try On weapon swap (shorter settle, animation resumes)
+    private DateTime _tryOnHoldStartedUtc;
+    private int _tryOnReapplySettle;
     private List<(int Slot, uint Item, byte Stain0, byte Stain1, uint Glamour)>? _reapplyTryOns;
+
+    /// <summary>
+    /// True while the stage is being rebuilt (Try On weapon, job / gearset / plate switch, Glamourer or Penumbra
+    /// change) so the window holds the previous rendered frame and cross-fades it out instead of blinking to the
+    /// "Loading 3D model" screen.
+    /// </summary>
+    public bool IsHoldingTryOnFrame => _tryOnHoldingFrame && DateTime.UtcNow - _tryOnHoldStartedUtc < HoldLimit;
+
+    // never hold longer than this, even if the new stage doesn't come up (the loading screen shows instead)
+    private TimeSpan HoldLimit => TimeSpan.FromSeconds(_holdIsTryOn ? 2.5 : 10.0);
 
     /// <summary>Called by every Load*: remembers how to rebuild this preview; a new preview drops tried weapons.</summary>
     private void NoteLoad(Action reload)
     {
         _reloadCurrent = reload;
-        if (!_tryOnRebuild) _weaponTryOn.Clear();
+        if (!_tryOnRebuild)
+        {
+            _weaponTryOn.Clear();
+            // a stage that is showing a finished frame keeps showing it while the new one loads; a reload that
+            // comes while one is still loading (a job change reloads twice in a row) keeps the frame already held
+            var holdingNow = IsHoldingTryOnFrame;
+            _tryOnHoldingFrame = !InspectMode && (holdingNow
+                || (_charaView != null && _isSetup && IsReady && _sceneSettled && !_stylePending && _cameraCalibrated && !HoldingForPause));
+            _holdIsTryOn = false;
+            if (_tryOnHoldingFrame)
+            {
+                if (!holdingNow) _tryOnHoldStartedUtc = DateTime.UtcNow;
+                else if (DateTime.UtcNow - _tryOnHoldStartedUtc > TimeSpan.FromSeconds(2)) _tryOnHoldStartedUtc = DateTime.UtcNow.AddSeconds(-2);
+                _tryOnReapplySettle = 2;
+            }
+        }
     }
 
     /// <summary>
@@ -2193,6 +2357,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (_reloadCurrent == null) return;
         _log.Information($"[Gearlight] Provador: palco remontado para a arma ({string.Join(", ", _weaponTryOn.Select(w => $"{w.Key}:{w.Value.Item}"))}), {reapply.Count} peça(s) reaplicada(s) depois.");
+        _tryOnHoldingFrame = true;
+        _holdIsTryOn = true;
+        _tryOnHoldStartedUtc = DateTime.UtcNow;
+        _tryOnResumeTime = _charaView != null && IsReady && !_isPaused ? _charaView->GetAnimationTime() : null;
+        _tryOnReapplySettle = 1;
         _tryOnRebuild = true;
         try { _reloadCurrent(); }
         finally { _tryOnRebuild = false; }
@@ -2202,10 +2371,37 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// <summary>Per frame once the stage is ready: puts back the armor tried on before a weapon rebuild.</summary>
     private void TickReapplyTryOns()
     {
-        if (_reapplyTryOns == null || _charaView == null || !IsReady) return;
-        var list = _reapplyTryOns;
-        _reapplyTryOns = null;
-        foreach (var p in list) TryOnArmor(p.Item, p.Slot, p.Stain0, p.Stain1, p.Glamour);
+        if (_reapplyTryOns != null && _charaView != null && IsReady && !_stylePending && _sceneSettled)
+        {
+            var list = _reapplyTryOns;
+            _reapplyTryOns = null;
+            foreach (var p in list) TryOnArmor(p.Item, p.Slot, p.Stain0, p.Stain1, p.Glamour);
+            if (list.Count > 0) _tryOnReapplySettle = 4;
+        }
+
+        if (_tryOnHoldingFrame)
+        {
+            var held = DateTime.UtcNow - _tryOnHoldStartedUtc;
+            if (held > HoldLimit)
+            {
+                _tryOnHoldingFrame = false;
+                _log.Information($"[Gearlight] Palco: troca demorou mais de {HoldLimit.TotalSeconds:0} s; mostrando sem esperar o modelo terminar.");
+            }
+            else if (_reapplyTryOns == null && _charaView != null && IsReady && !_stylePending && _sceneSettled && _cameraCalibrated && !HoldingForPause)
+            {
+                // heavy mods keep streaming files after the scene is up: wait for the character's model to report
+                // loaded (up to a few seconds past the scene) so the new frame doesn't show half-loaded textures
+                var modelLoaded = _charaView->CharacterLoaded || _holdIsTryOn || held > TimeSpan.FromSeconds(6);
+                if (!modelLoaded) { }
+                else if (_tryOnReapplySettle > 0) _tryOnReapplySettle--;
+                else
+                {
+                    _tryOnHoldingFrame = false;
+                    if (!_holdIsTryOn)
+                        _log.Information($"[Gearlight] Palco: troca pronta em {held.TotalSeconds:0.0} s (modelo carregado: {_charaView->CharacterLoaded}).");
+                }
+            }
+        }
     }
 
     private bool TryOnArmor(uint itemId, int slot, byte stain0, byte stain1, uint glamourId)
@@ -2326,6 +2522,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void SetPaused(bool paused)
     {
+        _holdEndPose = 0; _hePose = 0;
         _isPaused = paused;
         _config.PauseAnimation = paused;
         _restoreEmoteRemaining = 0f;
@@ -2632,6 +2829,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _gameInspectReady = false;
             return;
         }
+        // the game's Examine may be showing someone else (a player reopened from the history): use our own actor then
+        if (_inspectTargetEntityId != 0 && agent->RequestEntityId != _inspectTargetEntityId && agent->CurrentEntityId != _inspectTargetEntityId)
+        {
+            _gameInspectReady = false;
+            return;
+        }
         var cv = (CharaView*)&agent->CharaView;
         var ch = cv->State >= 6 ? cv->GetCharacter() : null;
         var own = _charaView != null ? _charaView->GetCharacter() : null;
@@ -2883,7 +3086,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
         if (_charaView == null || !_isSetup || _charaView->State < 6 || !_cameraCalibrated || _stylePending)
             return false;
-        if (HoldingForPause) return false;
+        if (HoldingForPause || IsHoldingTryOnFrame) return false;
 
         var rtm = RenderTargetManager.Instance();
         if (rtm == null) return false;
@@ -2976,6 +3179,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _modsSynced = false;
         _cameraCalibrated = false;
         _loadedSettleFrames = 0;
+        _holdEndPose = 0; _hePose = 0; _chainedPose = 0;
+        if (!_tryOnRebuild) _tryOnHoldingFrame = false;
 
         if (_charaView != null)
         {

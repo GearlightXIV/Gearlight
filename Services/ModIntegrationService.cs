@@ -202,6 +202,12 @@ public sealed unsafe class ModIntegrationService : IDisposable
     /// <summary>Something outside changed the character's look (Glamourer polled by the renderer).</summary>
     public void MarkAppearanceChanged() => PenumbraChangedUtc = DateTime.UtcNow;
 
+    /// <summary>
+    /// UTC time of the last mod setting change in the player's collection: the files change, so the stage must
+    /// rebuild even when the character data comes out the same (other changes only rebuild when the look differs).
+    /// </summary>
+    public DateTime ModSettingsChangedUtc { get; private set; } = DateTime.MinValue;
+
     /// <summary>UTC time of the last Penumbra change that should rebuild the stage (read by the stage renderer).</summary>
     public DateTime PenumbraChangedUtc { get; private set; } = DateTime.MinValue;
 
@@ -210,13 +216,27 @@ public sealed unsafe class ModIntegrationService : IDisposable
         if (objectIndex == 0) PenumbraChangedUtc = DateTime.UtcNow; // the local player was redrawn
     }
 
+    /// <summary>The Penumbra collection the local player uses now (Guid.Empty when unavailable).</summary>
+    public Guid PlayerCollectionId()
+    {
+        try
+        {
+            var (valid, _, (playerCollection, _)) = _penumbraGetCollectionForObject.InvokeFunc(0);
+            return valid ? playerCollection : Guid.Empty;
+        }
+        catch
+        {
+            return Guid.Empty;
+        }
+    }
+
     private void OnPenumbraModSettingChanged(int change, Guid collection, string mod, bool inherited)
     {
         // only the local player's own collection (sync plugins change other players' temporary collections all the time)
         try
         {
             var (valid, _, (playerCollection, _)) = _penumbraGetCollectionForObject.InvokeFunc(0);
-            if (valid && playerCollection == collection) PenumbraChangedUtc = DateTime.UtcNow;
+            if (valid && playerCollection == collection) PenumbraChangedUtc = ModSettingsChangedUtc = DateTime.UtcNow;
         }
         catch
         {

@@ -123,6 +123,31 @@ public sealed class Plugin : IDalamudPlugin
             config.Save();
         }
 
+        if (config.Version < 16)
+        {
+            // v16: particle styles are saved per job. Jobs saved before keep what they showed until now.
+            var old = config.AnimateParticles ? ParticleStyle.Stardust : ParticleStyle.None;
+            foreach (var choice in config.BackgroundByJob.Values)
+                choice.Particles ??= old;
+            config.Version = 16;
+            config.Save();
+        }
+
+        if (config.Version < 17)
+        {
+            // v17: a job seen for the first time used to inherit the previous job's expression, so most jobs ended up
+            // with one nobody picked. Back to neutral once; new jobs now start neutral.
+            foreach (var st in config.StageByJob.Values)
+            {
+                st.ExpressionId = 0;
+                st.FacialEmoteTimelineId = 0;
+            }
+            config.SelectedExpressionId = 0;
+            config.SelectedFacialEmoteTimelineId = 0;
+            config.Version = 17;
+            config.Save();
+        }
+
         // Custom background images became a list: keep the one in use in it.
         if (!string.IsNullOrWhiteSpace(config.CustomBackgroundPath)
             && !config.CustomBackgroundPaths.Contains(config.CustomBackgroundPath, StringComparer.OrdinalIgnoreCase))

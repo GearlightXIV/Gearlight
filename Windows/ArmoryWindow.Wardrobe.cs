@@ -256,6 +256,9 @@ public sealed partial class ArmoryWindow
         if (ImGui.Button(Loc.T("Salvar look"), new Vector2(btnW, 0f)))
             SaveWardrobeLook();
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Salva tudo o que o palco mostra agora (peças e tinturas)."));
+        if (ImGui.Selectable(Loc.T("Copiar lista do look (texto)"), false, ImGuiSelectableFlags.DontClosePopups, new Vector2(w, 0f)))
+            CopyGlamourText(string.IsNullOrWhiteSpace(_wardrobeLookName) ? Loc.T("Look") : _wardrobeLookName, CaptureWardrobePieces());
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Copia as peças e tinturas do palco como texto, para colar no Discord."));
         ImGui.Separator();
 
         if (_config.WardrobeLooks.Count == 0)
@@ -275,6 +278,7 @@ public sealed partial class ArmoryWindow
                     _config.Save();
                     ShowToast(Loc.T("Look \"{0}\" atualizado.", look.Name));
                 }
+                if (ImGui.MenuItem(Loc.T("Copiar lista do look (texto)"))) CopyGlamourText(look.Name, look.Pieces);
                 if (ImGui.MenuItem(Loc.T("Excluir"))) remove = look;
                 ImGui.EndPopup();
             }
@@ -284,8 +288,6 @@ public sealed partial class ArmoryWindow
             _config.WardrobeLooks.Remove(remove);
             _config.Save();
         }
-        ImGui.Separator();
-        DrawOnlineSourcesToggle();
         ImGui.EndPopup();
         ImGui.PopStyleColor();
     }
@@ -670,6 +672,34 @@ public sealed partial class ArmoryWindow
 
     // ---------- saved looks ----------
 
+    /// <summary>
+    /// Copies a look as plain text for Discord / notes: a title line, then one line per piece with its dyes
+    /// ("Head: Item (Dye / Dye)"), in the character panel's slot order.
+    /// </summary>
+    private void CopyGlamourText(string title, IEnumerable<WardrobePiece> pieces)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(Loc.T("Glamour: {0}", title));
+        var any = false;
+        foreach (var p in pieces.Where(p => p.ItemId != 0).OrderBy(p => Array.IndexOf(WardrobeSlots, p.Slot)))
+        {
+            var info = _gameData.BuildPreviewSlot(p.Slot, p.ItemId, p.Stain0, p.Stain1);
+            var dyes = new[] { p.Stain0 != 0 ? info.Stain0Name : null, p.Stain1 != 0 ? info.Stain1Name : null }
+                .Where(d => !string.IsNullOrWhiteSpace(d)).ToList();
+            sb.Append(WardrobeSlotName(p.Slot)).Append(": ").Append(info.ItemName);
+            if (dyes.Count > 0) sb.Append(" (").Append(string.Join(" / ", dyes)).Append(')');
+            sb.AppendLine();
+            any = true;
+        }
+        if (!any)
+        {
+            ShowToast(Loc.T("Nada para copiar: nenhuma peça neste look."));
+            return;
+        }
+        ImGui.SetClipboardText(sb.ToString().TrimEnd());
+        ShowToast(Loc.T("Lista do glamour copiada!"));
+    }
+
     private List<WardrobePiece> CaptureWardrobePieces()
     {
         var pieces = new List<WardrobePiece>();
@@ -742,38 +772,39 @@ public sealed partial class ArmoryWindow
             ImGui.TextColored(ColTextDim, Loc.T("Carregando origens..."));
         else if (sources.Count == 0)
         {
-            var online = _config.FetchOnlineItemSources ? _onlineSources.Get(itemId) : ((OnlineItemSourceService.State, List<string>)?)null;
+            var online = _config.FetchOnlineItemSources || _onlineAsked.Contains(itemId % 1_000_000)
+                ? _onlineSources.Get(itemId) : ((OnlineItemSourceService.State, List<string>)?)null;
             if (online is { Item1: OnlineItemSourceService.State.Done, Item2.Count: > 0 } found)
                 foreach (var line in found.Item2) ImGui.TextColored(ColGoldMuted, line);
             else
             {
-                // green gear with no shop/recipe/quest is what dungeons drop (the drop tables aren't in the game files)
-                _wardrobeById ??= _gameData.GetWardrobeIndex()?.ToDictionary(x => x.Id);
-                ImGui.TextColored(ColTextDim, _wardrobeById != null && _wardrobeById.TryGetValue(itemId % 1_000_000, out var wi) && wi.Rarity == 2
-                    ? Loc.T("Provavelmente drop de dungeon (os drops não estão nos dados do jogo).")
-                    : Loc.T("Origem fora dos dados do jogo (drop, Mog Station...)."));
+                // only what is known: not in the game files (drops, Mog Station...), and what the online lookup said
                 ImGui.TextColored(ColTextDim, online?.Item1 switch
                 {
                     OnlineItemSourceService.State.Loading => Loc.T("Buscando no Garland Tools..."),
-                    OnlineItemSourceService.State.Done => Loc.T("O Garland Tools também não tem a origem (item recente?)."),
+                    OnlineItemSourceService.State.Done => Loc.T("Origem desconhecida: nem o jogo nem o Garland Tools informam."),
                     OnlineItemSourceService.State.Failed => Loc.T("Não foi possível consultar o Garland Tools."),
-                    _ => Loc.T("Ative \"Buscar drops online\" no Provador para ver a dungeon."),
+                    _ => Loc.T("A origem não está nos dados do jogo."),
                 });
             }
         }
         else
             foreach (var line in sources) ImGui.TextColored(ColGoldMuted, line);
-        ImGui.TextColored(ColTextDim, Loc.T("Botão direito: ver no Garland Tools / Teamcraft"));
+        var askable = sources is { Count: 0 } && !_config.FetchOnlineItemSources && !_onlineAsked.Contains(itemId % 1_000_000);
+        ImGui.TextColored(ColTextDim, askable
+            ? Loc.T("Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft")
+            : Loc.T("Botão direito: ver no Garland Tools / Teamcraft"));
         ImGui.EndTooltip();
     }
 
     private readonly OnlineItemSourceService _onlineSources = new();
+    private readonly HashSet<uint> _onlineAsked = []; // items looked up online on request (right-click), this session
 
-    /// <summary>Opt-in checkbox: ask Garland Tools where items drop (the plugin otherwise never goes online for this).</summary>
+    /// <summary>Opt-in checkbox (Settings): always ask Garland Tools where items drop (otherwise only on request).</summary>
     private void DrawOnlineSourcesToggle()
     {
         var on = _config.FetchOnlineItemSources;
-        if (ImGui.Checkbox(Loc.T("Buscar drops online"), ref on))
+        if (ImGui.Checkbox(Loc.T("Buscar drops online automaticamente"), ref on))
         {
             _config.FetchOnlineItemSources = on;
             _config.Save();
@@ -787,6 +818,29 @@ public sealed partial class ArmoryWindow
     {
         if (itemId == 0) return;
         ImGui.Separator();
+        // drops aren't in the game files: look this piece up online right here (only its number is sent)
+        if (_gameData.GetItemSources(itemId) is { Count: 0 })
+        {
+            var id = itemId % 1_000_000;
+            if (!_config.FetchOnlineItemSources && !_onlineAsked.Contains(id))
+            {
+                if (ImGui.MenuItem(Loc.T("Buscar onde conseguir (online)")))
+                {
+                    _onlineAsked.Add(id);
+                    _onlineSources.Get(id); // start now; the item's tooltip shows the result
+                }
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(Loc.T("Consulta o Garland Tools (garlandtools.org) para esta peça, só com o número do item, e a lista pública da Mog Station do Teamcraft (GitHub). O resultado aparece no tooltip dela."));
+            }
+            var auto = _config.FetchOnlineItemSources;
+            if (ImGui.MenuItem(Loc.T("Sempre buscar automaticamente"), string.Empty, auto))
+            {
+                _config.FetchOnlineItemSources = !auto;
+                _config.Save();
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.T("Ao passar o mouse numa peça sem origem nos dados do jogo, consulta o Garland Tools sozinho."));
+        }
         if (ImGui.MenuItem(Loc.T("Ver no Garland Tools")))
             Dalamud.Utility.Util.OpenLink($"https://www.garlandtools.org/db/#item/{itemId}");
         if (ImGui.MenuItem(Loc.T("Ver no Teamcraft")))

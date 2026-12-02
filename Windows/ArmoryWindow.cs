@@ -39,6 +39,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         ClassOverview = 13, // not a drawer: the full class overview panel (left menu "CLASSES")
         Wardrobe = 14,
         Cleanup = 15,
+        InspectHistory = 16, // not a drawer: the "EXAMINED" menu entry opens the list of players examined this session
     }
 
     private readonly Configuration _config;
@@ -210,9 +211,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     public bool HandleEscape()
     {
         if (!IsOpen || _popupOpenLastFrame) return false;
+        if (_tourStep >= 0) { EndTour(); return true; }
         if (_classOverviewOpen) { _classOverviewOpen = false; return true; }
         if (_activeDrawer != OverlayDrawer.None) { _activeDrawer = OverlayDrawer.None; return true; }
-        if (_jobsOpen) { _jobsOpen = false; return true; }
+        if (_jobsOpen) { CloseJobsDrawer(); return true; }
         if (_tryOnMode) { ExitTryOnMode(); return true; }
         IsOpen = false;
         return true;
@@ -390,6 +392,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                               ?? _gearsets.FirstOrDefault(g => g.IsEquipped)
                               ?? _gearsets.FirstOrDefault();
         if (_inspect != null) selectedGearset = _inspect.Gearset;
+        else selectedGearset = GearsetWithBackground(selectedGearset);
+        TickTour();
+        TourInputBlocker(min, size);
+        TourHideMouse();
         TickPendingTryOnLook(selectedGearset);
         TickStageUndo(selectedGearset);
         RevertDyePreviewWhenClosed();
@@ -399,6 +405,16 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var stageAspect = size.X / Math.Max(1f, size.Y);
         _stageRenderer.SetStageAspectRatio(stageAspect);
         _stageLayers.Clear();
+
+        // the stage image fades in when it comes up with nothing held before it (first load, no "Loading" text)
+        _stageShownFor = _stageRenderer.IsLoadingModel && !_stageRenderer.IsHoldingTryOnFrame ? 0f : _stageShownFor + ImGui.GetIO().DeltaTime;
+
+        // Try On weapon rebuild: copy the last frame aside when it starts, cross-fade it away when the new one is up
+        var holding = _stageRenderer.IsHoldingTryOnFrame;
+        if (holding && !_wasHoldingFrame) _heldFrame = _fxaa.SnapshotOutput();
+        else if (!holding && _wasHoldingFrame) _heldFade = _heldFrame.IsNull ? 0f : HeldFadeSeconds;
+        else if (!holding && _heldFade > 0f) _heldFade = MathF.Max(0f, _heldFade - ImGui.GetIO().DeltaTime);
+        _wasHoldingFrame = holding;
 
         if (_stageRenderer.ExpectsSplitHeroColumn)
         {
@@ -421,19 +437,30 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     _config.EnableFxaa,
                     _config.FxaaPasses,
                     featherHorizontalEdges: true);
+                var appear = StageAppearColor();
                 if (heroW >= size.X - 1f)
-                    dl.AddImageRounded(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, 0xFFFFFFFF,
+                    dl.AddImageRounded(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, appear,
                         StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
                 else
-                    dl.AddImage(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1);
+                    dl.AddImage(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, appear);
                 _stageLayers.Add((texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
+                if (_heldFade > 0f && !_heldFrame.IsNull)
+                    DrawHeldStageFrame(dl, heroMin, heroMax, heroW >= size.X - 1f, _heldFade / HeldFadeSeconds);
+            }
+            else if (_stageRenderer.IsHoldingTryOnFrame && !_heldFrame.IsNull)
+            {
+                // stage rebuild: keep the last frame up instead of blinking (fades out over the new render); also while
+                // a job's own background is still being built (no hero slice yet)
+                var heroW = MathF.Min(size.X, size.Y * _stageRenderer.LayoutHeroAspect);
+                var heroMin = new Vector2(min.X + (size.X - heroW) * 0.5f, min.Y);
+                DrawHeldStageFrame(dl, heroMin, new Vector2(heroMin.X + heroW, max.Y), heroW >= size.X - 1f, 1f);
             }
             else
             {
                 var msg = string.IsNullOrWhiteSpace(_stageRenderer.StatusText)
                     ? Loc.T("Carregando modelo 3D...")
                     : _stageRenderer.StatusText;
-                if (!_stageRenderer.HoldingForPause) DrawCenteredMessage(dl, min, size, msg);
+                if (!_stageRenderer.HoldingForPause && !_stageRenderer.IsLoadingModel && !string.IsNullOrWhiteSpace(_stageRenderer.StatusText)) DrawCenteredMessage(dl, min, size, msg);
             }
         }
         else if (_stageRenderer.TryGetRenderTexture(out var rawTexId, out var texSize))
@@ -445,16 +472,22 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 _config.EnableFxaa,
                 _config.FxaaPasses,
                 featherHorizontalEdges: false);
-            dl.AddImageRounded(texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, 0xFFFFFFFF,
+            dl.AddImageRounded(texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, StageAppearColor(),
                 StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
             _stageLayers.Add((texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
+            if (_heldFade > 0f && !_heldFrame.IsNull)
+                DrawHeldStageFrame(dl, min, max, true, _heldFade / HeldFadeSeconds);
+        }
+        else if (_stageRenderer.IsHoldingTryOnFrame && !_heldFrame.IsNull)
+        {
+            DrawHeldStageFrame(dl, min, max, true, 1f);
         }
         else
         {
             var msg = string.IsNullOrWhiteSpace(_stageRenderer.StatusText)
                 ? Loc.T("Carregando modelo 3D...")
                 : _stageRenderer.StatusText;
-            if (!_stageRenderer.HoldingForPause) DrawCenteredMessage(dl, min, size, msg);
+            if (!_stageRenderer.HoldingForPause && !_stageRenderer.IsLoadingModel && !string.IsNullOrWhiteSpace(_stageRenderer.StatusText)) DrawCenteredMessage(dl, min, size, msg);
         }
 
         // full-screen panels (CLASSES): blur the stage itself, before the menu / HUD are drawn over it
@@ -463,6 +496,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // === LAYER 2: ATMOSPHERIC SCRIMS + BOKEH STARDUST ===
         var stageCenter = new Vector2(min.X + size.X * 0.50f, min.Y + size.Y * 0.44f);
         var gearRingR = MathF.Min(size.X * 0.27f, size.Y * 0.36f);
+        TourAnchor("stage", new Vector2(stageCenter.X - gearRingR * 0.66f, min.Y + size.Y * 0.06f),
+            new Vector2(stageCenter.X + gearRingR * 0.66f, max.Y - size.Y * 0.11f));
 
         _backdropRenderer.DrawForegroundAtmosphere(dl, min, max, _config);
 
@@ -509,7 +544,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (ImGui.IsItemHovered())
         {
             var wheel = ImGui.GetIO().MouseWheel;
-            if (MathF.Abs(wheel) > 0.001f)
+            var overNav = _navScrollRect is { } nr && ImGui.IsMouseHoveringRect(nr.Min, nr.Max, false);
+            if (MathF.Abs(wheel) > 0.001f && !overNav) // the wheel over a scrollable menu scrolls the menu
                 _stageRenderer.Zoom(-wheel * 0.28f);
             if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
                 _stageRenderer.ResetCamera();
@@ -573,7 +609,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // === LAYER 9: BOTTOM-LEFT CLOSE (✕) & BOTTOM-RIGHT STUDIO GEAR (⚙) CIRCLE BUTTONS ===
         DrawCornerCircleButtons(dl, min, max, uiScale);
         if (_inspect == null) DrawClassOverview(dl, min, size, uiScale);
-        if (_inspect == null && !_classOverviewOpen) DrawWelcomeTips(dl, min, size, uiScale);
+        if (_inspect == null && _backdropRenderer.LastItemLevelRect is { } ilvRect && _backdropRenderer.LastHudRightX > 0f)
+            TourAnchor("hud", new Vector2(_backdropRenderer.LastHudRightX - 340f * uiScale, min.Y + 16f * uiScale),
+                new Vector2(_backdropRenderer.LastHudRightX + 6f * uiScale, ilvRect.Max.Y + 4f * uiScale));
 
         // === LAYER 10: TOAST — only for things the screen doesn't already show (errors, saved file, copied text) ===
         // Small and quiet, just above the bottom pose bar, fading out.
@@ -602,9 +640,14 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         // === LAYER 12: the game's yes/no prompts open behind this window: mirror them on top ===
         DrawGamePromptMirror(min, size, uiScale);
+
+        // === LAYER 13: guided tour (first run / replay) over everything ===
+        TourRestoreMouse();
+        DrawTour(dl, min, max, uiScale);
         }
         finally
         {
+            TourRestoreMouse(); // never leave the mouse hidden for whatever draws after us
             baseFont.Dispose();
             ImGui.PopStyleVar();
         }
@@ -612,6 +655,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     private (Vector2 Min, Vector2 Max)? _jobsDrawerRect;
     private float _expTrackTop; // top of the EXP bar + label this frame; 0 when hidden (max level)
+    private int _navScroll;     // left menu rows scrolled away (only while the Jobs drawer covers its lower entries)
+    private (Vector2 Min, Vector2 Max)? _navScrollRect;
 
     /// <summary>
     /// Hide/show button for the HP/MP bars, in the mini toggle style of the gear-slot buttons: right of the bars, on
@@ -667,25 +712,65 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             (OverlayDrawer.Cleanup, Loc.T("LIMPEZA"), -1),
             (OverlayDrawer.Stats, "STATUS", -1),
             (OverlayDrawer.Profile, Loc.T("PERFIL"), -1),
+            .. (_inspectHistory.Count > 0 ? [(OverlayDrawer.InspectHistory, Loc.T("EXAMINADOS"), _inspectHistory.Count)] : Array.Empty<(OverlayDrawer, string, int)>()),
         ];
 
         var fontSize = MathF.Round(24f * uiScale);
         var rowStep = MathF.Round(26f * uiScale);
 
+        // The open Jobs drawer covers the lower entries: the mouse wheel over the menu scrolls them into the rows
+        // still visible above it (a small ▲ / ▼ shows there is more).
+        var visibleRows = items.Length;
+        if (_jobsOpen && _jobsDrawerRect is { } jd && jd.Min.Y > startPos.Y)
+            visibleRows = Math.Clamp((int)((jd.Min.Y - startPos.Y - 2f * uiScale) / rowStep), 1, items.Length);
+        var maxScroll = items.Length - visibleRows;
+        _navScrollRect = null;
+        if (maxScroll <= 0) _navScroll = 0;
+        else
+        {
+            var areaMin = startPos - new Vector2(8f * uiScale, 4f * uiScale);
+            var areaMax = startPos + new Vector2(240f * uiScale, visibleRows * rowStep);
+            _navScrollRect = (areaMin, areaMax);
+            var wheel = ImGui.GetIO().MouseWheel;
+            if (MathF.Abs(wheel) > 0.001f && _tourStep < 0 && ImGui.IsMouseHoveringRect(areaMin, areaMax, false))
+                _navScroll -= Math.Sign(wheel);
+            _navScroll = Math.Clamp(_navScroll, 0, maxScroll);
+            var arrowCol = ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.75f });
+            var ax = startPos.X - 14f * uiScale;
+            var tri = 3.5f * uiScale;
+            if (_navScroll > 0)
+            {
+                var c = new Vector2(ax, startPos.Y + fontSize * 0.5f);
+                dl.AddTriangleFilled(c + new Vector2(-tri, tri * 0.6f), c + new Vector2(tri, tri * 0.6f), c + new Vector2(0f, -tri * 0.8f), arrowCol);
+            }
+            if (_navScroll < maxScroll)
+            {
+                var c = new Vector2(ax, startPos.Y + (visibleRows - 1) * rowStep + fontSize * 0.5f);
+                dl.AddTriangleFilled(c + new Vector2(-tri, -tri * 0.6f), c + new Vector2(tri, -tri * 0.6f), c + new Vector2(0f, tri * 0.8f), arrowCol);
+            }
+        }
+
+        var navMaxW = 0f;
         using (_fonts.JupiterMenu.Push())
         {
             for (var i = 0; i < items.Length; i++)
             {
                 var (drawer, label, count) = items[i];
+                var row = i - _navScroll;
+                if (row < 0) continue; // scrolled out above
                 var active = drawer switch
                 {
                     OverlayDrawer.Jobs => _jobsOpen,
                     OverlayDrawer.ClassOverview => _classOverviewOpen,
                     OverlayDrawer.Wardrobe => _tryOnMode, // not a drawer: toggles the Try On mode on the stage
+                    OverlayDrawer.InspectHistory => ImGui.IsPopupOpen("##InspectHistoryPopup"),
                     _ => _activeDrawer == drawer,
                 };
-                var pos = startPos + new Vector2(0f, i * rowStep);
+                var pos = startPos + new Vector2(0f, row * rowStep);
                 var dim = new Vector2(MeasureTitleWithCount(label, count, fontSize), fontSize);
+                if (row < visibleRows) navMaxW = MathF.Max(navMaxW, dim.X);
+                if (drawer == OverlayDrawer.Wardrobe)
+                    TourAnchor("tryon", pos - new Vector2(6f * uiScale, 3f * uiScale), pos + new Vector2(dim.X + 14f * uiScale, fontSize + 3f * uiScale));
                 if (drawer == OverlayDrawer.Plates) _navGlamourCenterY = pos.Y + fontSize * 0.5f;
 
                 ImGui.SetCursorScreenPos(pos - new Vector2(4f * uiScale, 2f * uiScale));
@@ -694,7 +779,12 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 if (clicked)
                 {
-                    if (drawer == OverlayDrawer.Wardrobe)
+                    if (drawer == OverlayDrawer.InspectHistory)
+                    {
+                        ImGui.SetNextWindowPos(new Vector2(pos.X + dim.X + 34f * uiScale, pos.Y - 4f * uiScale));
+                        ImGui.OpenPopup("##InspectHistoryPopup");
+                    }
+                    else if (drawer == OverlayDrawer.Wardrobe)
                     {
                         if (_tryOnMode) ExitTryOnMode();
                         else EnterTryOnMode();
@@ -711,7 +801,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                         // another menu entry leaves Try On (only one of them is active at a time)
                         if (!active && _tryOnMode) ExitTryOnMode();
                         _classOverviewOpen = false;
-                        if (drawer == OverlayDrawer.Jobs) _jobsOpen = !_jobsOpen; // Jobs stays open beside the others
+                        if (drawer == OverlayDrawer.Jobs) { if (_jobsOpen) CloseJobsDrawer(); else _jobsOpen = true; } // Jobs stays open beside the others
                         else _activeDrawer = active ? OverlayDrawer.None : drawer;
                     }
                 }
@@ -749,6 +839,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     ImGui.ColorConvertFloat4ToU32(textCol), label, count, 0.38f);
             }
         }
+        TourAnchor("nav", startPos - new Vector2(8f * uiScale, 4f * uiScale),
+            startPos + new Vector2(navMaxW + 20f * uiScale, MathF.Min(items.Length, visibleRows) * rowStep));
+        DrawInspectHistoryPopup();
     }
 
     // Jupiter (the title font) has old-style figures: digits sink below the caps like lowercase letters. Counts next
@@ -929,6 +1022,57 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             DrawGearCareChips(dl, uiScale);
         }
+    }
+
+    private GearsetInfo? _shownGearset;
+    private DateTime _gearsetWaitSince;
+
+    /// <summary>
+    /// The gearset the slots and HUD show. On a switch to another job the previous one stays until that job's
+    /// background is up (at most 1.5 s), so gear and background change together; the character fades in after.
+    /// </summary>
+    private GearsetInfo? GearsetWithBackground(GearsetInfo? selected)
+    {
+        if (selected == null || _shownGearset == null || _shownGearset.ClassJobId == selected.ClassJobId)
+        {
+            _shownGearset = selected;
+            _gearsetWaitSince = default;
+            return selected;
+        }
+        if (_gearsetWaitSince == default) _gearsetWaitSince = DateTime.UtcNow;
+        var stageNotThereYet = _stageRenderer.ActiveClassJobId != selected.ClassJobId || _stageRenderer.BackgroundBuilding;
+        if (stageNotThereYet && DateTime.UtcNow - _gearsetWaitSince < TimeSpan.FromSeconds(1.5))
+            return _shownGearset;
+        _shownGearset = selected;
+        _gearsetWaitSince = default;
+        return selected;
+    }
+
+    private float _stageShownFor = 1f;
+    private const float StageAppearSeconds = 0.30f;
+
+    /// <summary>Tint for the stage image: fades in over <see cref="StageAppearSeconds"/> after a load without a held frame.</summary>
+    private uint StageAppearColor()
+    {
+        var a = Math.Clamp(_stageShownFor / StageAppearSeconds, 0f, 1f);
+        return ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, a * a * (3f - 2f * a)));
+    }
+
+    private ImTextureID _heldFrame = ImTextureID.Null;
+    private bool _wasHoldingFrame;
+    private float _heldFade;
+    private const float HeldFadeSeconds = 0.22f;
+
+    /// <summary>The frame copied before a Try On weapon rebuild, over the stage at <paramref name="alpha"/>.</summary>
+    private void DrawHeldStageFrame(ImDrawListPtr dl, Vector2 a, Vector2 b, bool rounded, float alpha)
+    {
+        var col = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, Math.Clamp(alpha, 0f, 1f)));
+        var uv = _stageRenderer.DisplayUv;
+        if (rounded)
+            dl.AddImageRounded(_heldFrame, a, b, uv.Uv0, uv.Uv1, col, StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+        else
+            dl.AddImage(_heldFrame, a, b, uv.Uv0, uv.Uv1, col);
+        if (alpha >= 0.999f) _stageLayers.Add((_heldFrame, a, b, uv.Uv0, uv.Uv1));
     }
 
     private void DrawFf80RadialGearArcs(
@@ -1171,6 +1315,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         SlotBisComparison? bisComp,
         float uiScale)
     {
+        TourAnchor("slot", capMin, capMin + capSize);
         var capMax = capMin + capSize;
         var midY = capMin.Y + capSize.Y * 0.5f;
         var isEquipped = gearset.IsEquipped;
@@ -1475,6 +1620,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         var sMin = new Vector2(MathF.Round(min.X + (size.X - stripW) * 0.5f), max.Y - stripH - MathF.Round(14f * Math.Min(uiScale, 1.2f)));
         var sMax = sMin + new Vector2(stripW, stripH);
+        TourAnchor("strip", sMin, sMax);
 
         // hide/show eye, like the HP/MP one: right of the strip; when hidden it only shows while the mouse is there
         {
@@ -1674,6 +1820,11 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // Bottom-Left: background gallery (🖼)
         DrawBackgroundGalleryCornerButton(dl, min, max, cScale, r);
         DrawLightingGalleryCornerButton(dl, min, max, cScale, r);
+        {
+            var bsz = CornerButtonSize(cScale);
+            var bc = new Vector2(min.X + 32f * cScale, max.Y - 30f * cScale);
+            TourAnchor("corners", new Vector2(bc.X - bsz * 0.5f, bc.Y - bsz - 8f * cScale - bsz * 0.5f), new Vector2(bc.X + bsz * 0.5f, bc.Y + bsz * 0.5f));
+        }
 
         // Bottom-Right: Studio / Settings Gear Circle (⚙)
         var gearC = new Vector2(max.X - 32f * cScale, max.Y - 30f * cScale);
@@ -1838,7 +1989,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var closeC = new Vector2(pos.X + availW - closeR, midY);
         if (DrawGlassIconButton(dl, "##drawerClose80", closeC, closeR * 2f, false, null, DrawCloseGlyph))
         {
-            if (_drawingDrawer == OverlayDrawer.Jobs) _jobsOpen = false;
+            if (_drawingDrawer == OverlayDrawer.Jobs) CloseJobsDrawer();
             else _activeDrawer = OverlayDrawer.None;
         }
 
@@ -2514,5 +2665,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _fxaa.Dispose();
         _iconCutouts.Dispose();
         _stageRenderer.Dispose();
+        _backdropRenderer.Dispose();
     }
 }

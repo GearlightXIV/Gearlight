@@ -149,11 +149,11 @@ public sealed partial class ArmoryWindow
             var padX = MathF.Round(16f * uiScale);
             var h = MathF.Round(ts.Y + 12f * uiScale);
             var w = MathF.Round(padX * 2f + chev + 8f * uiScale + ts.X);
-            // just above the EXP bar, or above the bottom buttons when there's no EXP bar (max level)
+            // just above the EXP bar; with no EXP bar (max level) at the same height, as if it were there (lower,
+            // just over the bottom buttons, it sat in the dark scrim and looked tucked away)
             var winBottom = winMin.Y + winSize.Y;
-            var pScale = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
-            var stripTop = winBottom - MathF.Round(30f * pScale) - MathF.Round(14f * Math.Min(uiScale, 1.2f));
-            var bottom = (_expTrackTop > 0f ? _expTrackTop : stripTop) - MathF.Round(10f * uiScale);
+            var expTop = winBottom - MathF.Round(72f * MathF.Min(uiScale, 1.18f)) - MathF.Round(20f * MathF.Min(uiScale, 1.2f));
+            var bottom = (_expTrackTop > 0f ? _expTrackTop : expTop) - MathF.Round(10f * uiScale);
             var pMin = new Vector2(MathF.Round(winMin.X + (winSize.X - w) * 0.5f), MathF.Round(bottom - h));
             var pMax = pMin + new Vector2(w, h);
 

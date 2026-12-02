@@ -8,21 +8,15 @@ using Dalamud.Plugin.Services;
 
 namespace Gearlight.Rendering;
 
-public sealed class StageBackdropRenderer
+public sealed class StageBackdropRenderer : IDisposable
 {
+    /// <summary>Per-particle random numbers (0..1, Phase 0..2π); each style turns them into its own motion and look.</summary>
     private struct Particle
     {
-        public float X;
-        public float Y;
-        public float SpeedY;
-        public float DriftAmp;
-        public float Phase;
-        public float Radius;
-        public float Alpha;
-        public bool IsBokeh;
+        public float X, Y, A, B, C, D, Phase;
     }
 
-    private readonly Particle[] _particles = new Particle[54];
+    private readonly Particle[] _particles = new Particle[220];
     private readonly ITextureProvider _textureProvider;
     private readonly FfFonts _fonts;
     private float _time;
@@ -34,17 +28,15 @@ public sealed class StageBackdropRenderer
         var rng = new Random(1337);
         for (var i = 0; i < _particles.Length; i++)
         {
-            var isBokeh = i % 4 == 0;
             _particles[i] = new Particle
             {
                 X = (float)rng.NextDouble(),
                 Y = (float)rng.NextDouble(),
-                SpeedY = (isBokeh ? 0.008f : 0.016f) + (float)rng.NextDouble() * 0.028f,
-                DriftAmp = 0.006f + (float)rng.NextDouble() * 0.018f,
+                A = (float)rng.NextDouble(),
+                B = (float)rng.NextDouble(),
+                C = (float)rng.NextDouble(),
+                D = (float)rng.NextDouble(),
                 Phase = (float)(rng.NextDouble() * Math.PI * 2.0),
-                Radius = isBokeh ? (3.2f + (float)rng.NextDouble() * 4.5f) : (1.1f + (float)rng.NextDouble() * 2.0f),
-                Alpha = isBokeh ? (0.14f + (float)rng.NextDouble() * 0.24f) : (0.28f + (float)rng.NextDouble() * 0.55f),
-                IsBokeh = isBokeh,
             };
         }
     }
@@ -93,6 +85,92 @@ public sealed class StageBackdropRenderer
         var top = ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.06f, 1.0f));
         var bot = ImGui.ColorConvertFloat4ToU32(new Vector4(0.02f, 0.03f, 0.05f, 1.0f));
         AddGradientRectRoundSafe(dl, min, max, top, top, bot, bot, min, max);
+    }
+
+    // Edge darkening as alpha (0..1) of black: top, bottom, left/right framing.
+    private const float ScrimTop = 0.64f, ScrimTopH = 0.19f, ScrimBottom = 0.78f, ScrimBottomH = 0.25f, ScrimSide = 0.42f, ScrimSideW = 0.20f;
+
+    private IDalamudTextureWrap? _scrimTex;
+    private (int W, int H) _scrimSize;
+    private Task<(int W, int H, byte[] Px)>? _scrimBuild;
+
+    /// <summary>
+    /// Darkens the window edges. Drawn as ImGui vertex gradients they had no dither, so over smooth backgrounds
+    /// (gradients, plain colours) the 8-bit output showed bands — and rectangles where the side and top/bottom
+    /// gradients overlap. So the combined scrim is a black texture with dithered alpha, built off-thread at the
+    /// window's pixel size; until it's ready (or after a resize) the plain gradients are drawn.
+    /// </summary>
+    private void DrawEdgeScrims(ImDrawListPtr dl, Vector2 min, Vector2 max)
+    {
+        var size = max - min;
+        var w = Math.Clamp((int)MathF.Round(size.X), 16, 8192);
+        var h = Math.Clamp((int)MathF.Round(size.Y), 16, 8192);
+
+        if (_scrimBuild is { IsCompleted: true } done)
+        {
+            _scrimBuild = null;
+            if (done.IsCompletedSuccessfully)
+            {
+                var (bw, bh, px) = done.Result;
+                try
+                {
+                    var tex = _textureProvider.CreateFromRaw(RawImageSpecification.Rgba32(bw, bh), px, "Gearlight_EdgeScrim");
+                    _scrimTex?.Dispose();
+                    _scrimTex = tex;
+                    _scrimSize = (bw, bh);
+                }
+                catch { /* keep the gradients */ }
+            }
+        }
+
+        var fits = _scrimTex != null && Math.Abs(_scrimSize.W - w) <= 2 && Math.Abs(_scrimSize.H - h) <= 2;
+        if (!fits && _scrimBuild == null)
+            _scrimBuild = Task.Run(() => (w, h, BuildScrimPixels(w, h)));
+
+        if (fits)
+        {
+            dl.AddImageRounded(_scrimTex!.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF, WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+            return;
+        }
+
+        uint A(float a) => ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, a));
+        var clear = A(0f);
+        AddGradientRectRoundSafe(dl, min, new Vector2(max.X, min.Y + size.Y * ScrimTopH), A(ScrimTop), A(ScrimTop), clear, clear, min, max);
+        AddGradientRectRoundSafe(dl, new Vector2(min.X, max.Y - size.Y * ScrimBottomH), max, clear, clear, A(ScrimBottom), A(ScrimBottom), min, max);
+        AddGradientRectRoundSafe(dl, min, new Vector2(min.X + size.X * ScrimSideW, max.Y), A(ScrimSide), clear, clear, A(ScrimSide), min, max);
+        AddGradientRectRoundSafe(dl, new Vector2(max.X - size.X * ScrimSideW, min.Y), max, clear, A(ScrimSide), A(ScrimSide), clear, min, max);
+    }
+
+    /// <summary>
+    /// Black RGBA with the four scrims composited into alpha (same result as drawing them on top of each other) plus
+    /// ±2 levels of triangular noise, enough to break the output into a fine dither on mid-bright backgrounds.
+    /// </summary>
+    private static byte[] BuildScrimPixels(int w, int h)
+    {
+        var px = new byte[w * h * 4];
+        var colKeep = new float[w];
+        for (var x = 0; x < w; x++)
+        {
+            var u = x / (float)(w - 1);
+            var left = Math.Max(0f, 1f - u / ScrimSideW) * ScrimSide;
+            var right = Math.Max(0f, 1f - (1f - u) / ScrimSideW) * ScrimSide;
+            colKeep[x] = (1f - left) * (1f - right);
+        }
+        for (var y = 0; y < h; y++)
+        {
+            var v = y / (float)(h - 1);
+            var top = Math.Max(0f, 1f - v / ScrimTopH) * ScrimTop;
+            var bottom = Math.Max(0f, 1f - (1f - v) / ScrimBottomH) * ScrimBottom;
+            var rowKeep = (1f - top) * (1f - bottom);
+            for (var x = 0; x < w; x++)
+            {
+                var a = (1f - rowKeep * colKeep[x]) * 255f;
+                var i = (y * w + x) * 4;
+                var noise = a > 0.5f ? TriNoise((uint)(y * w + x) ^ 0x9E3779B9u) * 2f : 0f;
+                px[i + 3] = (byte)Math.Clamp((int)MathF.Floor(a + 0.5f + noise), 0, 255);
+            }
+        }
+        return px;
     }
 
     /// <summary>
@@ -155,21 +233,10 @@ public sealed class StageBackdropRenderer
 
         dl.PushClipRect(min, max, true);
 
-        // Soft edge scrims (top, bottom, subtle side framing) so crisp FF 8.0 borderless text always pops cleanly!
-        var topScrim = ImGui.ColorConvertFloat4ToU32(new Vector4(0.02f, 0.03f, 0.05f, 0.64f));
-        var botScrim = ImGui.ColorConvertFloat4ToU32(new Vector4(0.02f, 0.03f, 0.05f, 0.78f));
-        var sideScrim = ImGui.ColorConvertFloat4ToU32(new Vector4(0.02f, 0.03f, 0.05f, 0.42f));
-        var clear = ImGui.ColorConvertFloat4ToU32(new Vector4(0.02f, 0.03f, 0.05f, 0.0f));
+        // Soft edge scrims (top, bottom, subtle side framing) so the borderless text always reads.
+        DrawEdgeScrims(dl, min, max);
 
-        AddGradientRectRoundSafe(dl, min, new Vector2(max.X, min.Y + size.Y * 0.19f), topScrim, topScrim, clear, clear, min, max);
-        AddGradientRectRoundSafe(dl, new Vector2(min.X, max.Y - size.Y * 0.25f), max, clear, clear, botScrim, botScrim, min, max);
-        AddGradientRectRoundSafe(dl, min, new Vector2(min.X + size.X * 0.20f, max.Y), sideScrim, clear, clear, sideScrim, min, max);
-        AddGradientRectRoundSafe(dl, new Vector2(max.X - size.X * 0.20f, min.Y), max, clear, sideScrim, sideScrim, clear, min, max);
-
-        if (config.AnimateParticles)
-        {
-            DrawStardustAndBokeh(dl, min, max, config.Theme);
-        }
+        DrawParticles(dl, min, max, config.GetEffectiveParticles(), config.Theme, config.ParticleDensity, 1f);
 
         // Crisp 1px burnished-gold outer window hairline
         dl.AddRect(min + new Vector2(0.5f, 0.5f), max - new Vector2(0.5f, 0.5f),
@@ -629,48 +696,428 @@ public sealed class StageBackdropRenderer
             col);
     }
 
-    private void DrawStardustAndBokeh(ImDrawListPtr dl, Vector2 min, Vector2 max, StageTheme theme)
+    // ---------- particles ----------
+
+    private static float Frac(float v) => v - MathF.Floor(v);
+    private static uint PCol(Vector3 c, float a) => ImGui.ColorConvertFloat4ToU32(new Vector4(c, Math.Clamp(a, 0f, 1f)));
+    private static Vector2 Rot(Vector2 v, float c, float s) => new(v.X * c - v.Y * s, v.X * s + v.Y * c);
+    private readonly Vector2[] _poly = new Vector2[16];
+
+    private IDalamudTextureWrap? _hazeStage, _hazeThumb;
+    private Vector2 _hazeStageSize;
+
+    /// <summary>
+    /// The embers' warm haze as a texture with the dither baked in: as a plain ImGui gradient it was only ~15 colour
+    /// levels over a dark background and showed as bands. The stage copy is built at the on-screen pixel size
+    /// (rebuilt when that changes noticeably) so the dither isn't smoothed away by stretching.
+    /// </summary>
+    private IDalamudTextureWrap? GetHeatHaze(Vector2 size, bool stage)
     {
-        var size = max - min;
-        var colBase = theme switch
+        if (!stage)
+            return _hazeThumb ??= BuildHeatHaze(256, 72);
+        var w = Math.Clamp((int)MathF.Round(size.X), 16, 4096);
+        var h = Math.Clamp((int)MathF.Round(size.Y), 16, 2048);
+        if (_hazeStage == null || MathF.Abs(_hazeStageSize.X - w) > 24f || MathF.Abs(_hazeStageSize.Y - h) > 12f)
         {
-            StageTheme.VoidAbyss => new Vector4(0.84f, 0.52f, 1.00f, 1f),
-            StageTheme.IshgardFrost => new Vector4(0.84f, 0.94f, 1.00f, 1f),
-            StageTheme.InfernoEmber => new Vector4(1.00f, 0.66f, 0.28f, 1f),
-            _ => new Vector4(1.00f, 0.96f, 0.84f, 1f),
-        };
+            _hazeStage?.Dispose();
+            _hazeStage = BuildHeatHaze(w, h);
+            _hazeStageSize = new Vector2(w, h);
+        }
+        return _hazeStage;
+    }
 
-        var fallDown = theme == StageTheme.IshgardFrost;
-
-        for (var i = 0; i < _particles.Length; i++)
+    private IDalamudTextureWrap? BuildHeatHaze(int w, int h)
+    {
+        const float maxAlpha = 16f; // in 0..255 levels at the very bottom
+        var px = new byte[w * h * 4];
+        for (var y = 0; y < h; y++)
         {
-            var p = _particles[i];
-            var yNorm = fallDown
-                ? (p.Y + _time * p.SpeedY) % 1.0f
-                : 1.0f - ((p.Y + _time * p.SpeedY) % 1.0f);
-
-            var xNorm = p.X + MathF.Sin(_time * 0.75f + p.Phase) * p.DriftAmp;
-            var pos = new Vector2(min.X + xNorm * size.X, min.Y + yNorm * size.Y);
-
-            var edgeFade = MathF.Sin(yNorm * MathF.PI);
-            var twinkle = 0.75f + 0.25f * MathF.Sin(_time * 2.2f + p.Phase);
-            var alpha = p.Alpha * edgeFade * twinkle;
-            if (alpha <= 0.02f) continue;
-
-            if (p.IsBokeh)
+            var v = y / (float)(h - 1);
+            var a = maxAlpha * v * v;
+            for (var x = 0; x < w; x++)
             {
-                dl.AddCircleFilled(pos, p.Radius * 1.9f,
-                    ImGui.ColorConvertFloat4ToU32(new Vector4(colBase.X, colBase.Y, colBase.Z, alpha * 0.14f)), 16);
-                dl.AddCircleFilled(pos, p.Radius,
-                    ImGui.ColorConvertFloat4ToU32(new Vector4(colBase.X, colBase.Y, colBase.Z, alpha * 0.32f)), 16);
-            }
-            else
-            {
-                dl.AddCircleFilled(pos, p.Radius * 2.1f,
-                    ImGui.ColorConvertFloat4ToU32(new Vector4(colBase.X, colBase.Y, colBase.Z, alpha * 0.18f)), 10);
-                dl.AddCircleFilled(pos, p.Radius,
-                    ImGui.ColorConvertFloat4ToU32(new Vector4(colBase.X, colBase.Y, colBase.Z, alpha * 0.82f)), 10);
+                var i = (y * w + x) * 4;
+                px[i] = 255; px[i + 1] = 92; px[i + 2] = 22;
+                px[i + 3] = (byte)Math.Clamp((int)MathF.Floor(a + 0.5f + TriNoise((uint)(y * w + x))), 0, 255);
             }
         }
+        try { return _textureProvider.CreateFromRaw(RawImageSpecification.Rgba32(w, h), px, "Gearlight_EmberHaze"); }
+        catch { return null; }
+    }
+
+    /// <summary>Triangular-distributed noise in (-1, 1) from an integer seed.</summary>
+    private static float TriNoise(uint seed)
+    {
+        static float Hash(uint v)
+        {
+            v ^= v >> 16; v *= 0x7feb352dU; v ^= v >> 15; v *= 0x846ca68bU; v ^= v >> 16;
+            return (v & 0xFFFFFF) / 16777216f;
+        }
+        return Hash(seed * 2u) + Hash(seed * 2u + 1u) - 1f;
+    }
+
+    public void Dispose()
+    {
+        _scrimTex?.Dispose();
+        _scrimTex = null;
+        _hazeStage?.Dispose();
+        _hazeThumb?.Dispose();
+        _hazeStage = _hazeThumb = null;
+    }
+
+    /// <summary>How many particles each style draws at 100% density.</summary>
+    private static int BaseParticleCount(ParticleStyle s) => s switch
+    {
+        ParticleStyle.Stardust => 54,
+        ParticleStyle.Snow => 80,
+        ParticleStyle.Embers => 75,
+        ParticleStyle.Petals => 30,
+        ParticleStyle.Fireflies => 26,
+        ParticleStyle.Rain => 110,
+        ParticleStyle.Crystals => 34,
+        ParticleStyle.Leaves => 22,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// Draws one particle style over <paramref name="min"/>..<paramref name="max"/> (the stage, or a gallery thumbnail
+    /// with a smaller <paramref name="scale"/>). Positions are functions of time, so nothing is simulated or stored.
+    /// </summary>
+    public void DrawParticles(ImDrawListPtr dl, Vector2 min, Vector2 max, ParticleStyle style, StageTheme theme, float density, float scale)
+    {
+        var count = Math.Min(_particles.Length, (int)MathF.Round(BaseParticleCount(style) * Math.Clamp(density, 0.25f, 2f)));
+        var size = max - min;
+        if (count <= 0 || size.X < 4f || size.Y < 4f) return;
+        var t = _time;
+
+        if (style == ParticleStyle.Embers)
+        {
+            // heat from below: a faint warm haze along the bottom that breathes slowly, where the embers come from
+            var hazeMin = new Vector2(min.X, MathF.Round(max.Y - size.Y * 0.28f));
+            var haze = GetHeatHaze(max - hazeMin, scale >= 1f);
+            if (haze != null)
+            {
+                var pulse = Math.Clamp((0.82f + 0.12f * MathF.Sin(t * 1.3f) + 0.06f * MathF.Sin(t * 3.7f + 1f)) * Math.Clamp(density, 0.6f, 1.2f), 0f, 1f);
+                dl.AddImageRounded(haze.Handle, hazeMin, max, Vector2.Zero, Vector2.One, PCol(Vector3.One, pulse),
+                    scale >= 1f ? WindowCornerRadius : 6f, ImDrawFlags.RoundCornersBottom);
+            }
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var p = _particles[i];
+            switch (style)
+            {
+                case ParticleStyle.Stardust: DrawStardust(dl, min, size, p, i, t, theme, scale); break;
+                case ParticleStyle.Snow: DrawSnow(dl, min, size, p, t, scale); break;
+                case ParticleStyle.Embers: DrawEmber(dl, min, size, p, t, scale); break;
+                case ParticleStyle.Petals: DrawPetal(dl, min, size, p, t, scale); break;
+                case ParticleStyle.Fireflies: DrawFirefly(dl, min, size, p, t, scale); break;
+                case ParticleStyle.Rain: DrawRaindrop(dl, min, size, p, t, scale); break;
+                case ParticleStyle.Crystals: DrawCrystal(dl, min, size, p, t, theme, scale); break;
+                case ParticleStyle.Leaves: DrawLeaf(dl, min, size, p, t, scale); break;
+            }
+        }
+    }
+
+    private static Vector3 ThemeTint(StageTheme theme) => theme switch
+    {
+        StageTheme.VoidAbyss => new Vector3(0.84f, 0.52f, 1.00f),
+        StageTheme.IshgardFrost => new Vector3(0.84f, 0.94f, 1.00f),
+        StageTheme.InfernoEmber => new Vector3(1.00f, 0.66f, 0.28f),
+        _ => new Vector3(1.00f, 0.96f, 0.84f),
+    };
+
+    /// <summary>The original look: drifting stardust plus soft bokeh discs, tinted by the background theme.</summary>
+    private static void DrawStardust(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, int i, float t, StageTheme theme, float scale)
+    {
+        var bokeh = i % 4 == 0;
+        var speed = (bokeh ? 0.008f : 0.016f) + p.A * 0.028f;
+        var drift = 0.006f + p.B * 0.018f;
+        var radius = (bokeh ? 3.2f + p.C * 4.5f : 1.1f + p.C * 2.0f) * scale;
+        var baseAlpha = bokeh ? 0.14f + p.D * 0.24f : 0.28f + p.D * 0.55f;
+        var col = ThemeTint(theme);
+
+        var yNorm = theme == StageTheme.IshgardFrost ? Frac(p.Y + t * speed) : 1f - Frac(p.Y + t * speed);
+        var xNorm = p.X + MathF.Sin(t * 0.75f + p.Phase) * drift;
+        var pos = new Vector2(min.X + xNorm * size.X, min.Y + yNorm * size.Y);
+        var alpha = baseAlpha * MathF.Sin(yNorm * MathF.PI) * (0.75f + 0.25f * MathF.Sin(t * 2.2f + p.Phase));
+        if (alpha <= 0.02f) return;
+
+        if (bokeh)
+        {
+            dl.AddCircleFilled(pos, radius * 1.9f, PCol(col, alpha * 0.14f), 16);
+            dl.AddCircleFilled(pos, radius, PCol(col, alpha * 0.32f), 16);
+        }
+        else
+        {
+            dl.AddCircleFilled(pos, radius * 2.1f, PCol(col, alpha * 0.18f), 10);
+            dl.AddCircleFilled(pos, radius, PCol(col, alpha * 0.82f), 10);
+        }
+    }
+
+    /// <summary>
+    /// Snow with parallax: far flakes are small soft specks, nearer ones are six-armed crystals (with side branches)
+    /// that turn slowly and tumble; near flakes are bigger, brighter and faster.
+    /// </summary>
+    private static void DrawSnow(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, float t, float scale)
+    {
+        var depth = p.C;
+        var speed = 0.018f + depth * 0.045f + p.A * 0.01f;
+        var yNorm = Frac(p.Y + t * speed);
+        var xNorm = Frac(p.X + t * 0.004f + MathF.Sin(t * (0.4f + p.B * 0.5f) + p.Phase) * (0.008f + depth * 0.02f));
+        var pos = new Vector2(min.X + xNorm * size.X, min.Y + yNorm * size.Y);
+        var alpha = (0.35f + depth * 0.5f) * (0.7f + p.D * 0.3f) * Math.Min(1f, MathF.Sin(yNorm * MathF.PI) * 3f);
+        if (alpha <= 0.02f) return;
+
+        var col = new Vector3(0.90f, 0.95f, 1.00f);
+        if (depth < 0.45f)
+        {
+            var r = (0.7f + depth * 1.6f) * scale;
+            dl.AddCircleFilled(pos, r * 1.8f, PCol(col, alpha * 0.12f), 10);
+            dl.AddCircleFilled(pos, r, PCol(col, alpha * 0.7f), 8);
+            return;
+        }
+
+        var len = (2.5f + depth * 5.5f) * scale;
+        var spin = t * (0.3f + p.B * 0.5f) * (p.D > 0.5f ? 1f : -1f) + p.Phase;
+        var tumble = 0.55f + 0.45f * MathF.Abs(MathF.Cos(t * (0.5f + p.A * 0.6f) + p.Phase)); // flake tilting in 3D
+        var thick = Math.Max(1f, len * 0.13f);
+        var c = PCol(col, alpha * 0.9f);
+        Vector2 Squash(Vector2 v) => new(v.X, v.Y * tumble);
+
+        dl.AddCircleFilled(pos, len * 1.1f, PCol(col, alpha * 0.08f), 16);
+        for (var a = 0; a < 6; a++)
+        {
+            var (sn, cs) = MathF.SinCos(spin + a * MathF.PI / 3f);
+            var dir = new Vector2(cs, sn);
+            dl.AddLine(pos, pos + Squash(dir * len), c, thick);
+            if (len < 4f) continue; // branches only where they're visible
+            var b = dir * (len * 0.55f);
+            foreach (var side in new[] { -1f, 1f })
+            {
+                var (bs, bc) = MathF.SinCos(spin + a * MathF.PI / 3f + side * MathF.PI / 3f);
+                dl.AddLine(pos + Squash(b), pos + Squash(b + new Vector2(bc, bs) * (len * 0.32f)), c, Math.Max(1f, thick * 0.8f));
+            }
+        }
+        dl.AddCircleFilled(pos, thick * 0.9f, PCol(Vector3.One, alpha), 8);
+    }
+
+    /// <summary>
+    /// Embers rising on the heat, two kinds: thin sparks (fast, with a tapered trail that follows the path they just
+    /// took — positions are functions of time, so the trail is the same spark sampled a moment earlier) and bigger
+    /// glowing flakes (slow, tumbling irregular shapes whose glow breathes). Each one burns out at its own height,
+    /// cooling from yellow to deep red and shrinking on the way.
+    /// </summary>
+    private void DrawEmber(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, float t, float scale)
+    {
+        var flake = p.C >= 0.68f;
+        var speed = flake ? 0.03f + p.A * 0.04f : 0.08f + p.A * 0.12f;
+        var swayAmp = flake ? 0.02f + p.B * 0.03f : 0.01f + p.B * 0.022f;
+        Vector2 At(float tt, out float yNorm, out int wrap)
+        {
+            var raw = p.Y + tt * speed;
+            wrap = (int)MathF.Floor(raw);
+            yNorm = 1f - (raw - wrap);
+            var x = p.X + MathF.Sin(tt * (1.1f + p.B * 1.4f) + p.Phase) * swayAmp
+                        + MathF.Sin(tt * (3.1f + p.C * 2f) + p.Phase * 1.7f) * 0.006f
+                        + MathF.Sin(tt * (7.3f + p.D * 3f) + p.Phase * 2.3f) * 0.0018f; // small jitter in the updraft
+            return new Vector2(min.X + Frac(x) * size.X, min.Y + yNorm * size.Y);
+        }
+
+        var head = At(t, out var y0, out var w0);
+        var deathY = 0.10f + p.D * 0.45f;                       // height where this one burns out
+        var life = (1f - y0) / (1f - deathY);                    // 0 = just born at the bottom, 1 = gone
+        if (life >= 1f) return;
+        var fade = Math.Clamp(life * 8f, 0f, 1f) * (1f - life * life * life);
+        var flicker = 0.62f + 0.38f * MathF.Sin(t * (7f + p.C * 7f) + p.Phase * 3f) * MathF.Sin(t * 2.3f + p.Phase);
+        var alpha = (0.6f + p.D * 0.4f) * fade * flicker;
+        if (alpha <= 0.02f) return;
+
+        var hot = Vector3.Lerp(new Vector3(1.00f, 0.62f, 0.18f), new Vector3(1.00f, 0.88f, 0.50f), p.B);
+        var cool = new Vector3(0.80f, 0.14f, 0.04f);
+        var heat = 1f - life;                                    // cools as it rises
+        var now = Vector3.Lerp(cool, hot, heat);
+
+        if (flake)
+        {
+            var r = (2.0f + p.B * 2.2f) * scale * (0.6f + 0.4f * heat);
+            var breathe = 0.5f + 0.5f * MathF.Sin(t * (2f + p.C * 3f) + p.Phase);
+            var spin = t * (0.6f + p.B) * (p.A > 0.5f ? 1f : -1f) + p.Phase;
+            var tumble = 0.35f + 0.65f * MathF.Abs(MathF.Cos(t * (0.9f + p.D) + p.Phase));
+            var (sn, cs) = MathF.SinCos(spin);
+            const int n = 6;
+            for (var k = 0; k < n; k++)
+            {
+                var th = MathF.Tau * k / n;
+                var rr = r * (0.65f + 0.5f * Frac(MathF.Sin(p.Phase * 12.9898f + k * 78.233f) * 43758.5f)); // jagged outline
+                var v = Rot(new Vector2(MathF.Cos(th) * rr, MathF.Sin(th) * rr), cs, sn);
+                _poly[k] = head + new Vector2(v.X, v.Y * tumble);
+            }
+            dl.AddCircleFilled(head, r * 2.6f, PCol(now, alpha * (0.06f + 0.10f * breathe)), 14);
+            dl.AddConvexPolyFilled(ref _poly[0], n, PCol(Vector3.Lerp(cool * 0.6f, now, 0.4f + 0.6f * breathe), alpha * 0.95f));
+            dl.AddPolyline(ref _poly[0], n, PCol(Vector3.Lerp(now, Vector3.One, 0.25f), alpha * (0.5f + 0.5f * breathe)), ImDrawFlags.Closed, 1f);
+            return;
+        }
+
+        var w = (0.7f + p.B * 0.9f) * scale * (0.5f + 0.5f * heat);
+        const int samples = 10;
+        var prev = head;
+        for (var k = 1; k <= samples; k++)
+        {
+            var cur = At(t - k * 0.022f, out _, out var wk);
+            if (wk != w0 || Vector2.DistanceSquared(cur, prev) > size.X * size.X * 0.01f) break; // wrapped around
+            var f = 1f - (k - 0.5f) / samples;
+            var segCol = Vector3.Lerp(cool, now, f);
+            dl.AddLine(prev, cur, PCol(segCol, alpha * f * 0.18f), Math.Max(1f, w * 4f * f));   // glow
+            dl.AddLine(prev, cur, PCol(segCol, alpha * f * f * 0.9f), Math.Max(1f, w * 1.3f * f)); // core
+            prev = cur;
+        }
+        dl.AddCircleFilled(head, w * 3.2f, PCol(now, alpha * 0.18f), 12);
+        dl.AddCircleFilled(head, Math.Max(1f, w), PCol(Vector3.Lerp(now, Vector3.One, 0.55f), alpha), 8);
+    }
+
+    /// <summary>Cherry petals drifting down with the wind, spinning and flipping.</summary>
+    private void DrawPetal(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, float t, float scale)
+    {
+        var speed = 0.02f + p.A * 0.025f;
+        var yNorm = Frac(p.Y + t * speed);
+        var xNorm = Frac(p.X + t * (0.012f + p.B * 0.01f) + MathF.Sin(t * (0.6f + p.B * 0.6f) + p.Phase) * 0.03f);
+        var pos = new Vector2(min.X + xNorm * size.X, min.Y + yNorm * size.Y);
+        var alpha = (0.55f + p.A * 0.35f) * Math.Min(1f, MathF.Sin(yNorm * MathF.PI) * 3f);
+        if (alpha <= 0.02f) return;
+
+        var r = (3.5f + p.C * 3f) * scale;
+        var flip = 0.25f + 0.75f * MathF.Abs(MathF.Cos(t * (1.3f + p.C) + p.Phase * 2f)); // turning over in 3D
+        var angle = t * (0.8f + p.C * 1.6f) * (p.D > 0.5f ? 1f : -1f) + p.Phase;
+        var (sn, cs) = MathF.SinCos(angle);
+        const int n = 12;
+        for (var k = 0; k < n; k++)
+        {
+            var th = MathF.Tau * k / n;
+            var ct = MathF.Cos(th);
+            var rr = r * (1f - 0.22f * Math.Max(0f, ct)); // a bit narrower towards the tip
+            _poly[k] = pos + Rot(new Vector2(ct * rr, MathF.Sin(th) * rr * 0.62f * flip), cs, sn);
+        }
+        var col = Vector3.Lerp(new Vector3(1.00f, 0.70f, 0.80f), new Vector3(1.00f, 0.88f, 0.92f), p.D);
+        dl.AddConvexPolyFilled(ref _poly[0], n, PCol(col, alpha * (0.6f + 0.4f * flip)));
+        dl.AddCircleFilled(pos + Rot(new Vector2(-r * 0.25f, 0f), cs, sn), r * 0.28f * flip, PCol(Vector3.One, alpha * 0.25f), 8);
+    }
+
+    /// <summary>Fireflies wandering in the lower part of the scene, slowly lighting up and going dark.</summary>
+    private static void DrawFirefly(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, float t, float scale)
+    {
+        var xNorm = Frac(p.X + MathF.Sin(t * (0.11f + p.A * 0.12f) + p.Phase) * 0.05f
+                         + MathF.Sin(t * (0.37f + p.B * 0.2f) + p.Phase * 1.9f) * 0.02f);
+        var yNorm = 0.28f + p.Y * 0.66f + MathF.Cos(t * (0.09f + p.B * 0.1f) + p.Phase * 1.3f) * 0.04f
+                    + MathF.Sin(t * (0.31f + p.A * 0.2f) + p.Phase) * 0.015f;
+        var pos = new Vector2(min.X + xNorm * size.X, min.Y + yNorm * size.Y);
+        var pulse = Math.Max(0f, MathF.Sin(t * (0.5f + p.C * 0.7f) + p.Phase));
+        var alpha = (0.12f + 0.88f * pulse * pulse) * (0.6f + p.D * 0.4f);
+        if (alpha <= 0.02f) return;
+
+        var r = (1.3f + p.D * 1.2f) * scale;
+        var col = new Vector3(0.86f, 1.00f, 0.48f);
+        dl.AddCircleFilled(pos, r * 6.0f, PCol(col, alpha * 0.06f), 16);
+        dl.AddCircleFilled(pos, r * 3.0f, PCol(col, alpha * 0.16f), 12);
+        dl.AddCircleFilled(pos, r * 1.5f, PCol(col, alpha * 0.45f), 10);
+        dl.AddCircleFilled(pos, r, PCol(new Vector3(1.00f, 1.00f, 0.80f), alpha * 0.95f), 8);
+    }
+
+    /// <summary>Thin slanted rain streaks; far drops are fainter.</summary>
+    private static void DrawRaindrop(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, float t, float scale)
+    {
+        const float slant = 0.18f;
+        var speed = 0.9f + p.A * 0.7f;
+        var yNorm = Frac(p.Y + t * speed);
+        var pos = new Vector2(min.X + (p.X * 1.25f - 0.2f) * size.X + yNorm * size.Y * slant, min.Y + yNorm * size.Y);
+        var alpha = (0.12f + p.C * 0.28f) * (0.7f + p.D * 0.3f);
+        var len = (14f + p.C * 22f) * scale;
+        var dir = Vector2.Normalize(new Vector2(slant, 1f));
+        dl.AddLine(pos - dir * len, pos, PCol(new Vector3(0.74f, 0.84f, 1.00f), alpha), p.C > 0.7f ? 1.5f : 1f);
+    }
+
+    /// <summary>Aether crystal shards rising and turning, flashing when a facet faces the camera.</summary>
+    private void DrawCrystal(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, float t, StageTheme theme, float scale)
+    {
+        var speed = 0.012f + p.A * 0.022f;
+        var yNorm = 1f - Frac(p.Y + t * speed);
+        var xNorm = Frac(p.X + MathF.Sin(t * (0.5f + p.B * 0.4f) + p.Phase) * 0.015f);
+        var pos = new Vector2(min.X + xNorm * size.X, min.Y + yNorm * size.Y);
+        var alpha = (0.45f + p.D * 0.4f) * Math.Min(1f, MathF.Sin(yNorm * MathF.PI) * 2f);
+        if (alpha <= 0.02f) return;
+
+        var col = theme switch
+        {
+            StageTheme.VoidAbyss => new Vector3(0.80f, 0.55f, 1.00f),
+            StageTheme.InfernoEmber => new Vector3(1.00f, 0.65f, 0.35f),
+            StageTheme.IshgardFrost => new Vector3(0.75f, 0.92f, 1.00f),
+            _ => new Vector3(0.55f, 0.88f, 1.00f),
+        };
+        var turn = MathF.Abs(MathF.Cos(t * (0.7f + p.C * 1.2f) + p.Phase)); // spinning around its long axis
+        var flash = MathF.Pow(turn, 8f);
+        var h = (4f + p.C * 6f) * scale;
+        var w = h * 0.5f * (0.15f + 0.85f * turn);
+        var (sn, cs) = MathF.SinCos(MathF.Sin(t * 0.4f + p.Phase) * 0.35f);
+
+        var top = pos + Rot(new Vector2(0f, -h), cs, sn);
+        var right = pos + Rot(new Vector2(w, -h * 0.15f), cs, sn);
+        var bottom = pos + Rot(new Vector2(0f, h * 0.7f), cs, sn);
+        var left = pos + Rot(new Vector2(-w, -h * 0.15f), cs, sn);
+
+        dl.AddCircleFilled(pos, h * 1.4f, PCol(col, alpha * (0.06f + 0.16f * flash)), 16);
+        _poly[0] = top; _poly[1] = bottom; _poly[2] = left;
+        dl.AddConvexPolyFilled(ref _poly[0], 3, PCol(col * 0.75f, alpha * 0.6f));
+        _poly[0] = top; _poly[1] = right; _poly[2] = bottom;
+        dl.AddConvexPolyFilled(ref _poly[0], 3, PCol(Vector3.Lerp(col, Vector3.One, 0.4f), alpha * 0.7f));
+        _poly[0] = top; _poly[1] = right; _poly[2] = bottom; _poly[3] = left;
+        dl.AddPolyline(ref _poly[0], 4, PCol(Vector3.Lerp(col, Vector3.One, 0.6f), alpha * 0.8f), ImDrawFlags.Closed, 1f);
+        if (flash > 0.3f)
+        {
+            var len = h * 1.6f * flash;
+            var fc = PCol(Vector3.One, alpha * flash);
+            dl.AddLine(pos - new Vector2(len, 0f), pos + new Vector2(len, 0f), fc, 1f);
+            dl.AddLine(pos - new Vector2(0f, len), pos + new Vector2(0f, len), fc, 1f);
+        }
+    }
+
+    private static readonly Vector3[] LeafColors =
+    [
+        new(0.85f, 0.45f, 0.15f),
+        new(0.90f, 0.66f, 0.20f),
+        new(0.70f, 0.25f, 0.12f),
+        new(0.62f, 0.55f, 0.20f),
+    ];
+
+    /// <summary>Autumn leaves falling in a zig-zag, rocking from side to side.</summary>
+    private void DrawLeaf(ImDrawListPtr dl, Vector2 min, Vector2 size, Particle p, float t, float scale)
+    {
+        var speed = 0.022f + p.A * 0.02f;
+        var yNorm = Frac(p.Y + t * speed);
+        var sway = MathF.Sin(t * (0.9f + p.B * 0.6f) + p.Phase);
+        var xNorm = Frac(p.X + sway * 0.035f + t * 0.006f);
+        var pos = new Vector2(min.X + xNorm * size.X, min.Y + yNorm * size.Y);
+        var alpha = (0.6f + p.A * 0.35f) * Math.Min(1f, MathF.Sin(yNorm * MathF.PI) * 3f);
+        if (alpha <= 0.02f) return;
+
+        var r = (5f + p.C * 4f) * scale;
+        var flip = 0.3f + 0.7f * MathF.Abs(MathF.Cos(t * (0.7f + p.C) + p.Phase));
+        var (sn, cs) = MathF.SinCos(sway * 0.9f + p.Phase + (p.C - 0.5f) * 0.6f);
+        var len = r * 1.4f;
+        var half = r * 0.55f * flip;
+        const int side = 7;
+        for (var k = 0; k < side; k++) // upper edge, tip to tip
+        {
+            var u = -1f + 2f * k / (side - 1);
+            _poly[k] = pos + Rot(new Vector2(u * len, -half * (1f - u * u)), cs, sn);
+        }
+        for (var k = 1; k < side - 1; k++) // lower edge, back
+        {
+            var u = 1f - 2f * k / (side - 1);
+            _poly[side - 1 + k] = pos + Rot(new Vector2(u * len, half * (1f - u * u)), cs, sn);
+        }
+        var col = LeafColors[(int)(p.D * LeafColors.Length) % LeafColors.Length];
+        dl.AddConvexPolyFilled(ref _poly[0], side * 2 - 2, PCol(col * (0.75f + 0.25f * flip), alpha));
+        dl.AddLine(pos + Rot(new Vector2(-len, 0f), cs, sn), pos + Rot(new Vector2(len * 1.2f, 0f), cs, sn), PCol(col * 0.55f, alpha * 0.8f), 1f);
     }
 }

@@ -64,7 +64,8 @@ public sealed record GearSlotInfo(
     bool IsMissing);
 
 public sealed record MateriaInfo(string Name, string StatName, int Value, bool IsOvermeld, uint ItemId = 0, uint BaseParamId = 0);
-public sealed record StatLine(string Name, int Value);
+/// <summary>One stat of a piece; Id = BaseParam row (0 when unknown).</summary>
+public sealed record StatLine(string Name, int Value, uint Id = 0);
 
 public sealed record StainOption(byte Id, string Name, Vector4 Color, byte Shade, byte SubOrder);
 
@@ -541,6 +542,10 @@ public sealed class GameDataService
     /// Portrait pose (BannerTimeline, type 11 = emote) that plays this emote, or 0. Most body emotes have one (224 of
     /// 268); played through SetPose the portrait system loops them natively, without fighting the emote controller.
     /// </summary>
+    /// <summary>Emote that draws the weapon (Emote sheet flag): the stage must have it drawn or it gets re-sheathed mid-loop.</summary>
+    public bool EmoteDrawsWeapon(uint emoteId)
+        => _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Emote>()?.GetRowOrDefault(emoteId)?.DrawsWeapon ?? false;
+
     public ushort GetBannerPoseForEmote(uint emoteId)
     {
         if (_bannerPoseByEmote == null)
@@ -1275,7 +1280,12 @@ public sealed class GameDataService
         {
             var module = RaptureGearsetModule.Instance();
             if (module == null || !module->IsValidGearset(gearsetId)) return false;
-            return module->UpdateGearset(gearsetId) == 0;
+            // The return value isn't documented (0 for gearset 0, so "== 0" only ever worked there): check the
+            // result instead — the saved gearset now matches what is worn.
+            var ret = module->UpdateGearset(gearsetId);
+            var left = GetUnsavedGearsetChanges(gearsetId).ChangedSlots;
+            _log.Information($"[Gearlight] Gearset {gearsetId} salvo (retorno {ret}, peças ainda diferentes: {left}).");
+            return left == 0;
         }
         catch (Exception ex)
         {
@@ -1563,7 +1573,7 @@ public sealed class GameDataService
                 if (val == 0) continue;
                 var bpName = it.BaseParam[i].ValueNullable?.Name.ExtractText();
                 if (!string.IsNullOrWhiteSpace(bpName))
-                    stats.Add(new StatLine(bpName, val));
+                    stats.Add(new StatLine(bpName, val, it.BaseParam[i].RowId));
             }
 
             if (isHq)
@@ -1579,7 +1589,7 @@ public sealed class GameDataService
                     if (existingIdx >= 0)
                         stats[existingIdx] = stats[existingIdx] with { Value = stats[existingIdx].Value + bonus };
                     else
-                        stats.Add(new StatLine(bpName, bonus));
+                        stats.Add(new StatLine(bpName, bonus, it.BaseParamSpecial[i].RowId));
                 }
             }
         }

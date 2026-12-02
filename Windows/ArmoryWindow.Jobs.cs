@@ -72,6 +72,21 @@ public sealed partial class ArmoryWindow
         return all[0];
     }
 
+    /// <summary>
+    /// Closes the Jobs drawer. A job only previewed there (not equipped) goes away with it: the stage and HUD go
+    /// back to what the character wears.
+    /// </summary>
+    private void CloseJobsDrawer()
+    {
+        _jobsOpen = false;
+        if (_inspect != null || _tryOnMode) return;
+        var equipped = _gearsets.FirstOrDefault(g => g.IsEquipped);
+        if (equipped == null || equipped.Id == _selectedGearsetId) return;
+        _selectedGearsetId = equipped.Id;
+        _replayPreviewAfterPlates = -1;
+        _stageRenderer.LoadLocalPlayer();
+    }
+
     private void SelectGearset(GearsetInfo gs)
     {
         _selectedGearsetId = gs.Id;
@@ -103,6 +118,93 @@ public sealed partial class ArmoryWindow
                    ?? _textureProvider.TryGetIcon(gs.JobIconId);
         if (icon != null)
             dl.AddImage(icon.Handle, c - new Vector2(size * 0.5f), c + new Vector2(size * 0.5f));
+    }
+
+    /// <summary>
+    /// "Equip" on the job card, in the job's colour: a glass bar tinted by the job, "EQUIP" + the job abbreviation
+    /// centred, a gold frame that glows on hover with a light sweep, and a ▶ on the right. (No emblem: the card
+    /// already shows the big one.)
+    /// </summary>
+    private bool DrawJobEquipButton(string id, GearsetInfo gs, Vector2 size, float s)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var min = ImGui.GetCursorScreenPos();
+        var clicked = ImGui.InvisibleButton(id, size);
+        var hov = ImGui.IsItemHovered();
+        var held = ImGui.IsItemActive();
+        var max = min + size;
+        var r = MathF.Round(size.Y * 0.5f);
+        var jobCol = GameDataService.GetJobColor(gs.ClassJobId, gs.Role);
+        var t = (float)ImGui.GetTime();
+        uint C(Vector4 v) => ImGui.ColorConvertFloat4ToU32(v);
+
+        // outer glow (hover pulses)
+        if (hov)
+        {
+            var pulse = 0.5f + 0.5f * MathF.Sin(t * 4f);
+            for (var i = 3; i >= 1; i--)
+            {
+                var g = (i * 2f + pulse * 1.5f) * s;
+                dl.AddRectFilled(min - new Vector2(g), max + new Vector2(g), C(ColGold with { W = 0.035f + 0.03f * pulse }), r + g);
+            }
+        }
+
+        // body: dark glass, then the job colour from the left fading out, and a soft top highlight
+        var press = held ? 0.75f : 1f;
+        dl.AddRectFilled(min, max, C(new Vector4(0.04f, 0.045f, 0.065f, 0.92f)), r);
+        var tintL = C(new Vector4(jobCol.X * 0.62f * press, jobCol.Y * 0.62f * press, jobCol.Z * 0.62f * press, hov ? 0.85f : 0.70f));
+        var tintR = C(new Vector4(jobCol.X * 0.20f, jobCol.Y * 0.20f, jobCol.Z * 0.20f, 0.0f));
+        dl.PushClipRect(min, max, true);
+        // gradients can't be rounded: the straight middle takes the gradient, the left cap is a solid half-round
+        // of its starting colour (the right end has faded out already)
+        dl.AddRectFilledMultiColor(new Vector2(min.X + r, min.Y), new Vector2(max.X - r, max.Y), tintL, tintR, tintR, tintL);
+        dl.AddRectFilled(min, new Vector2(min.X + r, max.Y), tintL, r, ImDrawFlags.RoundCornersLeft);
+        dl.AddRectFilled(new Vector2(min.X + 2f, min.Y + 2f), new Vector2(max.X - 2f, min.Y + size.Y * 0.45f),
+            C(new Vector4(1f, 1f, 1f, hov ? 0.10f : 0.06f)), r - 2f, ImDrawFlags.RoundCornersTop);
+        if (hov)
+        {
+            // light sweep across the bar
+            var sweep = (t * 0.9f % 1.6f) / 1.6f;
+            var sx = min.X - size.Y + (size.X + size.Y * 2f) * sweep;
+            var w = size.Y * 0.9f;
+            dl.AddQuadFilled(new Vector2(sx, max.Y), new Vector2(sx + w * 0.45f, max.Y), new Vector2(sx + w * 0.45f + size.Y * 0.6f, min.Y),
+                new Vector2(sx + size.Y * 0.6f, min.Y), C(new Vector4(1f, 0.96f, 0.85f, 0.13f)));
+        }
+        dl.PopClipRect();
+        dl.AddRect(min, max, C(ColGold with { W = hov ? 0.95f : 0.62f }), r, ImDrawFlags.None, (hov ? 1.5f : 1.1f) * s);
+
+
+        // "EQUIP  SGE", the abbreviation brighter and in the job colour
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var verb = Loc.T("EQUIPAR").ToUpperInvariant();
+            var abbr = gs.JobAbbreviation.ToUpperInvariant();
+            var gap = MathF.Round(7f * s);
+            var vs = ImGui.CalcTextSize(verb);
+            var abs = ImGui.CalcTextSize(abbr);
+            var textW = vs.X + gap + abs.X;
+            var left = min.X + r + 4f * s;
+            var right = max.X - r - 12f * s;
+            var x = MathF.Round(left + MathF.Max(0f, (right - left - textW) * 0.5f));
+            var y = MathF.Round((min.Y + max.Y - vs.Y) * 0.5f);
+            StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(x, y), ImGui.GetFontSize(),
+                C(hov ? new Vector4(1f, 0.97f, 0.88f, 1f) : new Vector4(1f, 0.90f, 0.62f, 1f)), verb, 0.55f);
+            StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(x + vs.X + gap, y), ImGui.GetFontSize(),
+                C(Vector4.Lerp(new Vector4(1f, 1f, 1f, 1f), jobCol, 0.45f)), abbr, 0.55f);
+        }
+
+        // ▶ on the right, nudged forward on hover
+        var tri = MathF.Round(5f * s);
+        var tc = new Vector2(max.X - r - 2f * s + (hov ? 2f * s : 0f), (min.Y + max.Y) * 0.5f);
+        dl.AddTriangleFilled(tc + new Vector2(-tri * 0.6f, -tri), tc + new Vector2(-tri * 0.6f, tri), tc + new Vector2(tri * 0.8f, 0f),
+            C(ColGold with { W = hov ? 1f : 0.8f }));
+
+        if (hov)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            ImGui.SetTooltip(Loc.T("Equipar o gearset '{0}'", gs.Name));
+        }
+        return clicked;
     }
 
     private static void DrawJobGradient(ImDrawListPtr dl, Vector2 min, Vector2 max, Vector4 jobCol, float strength)
@@ -182,7 +284,7 @@ public sealed partial class ArmoryWindow
         var sub = GearsetSubtitle(gs);
         AddTextFit(dl, new Vector2(MathF.Round(tx), MathF.Round(ty)), ImGui.ColorConvertFloat4ToU32(gs.IsEquipped ? ColGold : ColGoldMuted), sub, textW - plateW);
 
-        var btnH = MathF.Round(24f * dScale);
+        var btnH = MathF.Round((gs.IsEquipped || gs.Id == GameDataService.NoGearsetId ? 24f : 28f) * dScale);
         ImGui.SetCursorScreenPos(new Vector2(tx, max.Y - btnH - 10f * dScale));
         var btnW = max.X - tx - 10f * dScale;
         if (gs.Id == GameDataService.NoGearsetId)
@@ -198,7 +300,7 @@ public sealed partial class ArmoryWindow
                 RefreshData();
             }
         }
-        else if (DrawFf80ActionButton("##EquipGsBtn", Loc.T("EQUIPAR: {0}", gs.JobAbbreviation), new Vector2(btnW, btnH), primaryGold: true, dScale))
+        else if (DrawJobEquipButton("##EquipGsBtn", gs, new Vector2(btnW, MathF.Round(28f * dScale)), dScale))
         {
             EquipAndSelect(gs);
         }

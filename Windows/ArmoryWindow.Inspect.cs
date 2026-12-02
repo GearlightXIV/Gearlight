@@ -19,6 +19,7 @@ public sealed partial class ArmoryWindow
     /// <summary>Called by the plugin when the game's Examine data has been captured.</summary>
     public void ShowInspect(InspectSnapshot snapshot)
     {
+        RememberInspect(snapshot);
         _inspect = snapshot;
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
@@ -91,6 +92,24 @@ public sealed partial class ArmoryWindow
             StartCopyInspectGlamour(ins);
             return;
         }
+
+        // "copy as text": a quiet link beside the button
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var label = Loc.T("Copiar lista").ToUpperInvariant();
+            var ts = ImGui.CalcTextSize(label);
+            var lp = new Vector2(MathF.Round(x + copyW + 12f * s), MathF.Round(y + (copyH - ts.Y) * 0.5f));
+            ImGui.SetCursorScreenPos(lp - new Vector2(2f, 2f));
+            var clicked = ImGui.InvisibleButton("##InspectCopyText", ts + new Vector2(4f, 4f));
+            var hov = ImGui.IsItemHovered();
+            dl.AddText(lp, ImGui.ColorConvertFloat4ToU32(hov ? ColGold : ColIvory with { W = 0.75f }), label);
+            if (hov)
+            {
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                ImGui.SetTooltip(Loc.T("Copia as peças e tinturas de {0} como texto, para colar no Discord.", ins.Name));
+            }
+            if (clicked) CopyGlamourText(ins.Name, InspectPieces(ins));
+        }
         y += copyH + 10f * s;
 
         // Name, job, level, item level and FC are on the right-hand HUD; the search comment goes right under them,
@@ -121,6 +140,68 @@ public sealed partial class ArmoryWindow
     }
 
     private const int MaxCommentLines = 3;
+
+    // ---------- examined this session ----------
+
+    private const int InspectHistoryMax = 10;
+    private readonly List<(InspectSnapshot Snap, DateTime At)> _inspectHistory = [];
+
+    /// <summary>Keeps the last players examined this session (newest first, one entry per player).</summary>
+    private void RememberInspect(InspectSnapshot snap)
+    {
+        _inspectHistory.RemoveAll(h => h.Snap.Name == snap.Name && h.Snap.World == snap.World);
+        _inspectHistory.Insert(0, (snap, DateTime.Now));
+        if (_inspectHistory.Count > InspectHistoryMax) _inspectHistory.RemoveRange(InspectHistoryMax, _inspectHistory.Count - InspectHistoryMax);
+    }
+
+    /// <summary>
+    /// Reopens an examined player from the history, even after they left: the stage rebuilds them from the saved
+    /// look and gear (without their mods — those only show while the game's own Examine of them is open).
+    /// </summary>
+    private void ReopenInspect(InspectSnapshot snap)
+    {
+        if (_inspect != null && !ReferenceEquals(_inspect, snap))
+        {
+            // the game's hidden Examine window belongs to the player shown now: close it first
+            _stageRenderer.RestoreGameInspectBackground();
+            CloseGameInspectWindow?.Invoke();
+        }
+        if (_tryOnMode) ExitTryOnMode();
+        _classOverviewOpen = false;
+        ShowInspect(snap);
+    }
+
+    private void DrawInspectHistoryPopup()
+    {
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
+        if (!ImGui.BeginPopup("##InspectHistoryPopup"))
+        {
+            ImGui.PopStyleVar();
+            ImGui.PopStyleColor(2);
+            return;
+        }
+        using (_fonts.MiedingerSmall.Push())
+            ImGui.TextColored(ColGold, Loc.T("Examinados nesta sessão").ToUpperInvariant());
+        ImGui.Separator();
+        InspectSnapshot? open = null;
+        var w = MathF.Round(330f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
+        foreach (var (snap, at) in _inspectHistory)
+        {
+            var gs = snap.Gearset;
+            var line = $"{snap.Name}  ·  {gs.JobAbbreviation} {gs.JobLevel}  ·  ILV {gs.ItemLevel}";
+            var current = _inspect != null && ReferenceEquals(_inspect, snap);
+            if (ImGui.Selectable($"{line}##insph{snap.Name}{snap.World}", current, ImGuiSelectableFlags.None, new Vector2(w, 0f)) && !current)
+                open = snap;
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.T("{0} ({1}) · examinado às {2}. Clique para abrir de novo.", snap.Name, snap.World, at.ToString("HH:mm")));
+        }
+        ImGui.EndPopup();
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor(2);
+        if (open != null) ReopenInspect(open);
+    }
 
     /// <summary>Bottom of the inspect search comment this frame (0 = none); the gear slots start below it.</summary>
     private float _inspectCommentBottom;
@@ -163,6 +244,16 @@ public sealed partial class ArmoryWindow
 
     private void StartCopyInspectGlamour(InspectSnapshot ins)
     {
+        _pendingTryOnLook = new WardrobeLook { Name = ins.Name, Pieces = InspectPieces(ins) };
+        _wardrobeLookName = ins.Name;
+        _tryOnReturnInspect = ins;
+        ExitInspect(keepGameWindow: true);
+        EnterTryOnMode();
+    }
+
+    /// <summary>The inspected player's look as Try On pieces (glamour shown, dyes; empty armor slots cleared).</summary>
+    private static List<WardrobePiece> InspectPieces(InspectSnapshot ins)
+    {
         var pieces = new List<WardrobePiece>();
         foreach (var slotIdx in WardrobeSlots)
         {
@@ -189,10 +280,6 @@ public sealed partial class ArmoryWindow
             });
         }
 
-        _pendingTryOnLook = new WardrobeLook { Name = ins.Name, Pieces = pieces };
-        _wardrobeLookName = ins.Name;
-        _tryOnReturnInspect = ins;
-        ExitInspect(keepGameWindow: true);
-        EnterTryOnMode();
+        return pieces;
     }
 }

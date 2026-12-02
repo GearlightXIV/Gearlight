@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.28
+
+- New guided tour: a short step-by-step walk through the window that highlights each part (stage, gear slots, menu, HUD, bottom bar, galleries, Try On / Examine). It shows once for everyone, and can be replayed from Studio 3D → Settings.
+- Particles: pick from stardust, snow, embers, petals, fireflies, rain, aether crystals or autumn leaves (or none) in the background gallery's new Particles tab, with an amount slider. Each job remembers its choice.
+- Smoother backgrounds: no more colour bands, blotches or square patches on dark or plain backgrounds and around the window edges.
+- Stage changes: no more "Loading 3D model" text. Reloads of the same job (gearset, plate, Glamourer/Penumbra changes, Try On weapons) keep the previous picture until the new one is ready and cross-fade; switching jobs changes the gear and background together and the character fades in when loaded. Several double reloads on job changes are gone.
+- Equip picker: hovering a piece shows what changes against the worn one (item level, each stat with materia, and the GCD when speed changes).
+- Copy a glamour as text for Discord: from an Examine ("Copy list"), from Try On's Looks menu, or from any saved look.
+- Examined players of the session are listed under a new "EXAMINED" menu entry and can be reopened after they leave.
+- Try On: pieces with no source in the game data have "Find where to get it (online)" in their right-click menu; the item tooltips only state what is known.
+- Jobs list: a styled Equip button in the job's colour; closing the list without equipping brings the stage back to your current job; the left menu scrolls while the list covers it.
+- Facial expressions start neutral on every job (they used to carry over from the previous job, so they were reset once).
+- Fixes: the Draw Weapon pose now draws and settles into the battle stance; one-shot emotes like Joy keep repeating; saving a gearset other than the first no longer reports a false error; the BETTER GEAR notice sits higher when there's no EXP bar.
+
 ## 0.1.27
 
 - Examine: the player's search comment now sits under their name and job on the right, in a readable size, wrapped over up to three lines (the full text on hover); the gear slots move down to make room.

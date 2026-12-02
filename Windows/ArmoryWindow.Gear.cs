@@ -332,6 +332,10 @@ public sealed partial class ArmoryWindow
                         _equipPickerSlot = -1;
                         ImGui.CloseCurrentPopup();
                     }
+                    else if (_lastPickerCardHovered)
+                    {
+                        DrawEquipDeltaTooltip(slot, c, gearset);
+                    }
                 }
             }
             ImGui.EndChild();
@@ -340,6 +344,79 @@ public sealed partial class ArmoryWindow
         ImGui.PopStyleColor(2);
         ImGui.PopStyleVar(2);
     }
+
+    private bool _lastPickerCardHovered;
+
+    /// <summary>Base stats + melded materia of a piece, summed per stat (materia caps ignored).</summary>
+    private Dictionary<string, (int Value, uint Id)> PieceStatTotals(uint itemId, bool hq, IEnumerable<MateriaInfo> materias)
+    {
+        var d = new Dictionary<string, (int Value, uint Id)>();
+        foreach (var st in _gameData.GetItemStats(itemId, hq))
+            d[st.Name] = (d.GetValueOrDefault(st.Name).Value + st.Value, st.Id);
+        foreach (var m in materias)
+        {
+            if (string.IsNullOrWhiteSpace(m.StatName) || m.Value == 0) continue;
+            var cur = d.GetValueOrDefault(m.StatName);
+            d[m.StatName] = (cur.Value + m.Value, cur.Id != 0 ? cur.Id : m.BaseParamId);
+        }
+        return d;
+    }
+
+    /// <summary>
+    /// Hovering a candidate in the swap picker: what changes against the worn piece — item level, each stat (base +
+    /// materia) and, when skill/spell speed moves, the GCD it gives at the current level.
+    /// </summary>
+    private void DrawEquipDeltaTooltip(GearSlotInfo slot, EquipCandidate c, GearsetInfo gearset)
+    {
+        var cur = slot.ItemId > 0 ? PieceStatTotals(slot.ItemId, slot.IsHq, slot.Materias) : new();
+        var next = PieceStatTotals(c.ItemId, c.IsHq, c.Materias);
+        var rows = cur.Keys.Union(next.Keys)
+            .Select(k => (Name: k, Id: next.GetValueOrDefault(k).Id != 0 ? next.GetValueOrDefault(k).Id : cur.GetValueOrDefault(k).Id,
+                          Delta: next.GetValueOrDefault(k).Value - cur.GetValueOrDefault(k).Value))
+            .Where(r => r.Delta != 0)
+            .OrderBy(r => StatOrder(r.Id))
+            .ToList();
+        var ilvDiff = (int)c.ItemLevel - (int)slot.ItemLevel;
+
+        var up = new Vector4(0.50f, 0.92f, 0.56f, 1f);
+        var down = new Vector4(1f, 0.52f, 0.46f, 1f);
+        ImGui.BeginTooltip();
+        ImGui.TextColored(ColGold, c.Name);
+        if (slot.ItemId > 0)
+            ImGui.TextColored(ColTextDim, Loc.T("Comparado com: {0}", slot.ItemName));
+        ImGui.Separator();
+        if (ilvDiff != 0)
+            ImGui.TextColored(ilvDiff > 0 ? up : down, $"{(ilvDiff > 0 ? "+" : "")}{ilvDiff}  {Loc.T("Item Level")}");
+        if (rows.Count == 0)
+            ImGui.TextColored(ColTextDim, Loc.T("Mesmos atributos."));
+        foreach (var r in rows)
+            ImGui.TextColored(r.Delta > 0 ? up : down, $"{(r.Delta > 0 ? "+" : "")}{r.Delta}  {r.Name}");
+
+        // GCD: only meaningful for the character's current job and live stats
+        if (_currentStats is { } st && gearset.ClassJobId == GetCurrentClassJobFast())
+        {
+            foreach (var (id, total) in new[] { (45u, st.SkillSpeed), (46u, st.SpellSpeed) })
+            {
+                var r = rows.FirstOrDefault(x => x.Id == id);
+                if (r.Delta == 0) continue;
+                var before = StatMath.Gcd(total, st.Level).Text;
+                var after = StatMath.Gcd(total + r.Delta, st.Level).Text;
+                if (before != after)
+                    ImGui.TextColored(r.Delta > 0 ? up : down, Loc.T("GCD: {0} → {1}", before, after));
+            }
+        }
+        if (c.Materias.Count > 0 || slot.Materias.Count > 0)
+            ImGui.TextColored(ColTextDim, Loc.T("Inclui as matérias engastadas."));
+        ImGui.EndTooltip();
+    }
+
+    /// <summary>Main stats first, then the substats in the character panel's order.</summary>
+    private static int StatOrder(uint baseParamId) => baseParamId switch
+    {
+        1 => 0, 2 => 1, 3 => 2, 4 => 3, 5 => 4,          // STR DEX VIT INT MND
+        27 => 10, 22 => 11, 44 => 12, 45 => 13, 46 => 14, 19 => 15, 6 => 16, // CRT DH DET SKS SPS TEN PIE
+        _ => 50 + (int)baseParamId,
+    };
 
     /// <summary>
     /// One glass card of the swap picker: rarity accent + framed icon, name, item level with a ▲/▼ difference badge,
@@ -355,6 +432,7 @@ public sealed partial class ArmoryWindow
         var max = pos + new Vector2(w, h);
         var clicked = ImGui.InvisibleButton(id, new Vector2(w, h)) && !current;
         var hov = ImGui.IsItemHovered() && !current;
+        _lastPickerCardHovered = hov;
         ImGui.Dummy(new Vector2(1f, 4f * s));
         var rarityCol = GameDataService.GetRarityColor(rarity);
 
