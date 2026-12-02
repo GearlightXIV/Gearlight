@@ -680,5 +680,12 @@
   "Vitrine apagada do servidor.": "Showcase deleted from the server.",
   "Vitrine atualizada às {0}.": "Showcase updated at {0}.",
   "Quem usa a Gearlight e examinar você vê a sua pose, fundo e partículas de cada job.\nSuas imagens e arquivos .pose não são enviados.": "People using Gearlight who examine you see your pose, background and particles for each job.\nYour own images and .pose files are not sent.",
-  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "When you examine someone who shares their showcase, shows their pose, background and particles."
+  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "When you examine someone who shares their showcase, shows their pose, background and particles.",
+  "Atualizar vitrine agora": "Update showcase now",
+  "Vitrine já está atualizada.": "Showcase is already up to date.",
+  "Enviando vitrine...": "Uploading showcase...",
+  "Ver como os outros me veem": "Preview how others see me",
+  "Busca a sua vitrine direto do servidor e abre o modo Examine na sua própria personagem.": "Fetches your showcase straight from the server and opens Examine mode on your own character.",
+  "Nenhuma vitrine salva no servidor para este job ainda.": "No showcase saved on the server for this job yet.",
+  "Não foi possível buscar a vitrine no servidor agora.": "Couldn't fetch the showcase from the server right now."
 }

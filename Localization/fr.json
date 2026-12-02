@@ -680,5 +680,12 @@
   "Vitrine apagada do servidor.": "Vitrine supprimée du serveur.",
   "Vitrine atualizada às {0}.": "Vitrine mise à jour à {0}.",
   "Quem usa a Gearlight e examinar você vê a sua pose, fundo e partículas de cada job.\nSuas imagens e arquivos .pose não são enviados.": "Les utilisateurs de Gearlight qui vous examinent voient votre pose, votre fond et vos particules pour chaque job.\nVos images et fichiers .pose ne sont pas envoyés.",
-  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "Quand vous examinez quelqu'un qui partage sa vitrine, affiche sa pose, son fond et ses particules."
+  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "Quand vous examinez quelqu'un qui partage sa vitrine, affiche sa pose, son fond et ses particules.",
+  "Atualizar vitrine agora": "Mettre à jour la vitrine maintenant",
+  "Vitrine já está atualizada.": "La vitrine est déjà à jour.",
+  "Enviando vitrine...": "Envoi de la vitrine...",
+  "Ver como os outros me veem": "Voir comme les autres me voient",
+  "Busca a sua vitrine direto do servidor e abre o modo Examine na sua própria personagem.": "Récupère votre vitrine directement depuis le serveur et ouvre le mode Examiner sur votre propre personnage.",
+  "Nenhuma vitrine salva no servidor para este job ainda.": "Aucune vitrine enregistrée sur le serveur pour ce job pour l'instant.",
+  "Não foi possível buscar a vitrine no servidor agora.": "Impossible de récupérer la vitrine depuis le serveur pour l'instant."
 }

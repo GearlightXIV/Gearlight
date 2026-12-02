@@ -334,4 +334,46 @@ public sealed unsafe class InspectService : IDisposable
             string.IsNullOrWhiteSpace(fcName) ? null : fcName.Trim(),
             string.IsNullOrWhiteSpace(comment) ? null : comment);
     }
+
+    /// <summary>Builds a local-player Examine snapshot so the user can preview their own uploaded Showcase as others see it.</summary>
+    public InspectSnapshot? BuildLocalSnapshot()
+    {
+        var lp = _objectTable.LocalPlayer;
+        if (lp == null || lp.Address == nint.Zero) return null;
+        var chara = (Character*)lp.Address;
+        var name = lp.Name.TextValue;
+        var world = lp.HomeWorld.ValueNullable?.Name.ExtractText() ?? string.Empty;
+        var classJobId = chara->CharacterData.ClassJob;
+        var (jobName, jobAbbr, iconId, role) = _gameData.GetJobInfo(classJobId);
+        var slots = _gameData.ReadLiveEquippedSlots();
+        var gear = slots.Where(s => s.ItemId != 0 && s.SlotIndex != 5 && s.SlotIndex != 13).ToList();
+        var ilvSum = gear.Sum(s => (int)s.ItemLevel);
+        if (!slots.Any(s => s.SlotIndex == 1 && s.ItemId != 0))
+            ilvSum += (int)(slots.FirstOrDefault(s => s.SlotIndex == 0)?.ItemLevel ?? 0);
+        var avgIlv = (short)(ilvSum / 12);
+
+        var draw = &chara->DrawData;
+        var gs = new GearsetInfo(
+            Id: GameDataService.InspectGearsetId,
+            Name: name,
+            ClassJobId: classJobId,
+            JobAbbreviation: jobAbbr,
+            JobName: jobName,
+            JobLevel: chara->CharacterData.Level,
+            ItemLevel: avgIlv,
+            JobIconId: iconId,
+            Role: role,
+            GlamourPlateLink: 0,
+            IsEquipped: false,
+            HeadgearVisible: !draw->IsHatHidden,
+            WeaponsVisible: !draw->IsWeaponHidden,
+            VisorEnabled: draw->IsVisorToggled,
+            Slots: slots,
+            GlassesId0: draw->GlassesIds.Length > 0 ? draw->GlassesIds[0] : (ushort)0,
+            GlassesId1: draw->GlassesIds.Length > 1 ? draw->GlassesIds[1] : (ushort)0);
+
+        var fcTag = lp.CompanyTag.TextValue;
+        return new InspectSnapshot(0, name, world, gs, draw->CustomizeData, draw->VieraEarsHidden,
+            string.IsNullOrWhiteSpace(fcTag) ? null : fcTag, null, null);
+    }
 }

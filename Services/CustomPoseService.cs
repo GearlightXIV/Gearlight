@@ -296,9 +296,9 @@ public sealed unsafe class CustomPoseService : IDisposable
         return flags;
     }
 
-    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst) => CopyLivePose(src, dst, _liveWeight);
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst) => CopyLivePose(src, dst, _liveWeight, copyFaceTranslation: false);
 
-    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst, float weight)
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst, float weight, bool copyFaceTranslation = false)
     {
         var count = Math.Min(src->PartialSkeletonCount, dst->PartialSkeletonCount);
         if (count <= 0 || count > 16 || src->PartialSkeletons == null || dst->PartialSkeletons == null) return;
@@ -314,6 +314,7 @@ public sealed unsafe class CustomPoseService : IDisposable
             if (sLocal == null) continue;
             var map = BoneMap(sPose->Skeleton, dPose->Skeleton);
             var centre = p == 0 ? CentreBones(dPose->Skeleton) : null;
+            var copyFace = copyFaceTranslation && p == 1;
             var n = Math.Min(map.Length, sLocal->Length);
             for (var i = 0; i < n; i++)
             {
@@ -323,9 +324,9 @@ public sealed unsafe class CustomPoseService : IDisposable
                 if (target == null) continue;
                 // blended with the stage's own rotation (what the game just computed for it) for a smooth in / out
                 target->Rotation = Slerp(target->Rotation, sLocal->Data[i].Rotation, weight);
-                // the body's centre also takes the character's position: with rotations only, a bouncy stage pose
-                // (e.g. "Happy") kept moving the hips up and down while extracting
-                if (centre != null && d < centre.Length && centre[d])
+                // the body's centre also takes the character's position (and face bones in mirror mode need translations
+                // so facial expressions like smiles, winks and raised brows transfer faithfully)
+                if ((centre != null && d < centre.Length && centre[d]) || (copyFace && d != dPart->ConnectedBoneIndex))
                 {
                     var a = target->Translation;
                     var b = sLocal->Data[i].Translation;
@@ -368,9 +369,9 @@ public sealed unsafe class CustomPoseService : IDisposable
             try
             {
                 if (mirrorSrc->Skeleton != null && mirrorDst->Skeleton != null)
-                    lock (_targetLock) CopyLivePose(mirrorSrc->Skeleton, mirrorDst->Skeleton, 1f);
-                if (++_mirrorDiag % 120 == 1)
-                    _log.Information($"[Gearlight] Vitrine diag: cópia rodando (src partials={(mirrorSrc->Skeleton != null ? mirrorSrc->Skeleton->PartialSkeletonCount : -1)}, dst partials={(mirrorDst->Skeleton != null ? mirrorDst->Skeleton->PartialSkeletonCount : -1)}, mapas={_boneMaps.Count}).");
+                    lock (_targetLock) CopyLivePose(mirrorSrc->Skeleton, mirrorDst->Skeleton, 1f, copyFaceTranslation: true);
+                if (++_mirrorDiag == 1)
+                    _log.Information($"[Gearlight] Vitrine: espelhamento de ossos ativo (src partials={(mirrorSrc->Skeleton != null ? mirrorSrc->Skeleton->PartialSkeletonCount : -1)}, dst partials={(mirrorDst->Skeleton != null ? mirrorDst->Skeleton->PartialSkeletonCount : -1)}, mapas={_boneMaps.Count}).");
             }
             catch
             {

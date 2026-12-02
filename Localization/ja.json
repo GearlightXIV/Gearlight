@@ -680,5 +680,12 @@
   "Vitrine apagada do servidor.": "サーバーからショーケースを削除しました。",
   "Vitrine atualizada às {0}.": "{0}にショーケースを更新しました。",
   "Quem usa a Gearlight e examinar você vê a sua pose, fundo e partículas de cada job.\nSuas imagens e arquivos .pose não são enviados.": "Gearlightを使っている人があなたを調べると、ジョブごとのポーズ・背景・パーティクルが表示されます。\n自分の画像や.poseファイルは送信されません。",
-  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "ショーケースを共有している人を調べると、その人のポーズ・背景・パーティクルを表示します。"
+  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "ショーケースを共有している人を調べると、その人のポーズ・背景・パーティクルを表示します。",
+  "Atualizar vitrine agora": "ショーケースを今すぐ更新",
+  "Vitrine já está atualizada.": "ショーケースはすでに最新です。",
+  "Enviando vitrine...": "ショーケースを送信中...",
+  "Ver como os outros me veem": "他の人からの見え方を確認",
+  "Busca a sua vitrine direto do servidor e abre o modo Examine na sua própria personagem.": "サーバーから自分のショーケースを直接取得し、自分のキャラクターを調べる画面でプレビューします。",
+  "Nenhuma vitrine salva no servidor para este job ainda.": "このジョブのショーケースはまだサーバーに保存されていません。",
+  "Não foi possível buscar a vitrine no servidor agora.": "現在サーバーからショーケースを取得できませんでした。"
 }

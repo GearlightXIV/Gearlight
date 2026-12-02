@@ -680,5 +680,12 @@
   "Vitrine apagada do servidor.": "Vitrine vom Server gelöscht.",
   "Vitrine atualizada às {0}.": "Vitrine aktualisiert um {0}.",
   "Quem usa a Gearlight e examinar você vê a sua pose, fundo e partículas de cada job.\nSuas imagens e arquivos .pose não são enviados.": "Wer Gearlight nutzt und dich untersucht, sieht deine Pose, deinen Hintergrund und deine Partikel für jeden Job.\nEigene Bilder und .pose-Dateien werden nicht gesendet.",
-  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "Zeigt beim Untersuchen von jemandem mit geteilter Vitrine dessen Pose, Hintergrund und Partikel."
+  "Ao examinar alguém que compartilha a vitrine, mostra a pose, o fundo e as partículas dessa pessoa.": "Zeigt beim Untersuchen von jemandem mit geteilter Vitrine dessen Pose, Hintergrund und Partikel.",
+  "Atualizar vitrine agora": "Vitrine jetzt aktualisieren",
+  "Vitrine já está atualizada.": "Vitrine ist bereits aktuell.",
+  "Enviando vitrine...": "Vitrine wird gesendet...",
+  "Ver como os outros me veem": "Ansehen, wie andere mich sehen",
+  "Busca a sua vitrine direto do servidor e abre o modo Examine na sua própria personagem.": "Lädt deine Vitrine direkt vom Server und öffnet den Untersuchen-Modus für deinen eigenen Charakter.",
+  "Nenhuma vitrine salva no servidor para este job ainda.": "Für diesen Job ist noch keine Vitrine auf dem Server gespeichert.",
+  "Não foi possível buscar a vitrine no servidor agora.": "Die Vitrine konnte gerade nicht vom Server geladen werden."
 }

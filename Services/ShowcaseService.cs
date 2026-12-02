@@ -12,24 +12,53 @@ namespace Gearlight.Services;
 public sealed class ShowcaseJob
 {
     [JsonProperty("pose")] public ushort Pose { get; set; }
-    [JsonProperty("emote")] public ushort EmoteTimeline { get; set; }
-    [JsonProperty("expr")] public byte Expression { get; set; }
-    [JsonProperty("paused")] public bool Paused { get; set; }
-    [JsonProperty("time")] public float PoseTime { get; set; }
+    [JsonProperty("emote", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort EmoteTimeline { get; set; }
+    [JsonProperty("expr", DefaultValueHandling = DefaultValueHandling.Ignore)] public byte Expression { get; set; }
+    [JsonProperty("facial", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort FacialEmote { get; set; }
+    [JsonProperty("paused", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Paused { get; set; }
+    [JsonProperty("time", DefaultValueHandling = DefaultValueHandling.Ignore)] public float PoseTime { get; set; }
+    [JsonProperty("elapsed", DefaultValueHandling = DefaultValueHandling.Ignore)] public float EmoteElapsed { get; set; }
     [JsonProperty("weapon")] public bool WeaponDrawn { get; set; }
-    [JsonProperty("weaponHidden")] public bool WeaponHidden { get; set; }
+    [JsonProperty("weaponHidden", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool WeaponHidden { get; set; }
+    [JsonProperty("hideHelm", NullValueHandling = NullValueHandling.Ignore)] public bool? HideHeadgear { get; set; }
+    [JsonProperty("closeVisor", NullValueHandling = NullValueHandling.Ignore)] public bool? CloseVisor { get; set; }
+    [JsonProperty("light", NullValueHandling = NullValueHandling.Ignore)] public int? Lighting { get; set; }
+    [JsonProperty("cam", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseCamera? Camera { get; set; }
+    [JsonProperty("gaze", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseGaze? Gaze { get; set; }
     [JsonProperty("bg", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseBackground? Background { get; set; }
+}
+
+/// <summary>Camera framing shared for a job (yaw relative to front, pitch, distance ratio, lens zoom, pan).</summary>
+public sealed class ShowcaseCamera
+{
+    [JsonProperty("yaw")] public float Yaw { get; set; }
+    [JsonProperty("pitch")] public float Pitch { get; set; }
+    [JsonProperty("dist")] public float DistRatio { get; set; }
+    [JsonProperty("zoom")] public float Zoom { get; set; }
+    [JsonProperty("panX", DefaultValueHandling = DefaultValueHandling.Ignore)] public float PanX { get; set; }
+    [JsonProperty("panY")] public float PanYRatio { get; set; }
+}
+
+/// <summary>Eye / head gaze direction shared for a job.</summary>
+public sealed class ShowcaseGaze
+{
+    [JsonProperty("mode")] public int Mode { get; set; }
+    [JsonProperty("x", DefaultValueHandling = DefaultValueHandling.Ignore)] public float X { get; set; }
+    [JsonProperty("y", DefaultValueHandling = DefaultValueHandling.Ignore)] public float Y { get; set; }
+    [JsonProperty("head")] public bool Head { get; set; } = true;
 }
 
 /// <summary>A game background (no custom images: they are files on the owner's PC) plus the particles.</summary>
 public sealed class ShowcaseBackground
 {
     [JsonProperty("theme")] public int Theme { get; set; }
-    [JsonProperty("region")] public ushort Region { get; set; }
-    [JsonProperty("card")] public ushort CharaCard { get; set; }
-    [JsonProperty("banner")] public ushort Banner { get; set; }
-    [JsonProperty("panX")] public float PanX { get; set; }
-    [JsonProperty("particles")] public int Particles { get; set; }
+    [JsonProperty("region", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort Region { get; set; }
+    [JsonProperty("card", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort CharaCard { get; set; }
+    [JsonProperty("banner", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort Banner { get; set; }
+    [JsonProperty("panX", DefaultValueHandling = DefaultValueHandling.Ignore)] public float PanX { get; set; }
+    [JsonProperty("bright", NullValueHandling = NullValueHandling.Ignore)] public float? Brightness { get; set; }
+    [JsonProperty("blur", NullValueHandling = NullValueHandling.Ignore)] public int? Blur { get; set; }
+    [JsonProperty("particles", DefaultValueHandling = DefaultValueHandling.Ignore)] public int Particles { get; set; }
 }
 
 public sealed class ShowcaseDoc
@@ -68,16 +97,29 @@ public sealed class ShowcaseService : IDisposable
 
     public static string NewSecret() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
-    /// <summary>The examined character's showcase: cached for a few minutes, fetched in the background.</summary>
+    /// <summary>The examined character's showcase: cached briefly, fetched in the background.</summary>
     public (State State, ShowcaseDoc? Doc) Get(string name, string world)
     {
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return (State.None, null);
         var key = Key(name, world);
-        if (_cache.TryGetValue(key, out var hit) && (hit.State == State.Loading || DateTime.UtcNow - hit.At < TimeSpan.FromMinutes(3)))
-            return (hit.State, hit.Doc);
+        if (_cache.TryGetValue(key, out var hit))
+        {
+            var ttl = hit.State == State.Failed ? TimeSpan.FromSeconds(15) : TimeSpan.FromSeconds(60);
+            if (hit.State == State.Loading || DateTime.UtcNow - hit.At < ttl)
+                return (hit.State, hit.Doc);
+        }
         _cache[key] = (State.Loading, null, DateTime.UtcNow);
         _ = FetchAsync(key);
         return (State.Loading, null);
+    }
+
+    public bool IsUploading => Volatile.Read(ref _uploading) == 1;
+
+    /// <summary>Drops any cached entry for this player so the next <see cref="Get"/> fetches fresh data from the server.</summary>
+    public void Invalidate(string name, string world)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return;
+        _cache.TryRemove(Key(name, world), out _);
     }
 
     private async Task FetchAsync(string key)
@@ -112,8 +154,12 @@ public sealed class ShowcaseService : IDisposable
                 req.Headers.Add("X-Gearlight-Secret", secret);
                 using var resp = await _http.SendAsync(req).ConfigureAwait(false);
                 ok = resp.IsSuccessStatusCode;
-                if (!ok) _log.Warning($"[Gearlight] Vitrine: envio recusado ({(int)resp.StatusCode}).");
-                else _cache.TryRemove(key, out _);
+                if (!ok) _log.Warning($"[Gearlight] Vitrine: envio recusado ({(int)resp.StatusCode}, {body.Length} bytes, {doc.Jobs.Count} jobs).");
+                else
+                {
+                    _cache.TryRemove(key, out _);
+                    _log.Information($"[Gearlight] Vitrine: enviada ({doc.Jobs.Count} jobs, {body.Length} bytes).");
+                }
             }
             catch (Exception ex)
             {

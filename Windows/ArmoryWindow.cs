@@ -228,6 +228,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (_tryOnReturnInspect != null)
         {
             _tryOnReturnInspect = null;
+            _stageRenderer.ClearInspectShowcase();
             CloseGameInspectWindow?.Invoke();
         }
         _activeDrawer = OverlayDrawer.None;
@@ -237,7 +238,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (_inspect != null)
         {
             _inspect = null;
+            _showcasePreviewingSelf = false;
             _reloadLocalOnOpen = true;
+            _stageRenderer.ClearInspectShowcase();
             _stageRenderer.RestoreGameInspectBackground();
             CloseGameInspectWindow?.Invoke();
         }
@@ -404,7 +407,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         RevertDyePreviewWhenClosed();
 
         // === LAYER 1: FULL-BLEED 16:9 3D CHARACTER + OFFICIAL FFXIV MAP ARTWORK ===
-        _backdropRenderer.DrawOuterAtmosphere(dl, min, max, _config.Theme);
+        _backdropRenderer.DrawOuterAtmosphere(dl, min, max, _stageRenderer.EffectiveTheme);
         var stageAspect = size.X / Math.Max(1f, size.Y);
         _stageRenderer.SetStageAspectRatio(stageAspect);
         _stageLayers.Clear();

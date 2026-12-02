@@ -17,14 +17,21 @@ public sealed partial class ArmoryWindow
     private bool _reloadLocalOnOpen;
 
     /// <summary>Called by the plugin when the game's Examine data has been captured.</summary>
-    public void ShowInspect(InspectSnapshot snapshot)
+    public void ShowInspect(InspectSnapshot snapshot) => ShowInspect(snapshot, remember: true, selfPreview: false);
+
+    private void ShowInspect(InspectSnapshot snapshot, bool remember, bool selfPreview = false)
     {
-        RememberInspect(snapshot);
+        if (remember)
+        {
+            RememberInspect(snapshot);
+            _showcasePreviewingSelf = false;
+        }
         _inspect = snapshot;
+        _showcaseAppliedFor = null; // allow showcase to re-apply when returning from Try On or reopening from history
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
         IsOpen = true;
-        _stageRenderer.LoadInspectPreview(snapshot);
+        _stageRenderer.LoadInspectPreview(snapshot, selfPreview: selfPreview);
     }
 
     /// <summary>Set by the plugin: closes the hidden game Examine window kept open while Gearlight shows it.</summary>
@@ -34,6 +41,8 @@ public sealed partial class ArmoryWindow
     {
         if (_inspect == null) return;
         _inspect = null;
+        _showcasePreviewingSelf = false;
+        _stageRenderer.ClearInspectShowcase(); // clear bone mirror BEFORE the game Examine actor is closed
         _stageRenderer.RestoreGameInspectBackground(); // before the game window (and its slot) closes
         if (!keepGameWindow) CloseGameInspectWindow?.Invoke();
         RefreshData(selectEquipped: true);

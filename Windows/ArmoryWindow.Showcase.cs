@@ -19,11 +19,15 @@ public sealed partial class ArmoryWindow
     /// <summary>Set by the plugin.</summary>
     public ShowcaseService? Showcase { get; set; }
 
+    /// <summary>Set by the plugin: builds an Examine snapshot of the local player for self-previewing the showcase.</summary>
+    public Func<InspectSnapshot?>? BuildLocalInspectSnapshot { get; set; }
+
     private DateTime _showcaseNextCheckUtc;
     private volatile string? _showcaseUploadedOk;   // "key|hash" set by the upload callback (thread pool)
     private volatile bool _showcaseUploadFailed;
     private DateTime? _showcaseLastUploadUtc;
     private object? _showcaseAppliedFor;            // the InspectSnapshot whose showcase was handled
+    private bool _showcasePreviewingSelf;
     private string? _showcaseStatus;
 
     /// <summary>
@@ -49,13 +53,25 @@ public sealed partial class ArmoryWindow
 
         if (!_config.ShowcaseShare || Showcase == null || _inspect != null || DateTime.UtcNow < _showcaseNextCheckUtc) return;
         _showcaseNextCheckUtc = DateTime.UtcNow.AddMinutes(10);
-        if (_gameData.LocalIdentity() is not { } me) return;
+        TryUploadShowcase(force: false);
+    }
+
+    /// <summary>Builds and uploads the user's showcase if it changed (or always when <paramref name="force"/> is true).</summary>
+    private void TryUploadShowcase(bool force)
+    {
+        if (Showcase == null || _inspect != null || _gameData.LocalIdentity() is not { } me) return;
 
         var key = ShowcaseService.Key(me.Name, me.World);
         var doc = BuildShowcaseDoc();
         var json = JsonConvert.SerializeObject(doc);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
-        if (_config.ShowcaseUploadedHash.TryGetValue(key, out var last) && last == hash) return;
+        if (!force && _config.ShowcaseUploadedHash.TryGetValue(key, out var last) && last == hash) return;
+
+        if (force && _config.ShowcaseUploadedHash.TryGetValue(key, out var lastForce) && lastForce == hash)
+        {
+            _showcaseStatus = Loc.T("Vitrine já está atualizada.");
+            return;
+        }
 
         if (!_config.ShowcaseSecrets.TryGetValue(key, out var secret))
         {
@@ -63,6 +79,7 @@ public sealed partial class ArmoryWindow
             _config.ShowcaseSecrets[key] = secret;
             _config.Save();
         }
+        if (force) _showcaseStatus = Loc.T("Enviando vitrine...");
         Showcase.Upload(me.Name, me.World, secret, doc, ok =>
         {
             if (ok) _showcaseUploadedOk = $"{key}|{hash}";
@@ -76,42 +93,98 @@ public sealed partial class ArmoryWindow
         if (_config.ShowcaseShare) _showcaseNextCheckUtc = DateTime.UtcNow.AddSeconds(2);
     }
 
+    private static float Round2(float v) => MathF.Round(v, 2);
+    private static float Round3(float v) => MathF.Round(v, 3);
+
     /// <summary>The user's scene for every job they set up on the stage (custom images and .pose files stay local).</summary>
     private ShowcaseDoc BuildShowcaseDoc()
     {
         _stageRenderer.FlushJobStage();
         var doc = new ShowcaseDoc();
+        var activeStageJob = _inspect == null && !_stageRenderer.InspectMode ? _stageRenderer.ActiveClassJobId : 0u;
         var jobs = _config.StageByJob.Keys
             .Union(_config.PreferredPoseByJob.Keys)
             .Union(_config.PreferredEmoteTimelineByJob.Keys)
-            .Where(j => j != 0);
-        foreach (var job in jobs)
+            .Union(_config.BackgroundByJob.Keys);
+        if (activeStageJob != 0) jobs = jobs.Append(activeStageJob);
+
+        var liveCamera = activeStageJob != 0 ? _stageRenderer.CaptureLiveCamera() : null;
+        var currentZoneRegion = _gameData.GetLoadingImageIdForTerritory(_clientState.TerritoryType);
+
+        foreach (var job in jobs.Where(j => j != 0).Distinct().OrderBy(j => j))
         {
             var st = _config.StageByJob.GetValueOrDefault(job);
             var pose = _config.PreferredPoseByJob.TryGetValue(job, out var p) && p > 0
                 ? p
                 : _config.AutoBattleStance ? _gameData.GetDefaultBattlePose(job) : (ushort)1;
-            var bgChoice = _config.BackgroundPerJob ? _config.BackgroundByJob.GetValueOrDefault(job) : JobBackgroundChoice.Capture(_config);
+            // the job on stage right now: exactly what is on screen (the per-job copy is saved a moment later)
+            var onStage = job == activeStageJob;
+            var bgChoice = !_config.BackgroundPerJob || onStage
+                ? JobBackgroundChoice.Capture(_config)
+                : _config.BackgroundByJob.GetValueOrDefault(job);
             ShowcaseBackground? bg = null;
             if (bgChoice != null && bgChoice.Theme != StageTheme.CustomImage)
+            {
+                // If the owner follows their current zone, resolve the actual visible region ID so viewers don't get a stale ID.
+                var regionId = bgChoice.Theme == StageTheme.FfxivRegion && bgChoice.FollowCurrentZone && currentZoneRegion > 0
+                    ? currentZoneRegion
+                    : bgChoice.RegionId;
                 bg = new ShowcaseBackground
                 {
                     Theme = (int)bgChoice.Theme,
-                    Region = bgChoice.RegionId,
+                    Region = regionId,
                     CharaCard = bgChoice.CharaCardId,
                     Banner = bgChoice.BannerBgId,
-                    PanX = bgChoice.PanX,
+                    PanX = Round3(bgChoice.PanX),
+                    Brightness = Round2(_config.BackgroundBrightness),
+                    Blur = _config.BackgroundBlurRadius,
                     Particles = (int)(bgChoice.Particles ?? _config.GetEffectiveParticles()),
                 };
+            }
+
+            var camSnap = (onStage ? liveCamera : null)
+                ?? st?.Camera
+                ?? CharacterStageRenderer.PresetToCameraSnapshot(st?.CameraPreset ?? _config.CameraPreset);
+            var cam = new ShowcaseCamera
+            {
+                Yaw = Round3(camSnap.OrbitYaw),
+                Pitch = Round3(camSnap.OrbitPitch),
+                DistRatio = Round3(camSnap.OrbitDistanceRatio),
+                Zoom = Round2(camSnap.CameraZoom),
+                PanX = Round3(camSnap.PanX),
+                PanYRatio = Round3(camSnap.PanYRatio),
+            };
+
+            ShowcaseGaze? gaze = null;
+            if (st != null && st.GazeMode != 0)
+                gaze = new ShowcaseGaze
+                {
+                    Mode = st.GazeMode,
+                    X = Round3(st.GazeX),
+                    Y = Round3(st.GazeY),
+                    Head = st.GazeHead,
+                };
+
+            var paused = st?.Paused ?? false;
+            var emoteTl = _config.PreferredEmoteTimelineByJob.GetValueOrDefault(job);
+            var lighting = st?.Lighting ?? _config.Lighting;
+
             doc.Jobs[job.ToString()] = new ShowcaseJob
             {
                 Pose = pose,
-                EmoteTimeline = _config.PreferredEmoteTimelineByJob.GetValueOrDefault(job),
+                EmoteTimeline = emoteTl,
                 Expression = st?.ExpressionId ?? 0,
-                Paused = st?.Paused ?? false,
-                PoseTime = st?.PoseTime ?? 0f,
+                FacialEmote = st?.FacialEmoteTimelineId ?? 0,
+                Paused = paused,
+                PoseTime = paused ? Round3(st?.PoseTime ?? 0f) : 0f,
+                EmoteElapsed = paused && emoteTl != 0 ? Round2(st?.EmoteElapsed ?? 0f) : 0f,
                 WeaponDrawn = st?.WeaponDrawn ?? true,
                 WeaponHidden = st?.WeaponHidden ?? false,
+                HideHeadgear = st is { UseHeadgearOverride: true } ? st.HideHeadgearOverride : null,
+                CloseVisor = st is { CloseVisorOverride: true } ? true : null,
+                Lighting = lighting != LightingPreset.Custom ? (int)lighting : null,
+                Camera = cam,
+                Gaze = gaze,
                 Background = bg,
             };
         }
@@ -121,13 +194,19 @@ public sealed partial class ArmoryWindow
     /// <summary>While examining: fetch the player's showcase once and apply it for the job they are on.</summary>
     private void TickInspectShowcase()
     {
-        if (_inspect is not { } ins || Showcase == null || !_config.ShowcaseView || ReferenceEquals(_showcaseAppliedFor, ins)) return;
+        if (_inspect is not { } ins || Showcase == null || (!_config.ShowcaseView && !_showcasePreviewingSelf) || ReferenceEquals(_showcaseAppliedFor, ins)) return;
         var (state, doc) = Showcase.Get(ins.Name, ins.World);
         if (state == ShowcaseService.State.Loading) return;
         if (state != ShowcaseService.State.Found || doc == null
             || !doc.Jobs.TryGetValue(ins.Gearset.ClassJobId.ToString(), out var job))
         {
             _showcaseAppliedFor = ins; // no showcase for this player / job
+            if (_showcasePreviewingSelf)
+            {
+                ShowToast(state == ShowcaseService.State.Failed
+                    ? Loc.T("Não foi possível buscar a vitrine no servidor agora.")
+                    : Loc.T("Nenhuma vitrine salva no servidor para este job ainda."));
+            }
             return;
         }
         if (_stageRenderer.ApplyInspectShowcase(job)) _showcaseAppliedFor = ins;
@@ -175,6 +254,28 @@ public sealed partial class ArmoryWindow
         if (_showcaseStatus != null) ImGui.TextColored(ColTextDim, _showcaseStatus);
         else if (_config.ShowcaseShare && _showcaseLastUploadUtc is { } at)
             ImGui.TextColored(ColTextDim, Loc.T("Vitrine atualizada às {0}.", at.ToString("HH:mm")));
+
+        if (_config.ShowcaseShare && Showcase != null && _inspect == null)
+        {
+            if (DrawFf80ActionButton("##ShowcaseUploadNow", Loc.T("Atualizar vitrine agora"), new Vector2(-1f, ImGui.GetFrameHeight()), primaryGold: true, dScale))
+            {
+                _showcaseNextCheckUtc = DateTime.UtcNow.AddMinutes(10);
+                TryUploadShowcase(force: true);
+            }
+            if (BuildLocalInspectSnapshot != null
+                && DrawFf80ActionButton("##ShowcasePreviewSelf", Loc.T("Ver como os outros me veem"), new Vector2(-1f, ImGui.GetFrameHeight()), primaryGold: false, dScale))
+            {
+                if (BuildLocalInspectSnapshot() is { } selfSnap)
+                {
+                    Showcase.Invalidate(selfSnap.Name, selfSnap.World);
+                    CloseGameInspectWindow?.Invoke();
+                    _showcasePreviewingSelf = true;
+                    ShowInspect(selfSnap, remember: false, selfPreview: true);
+                }
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.T("Busca a sua vitrine direto do servidor e abre o modo Examine na sua própria personagem."));
+        }
 
         if (Showcase != null && _gameData.LocalIdentity() is { } me && _config.ShowcaseSecrets.TryGetValue(ShowcaseService.Key(me.Name, me.World), out var secret))
         {

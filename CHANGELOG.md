@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.31
+
+- Showcase (beta) sync fixes:
+  - Camera framing (angle, zoom, pan and presets), non-portrait body emotes (e.g. dances), facial emotes, gaze direction, headgear/visor overrides, lighting preset, and background brightness/blur are now saved and applied when others examine you.
+  - Fixed shared region backgrounds showing the viewer's current zone instead of the owner's chosen backdrop, and fixed showcase poses/expressions being reset right after Examine settled.
+  - Facial expressions now mirror face bone translations accurately, and closing Examine or returning from Try On cleans up and re-applies showcases reliably.
+  - Added "Update showcase now" and "Preview how others see me" buttons in Studio 3D → Settings → Showcase so you can publish changes immediately and preview your live server showcase on your own character.
+
 ## 0.1.30
 
 - Showcase (beta, off by default): share your stage scene with other Gearlight users who examine you, and see theirs. For each job it keeps your pose or emote, expression, paused frame, weapon, game background and particles; the examined player keeps their own mods while posing. Turn it on in Studio 3D → Settings → Showcase. Your own background images and .pose files are not shared (yet). Sharing uses the project's own server: only a code made from your character's name and world is sent, never the name, and "Delete my showcase from the server" removes it at once.

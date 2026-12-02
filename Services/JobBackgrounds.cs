@@ -60,6 +60,7 @@ public class JobStageState
     /// <summary>Weapon hidden on the stage (MAIN ARM toggle), independent from drawn / sheathed.</summary>
     public bool WeaponHidden { get; set; }
     public StageSceneSnapshot? Camera { get; set; } // null = camera preset
+    public CameraPreset? CameraPreset { get; set; }
     public LightingPreset Lighting { get; set; } = LightingPreset.NaturalStudio;
     public bool UseHeadgearOverride { get; set; }
     public bool HideHeadgearOverride { get; set; }

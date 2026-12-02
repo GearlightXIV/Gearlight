@@ -173,7 +173,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private void ApplyGaze(bool force = false)
     {
-        if (_charaView == null || !IsReady || InspectMode) return;
+        if (_charaView == null || !IsReady || (InspectMode && !_inspectShowcaseActive)) return;
         // every frame: the animation drives the head each frame and would win over a value set only now and then
         _gazeTicks++;
         if (_gazeMode == 0)
@@ -525,7 +525,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                         if (!_emoteViaController) activeChara->Timeline.BaseOverride = _activeEmoteTimelineId;
                         EnforceBodyEmote(activeChara);
                     }
-                    if (_weaponHidden && activeChara != null)
+                    if (WeaponHidden && activeChara != null)
                     {
                         ApplyWeaponVisibilityToCharacter(activeChara, drawn: false);
                     }
@@ -536,7 +536,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                         // and would point Customize+ at an unrelated actor in the object table.
                         var stageChara = _charaView->GetCharacter();
                         if (stageChara != null)
-                            _modIntegration.SyncCustomizePlus(stageChara->GameObject.ObjectIndex, _config.MirrorCustomizePlus && !InspectMode);
+                            _modIntegration.SyncCustomizePlus(stageChara->GameObject.ObjectIndex, _config.MirrorCustomizePlus && (!InspectMode || _inspectSelfPreview));
                         _customizePlusSyncTicks = 90; // ~1.5 s: follows live edits made in Customize+
                     }
 
@@ -662,22 +662,24 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     /// <summary>True while the stage shows an inspected player (Gearlight Inspect) instead of the local character.</summary>
     public bool InspectMode { get; private set; }
+    private bool _inspectSelfPreview; // true when previewing our own uploaded showcase ("Ver como os outros me veem")
 
     /// <summary>
     /// Shows an inspected player: their appearance (customize data copied from the actor), job and examined gear.
     /// The local player's Glamourer automation, Customize+ profile and per-job stage state are not applied.
     /// </summary>
-    private (bool Paused, byte Expression, ushort Facial, float Time, float Elapsed, StageSceneSnapshot? Camera)? _inspectStash;
+    private (bool Paused, byte Expression, ushort Facial, float Time, float Elapsed, StageSceneSnapshot? Camera,
+        int GazeMode, Vector2 GazeManual, bool GazeHead, ushort ActivePoseId, ushort ActiveEmoteId, ushort EmoteBannerPose, bool EmoteDrawsWeapon)? _inspectStash;
 
-    /// <summary>Entering Inspect: park the local character's pause / expression / facial emote / frame so the
-    /// inspected player shows neutral, in their job's battle stance.</summary>
+    /// <summary>Entering Inspect: park the local character's pause / expression / facial emote / gaze / frame so the
+    /// inspected player shows neutral until their showcase (if any) loads.</summary>
     private void StashForInspect()
     {
         // the camera too: orbiting / panning the examined player must not move our own character's camera
-        _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera);
-        // the examined player starts on the camera preset, not on your character's angle: right now (the game's Examine
-        // view follows this camera and can show before our own actor finishes loading and recalibrates)
-        if (_cameraCalibrated) ApplyCameraPreset(_config.CameraPreset);
+        _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera,
+            _gazeMode, _gazeManual, _gazeHead, _activePoseId, _activeEmoteTimelineId, _emoteBannerPose, _emoteDrawsWeapon);
+        // the examined player starts on neutral full-body framing, not on your character's angle (without mutating _config.CameraPreset)
+        if (_cameraCalibrated) ApplyCameraPreset(CameraPreset.HeroicFullBody);
         _userCamera = null;
         _isPaused = true; // neutral and still: paused on the pose's first frame
         _expressionId = 0;
@@ -685,6 +687,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _currentAnimTime = 0f;
         _emoteElapsed = 0f;
         _restoreEmoteRemaining = 0f;
+        _gazeMode = 0;
+        _gazeManual = Vector2.Zero;
+        _gazeHead = true;
+        _activeEmoteTimelineId = 0;
+        _emoteBannerPose = 0;
+        _emoteDrawsWeapon = false;
     }
 
     /// <summary>Leaving Inspect: give the local character its stage look back.</summary>
@@ -696,23 +704,26 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         ClearInspectShowcase();
         if (InspectMode) _modIntegration.ClearInspectCollection(StageObjectIndex);
         InspectMode = false;
+        _inspectSelfPreview = false;
         if (_inspectStash is not { } st) return;
-        (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera) = st;
+        (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera,
+            _gazeMode, _gazeManual, _gazeHead, _activePoseId, _activeEmoteTimelineId, _emoteBannerPose, _emoteDrawsWeapon) = st;
         _inspectStash = null;
     }
 
-    public void LoadInspectPreview(InspectSnapshot inspect)
+    public void LoadInspectPreview(InspectSnapshot inspect, bool selfPreview = false)
     {
         if (!IsSafeToRender()) return;
         ClearInspectShowcase(); // another player: their own showcase (if any) is applied once the stage is up
         StashForInspect();
         InspectMode = true;
+        _inspectSelfPreview = selfPreview;
         _inspectWeaponDrawn = false;
         _inspectWeaponHidden = false;
         _inspectHelmHidden = false;
         _inspectVisorClosed = false;
         _inspectLoadedUtc = DateTime.UtcNow;
-        _gameInspectRedrawPending = true; // each examined player: let Penumbra resolve them again once they show
+        _gameInspectRedrawPending = !selfPreview; // each examined player: let Penumbra resolve them again once they show
         _inspectTargetEntityId = inspect.EntityId;
         _gameInspectRedrawFrames = 0;
         _gameInspectLookPending = false;
@@ -720,11 +731,23 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         try
         {
             var gs = inspect.Gearset;
-            var data = BuildCleanCharacterData(gs.ClassJobId, gs.Id, gs.Slots, gs.GlassesId0, gs.GlassesId1,
-                gs.HeadgearVisible, gs.WeaponsVisible, gs.VisorEnabled, applyGlamourerAutomation: false, inspect: true);
+            var gearsetId = gs.Id;
+            if (selfPreview)
+            {
+                var gsMod = RaptureGearsetModule.Instance();
+                if (gsMod != null) gearsetId = gsMod->CurrentGearsetIndex;
+            }
+            var data = BuildCleanCharacterData(gs.ClassJobId, gearsetId, gs.Slots, gs.GlassesId0, gs.GlassesId1,
+                gs.HeadgearVisible, gs.WeaponsVisible, gs.VisorEnabled,
+                applyGlamourerAutomation: selfPreview,
+                inspect: true,
+                forceLiveGlamourer: selfPreview);
             if (data == null) return;
-            data->CustomizeData = inspect.Customize;
-            data->HideVieraEars = inspect.HideVieraEars;
+            if (!selfPreview)
+            {
+                data->CustomizeData = inspect.Customize;
+                data->HideVieraEars = inspect.HideVieraEars;
+            }
             // (mods: the stage shows the game's own Examine CharaView when available, see UpdateGameInspectView;
             // a temporary Penumbra collection on our DyePreview actor is ignored, Penumbra maps it to the local player)
             SetupPortraitWithData(data, gs.ClassJobId);
@@ -993,7 +1016,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         bool visorEnabled,
         bool applyGlamourerAutomation = true,
         bool glamourerAppearanceOnly = false,
-        bool inspect = false)
+        bool inspect = false,
+        bool forceLiveGlamourer = false)
     {
         if (!inspect) SwitchJobStage(classJobId); // must run before headgear/visor overrides are read below
         _tryOnSlots.Clear();
@@ -1050,7 +1074,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _config.CloseVisorOverride,
                 _weaponDrawn,
                 appearanceOnly: glamourerAppearanceOnly,
-                liveAppearance: _previewingGearsetId == null && !glamourerAppearanceOnly); // worn look: Glamourer's live face/hair
+                liveAppearance: forceLiveGlamourer || (_previewingGearsetId == null && !glamourerAppearanceOnly)); // worn look: Glamourer's live face/hair
         }
 
         // weapons tried on in the Try On drawer (they can't be swapped live, see _weaponTryOn)
@@ -1187,7 +1211,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
             RefreshBackground();
             ApplyLighting();
-            CalibrateCameraAndApplyPreset(_config.CameraPreset);
+            CalibrateCameraAndApplyPreset(InspectMode ? CameraPreset.HeroicFullBody : _config.CameraPreset);
             RestorePausedFrame();
         }
         catch (Exception ex)
@@ -1249,7 +1273,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void ApplyCameraPreset(CameraPreset preset)
     {
-        _config.CameraPreset = preset;
+        if (!InspectMode) _config.CameraPreset = preset;
         _userCamera = null;
         if (_charaView == null || !_isSetup) return;
 
@@ -1611,10 +1635,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _emoteDrawsWeapon;  // the active emote draws the weapon (Emote.DrawsWeapon): keep it drawn meanwhile
 
     /// <summary>Weapon drawn on the stage: the user's choice, or forced while a weapon-drawing emote plays.</summary>
-    private bool WeaponDrawnNow => _weaponDrawn || (_activeEmoteTimelineId != 0 && _emoteBannerPose != 0 && _emoteDrawsWeapon);
+    private bool WeaponDrawnNow => InspectMode
+        ? (_inspectWeaponDrawn || (_activeEmoteTimelineId != 0 && _emoteBannerPose != 0 && _emoteDrawsWeapon))
+        : (_weaponDrawn || (_activeEmoteTimelineId != 0 && _emoteBannerPose != 0 && _emoteDrawsWeapon));
 
     /// <summary>Portrait pose currently driving the body: the emote's own pose while one is active, else the chosen pose.</summary>
-    private ushort CurrentPortraitPose => InspectMode && _inspectShowcasePose != 0 ? _inspectShowcasePose // an examined player's showcase
+    private ushort CurrentPortraitPose => InspectMode && _inspectShowcaseActive
+        ? (_activeEmoteTimelineId != 0 ? _emoteBannerPose : _inspectShowcasePose)
         : _activeEmoteTimelineId != 0 ? _emoteBannerPose
         : _chainedPose != 0 ? _chainedPose : _activePoseId;
 
@@ -1953,8 +1980,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var wantPaused = (_isPaused && _restoreEmoteRemaining <= 0f) || _customPose.HasActivePose
                          || (_holdEndPose != 0 && _holdEndPose == CurrentPortraitPose && _activeEmoteTimelineId == 0);
         // Examine showcase: our hidden actor must animate (its bones drive the game's Examine actor), whatever the
-        // user's own pause state is
-        if (InspectMode && _inspectShowcasePose != 0) wantPaused = _showcasePaused;
+        // user's own pause state is; paused non-banner emotes replay until _restoreEmoteRemaining hits 0, then pause.
+        if (InspectMode && _inspectShowcaseActive) wantPaused = _showcasePaused && _restoreEmoteRemaining <= 0f;
         // "Resume" on the portrait restarts its pose timeline, which cancels a running emote (one-shots like
         // /blowkiss were cut on the next frame). While an emote is active and we want playback, leave it alone —
         // SetPaused(false) already resumes explicitly.
@@ -2031,6 +2058,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _weaponDrawn = s.WeaponDrawn;
             _weaponHidden = s.WeaponHidden;
             _userCamera = s.Camera;
+            if (s.CameraPreset.HasValue) _config.CameraPreset = s.CameraPreset.Value;
             _config.Lighting = s.Lighting;
             _config.UseHeadgearOverride = s.UseHeadgearOverride;
             _config.HideHeadgearOverride = s.HideHeadgearOverride;
@@ -2119,6 +2147,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         WeaponDrawn = s.WeaponDrawn,
         WeaponHidden = s.WeaponHidden,
         Camera = s.Camera,
+        CameraPreset = s.CameraPreset,
         Lighting = s.Lighting,
         UseHeadgearOverride = s.UseHeadgearOverride,
         HideHeadgearOverride = s.HideHeadgearOverride,
@@ -2127,6 +2156,19 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         GazeX = s.GazeX,
         GazeY = s.GazeY,
         GazeHead = s.GazeHead,
+    };
+
+    /// <summary>Live camera snapshot for the active job on stage (whether preset or user-adjusted).</summary>
+    public StageSceneSnapshot? CaptureLiveCamera()
+        => !InspectMode && _charaView != null && _isSetup && _cameraCalibrated ? CaptureCamera() : null;
+
+    /// <summary>Canonical camera snapshot for one of the four built-in presets.</summary>
+    public static StageSceneSnapshot PresetToCameraSnapshot(CameraPreset preset) => preset switch
+    {
+        CameraPreset.LowAngleEpic   => new() { OrbitYaw =  0.30f, OrbitPitch = -0.10f, OrbitDistanceRatio = 1.38f, CameraZoom = 104f, PanX = 0f, PanYRatio = 0.56f },
+        CameraPreset.UpperBody      => new() { OrbitYaw =  0.14f, OrbitPitch =  0.03f, OrbitDistanceRatio = 1.05f, CameraZoom = 152f, PanX = 0f, PanYRatio = 0.78f },
+        CameraPreset.WeaponShowcase => new() { OrbitYaw = -0.48f, OrbitPitch = -0.02f, OrbitDistanceRatio = 1.48f, CameraZoom =  90f, PanX = 0f, PanYRatio = 0.56f },
+        _                           => new() { OrbitYaw =  0.22f, OrbitPitch =  0.02f, OrbitDistanceRatio = 1.44f, CameraZoom =  96f, PanX = 0f, PanYRatio = 0.56f },
     };
 
     /// <summary>Saves the current job's stage look into the configuration now (before reading it, e.g. for the showcase).</summary>
@@ -2141,16 +2183,20 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var settled = SceneSettled;
         var prev = _config.StageByJob.GetValueOrDefault(job);
         var keepPrev = !settled && prev != null && job == _stageJobId;
+        var poseTime = keepPrev && _isPaused ? prev!.PoseTime : _currentAnimTime;
+        if (settled && _isPaused && _charaView != null && IsReady && _activeEmoteTimelineId == 0 && poseTime <= 0.001f)
+            poseTime = _charaView->GetAnimationTime();
         _config.StageByJob[job] = new JobStageState
         {
             ExpressionId = _expressionId,
             FacialEmoteTimelineId = _facialTimelineId,
             Paused = _isPaused,
-            PoseTime = keepPrev && _isPaused ? prev!.PoseTime : _currentAnimTime,
+            PoseTime = poseTime,
             EmoteElapsed = keepPrev && _isPaused ? prev!.EmoteElapsed : _emoteElapsed,
             WeaponDrawn = _weaponDrawn,
             WeaponHidden = _weaponHidden,
             Camera = _userCamera != null && _isSetup && _cameraCalibrated && settled ? CaptureCamera() : _userCamera,
+            CameraPreset = _config.CameraPreset,
             Lighting = _config.Lighting,
             UseHeadgearOverride = _config.UseHeadgearOverride,
             HideHeadgearOverride = _config.HideHeadgearOverride,
@@ -2765,7 +2811,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (_charaView == null || !_isSetup) return;
 
-        var (dirColor, dirBright, dirVert, dirHoriz, ambColor, ambBright) = GetLightingValues(_config.Lighting);
+        var preset = InspectMode && _showcaseLighting.HasValue ? _showcaseLighting.Value : _config.Lighting;
+        var (dirColor, dirBright, dirVert, dirHoriz, ambColor, ambBright) = GetLightingValues(preset);
 
         _charaView->SetDirectionalLightingColor(
             (uint)Math.Clamp((int)(dirColor.X * 255f), 0, 255),
@@ -2828,74 +2875,204 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectNativeLookY = null;
     }
 
-    private ushort _inspectShowcasePose;   // portrait pose our hidden actor plays for the examined player's showcase
+    private bool _inspectShowcaseActive;
+    private ushort _inspectShowcasePose;       // portrait pose our hidden actor plays for the examined player's showcase (0 when non-banner emote)
     private bool _showcasePaused;
+    private float _showcaseTime;
+    private int _showcaseSeekTick;
+    private LightingPreset? _showcaseLighting;
     private Configuration? _showcaseBgConfig;  // their background while it is shown (never saved)
 
     /// <summary>The examined player's shared particles while their showcase is shown (null = the user's own).</summary>
     public ParticleStyle? InspectParticles { get; private set; }
 
+    /// <summary>Theme currently shown on stage (the examined player's showcase theme while active, else the user's own).</summary>
+    public StageTheme EffectiveTheme => InspectMode && _showcaseBgConfig != null ? _showcaseBgConfig.Theme : _config.Theme;
+
     /// <summary>True while an examined player's shared scene is applied.</summary>
-    public bool InspectShowcaseActive => InspectMode && _inspectShowcasePose != 0;
+    public bool InspectShowcaseActive => InspectMode && _inspectShowcaseActive;
 
     /// <summary>
     /// Applies an examined player's shared scene (Vitrine). Our stage actor — built with their look — plays their pose
-    /// or emote, expression and paused frame; its bones are mirrored onto the game's Examine actor, which renders with
-    /// their mods (CustomPoseService.SetMirror). The weapon isn't a bone: the game's own draw on the Examine CharaView
-    /// puts it in the hands. Background and particles are shown without touching the user's settings.
-    /// Returns false while the stage isn't ready (try again next frame).
+    /// or emote, expression, facial emote, gaze and paused frame; its bones are mirrored onto the game's Examine actor,
+    /// which renders with their mods (CustomPoseService.SetMirror). The weapon isn't a bone: the game's own draw on the
+    /// Examine CharaView puts it in the hands. Camera/zoom, background and particles are shown without touching the
+    /// user's settings. Returns false while the stage isn't ready (try again next frame).
     /// </summary>
     public bool ApplyInspectShowcase(ShowcaseJob job)
     {
-        if (!InspectMode || _charaView == null || !IsReady || _stylePending) return false;
-        // when the game's Examine view will be shown, wait for it (the weapon draw is done on its CharaView)
+        // Wait until ForceWeaponAndPoseState (_sceneSettled) and camera calibration finished so nothing overwrites the showcase.
+        if (!InspectMode || _charaView == null || !IsReady || _stylePending || !_sceneSettled || !_cameraCalibrated) return false;
+        // When the game's Examine view is showing this target, wait until it is ready and ApplyWorldLook finished.
         var agent = AgentInspect.Instance();
-        if (agent != null && agent->AgentInterface.IsAgentActive() && !_gameInspectReady
+        var gameInspectAlive = agent != null && agent->AgentInterface.IsAgentActive()
+            && (_inspectTargetEntityId == 0 || agent->RequestEntityId == _inspectTargetEntityId || agent->CurrentEntityId == _inspectTargetEntityId);
+        if (gameInspectAlive && (!_gameInspectReady || _gameInspectRedrawPending || _gameInspectLookPending)
             && DateTime.UtcNow - _inspectLoadedUtc < TimeSpan.FromSeconds(6)) return false;
-        var pose = job.Pose;
-        var drawsWeapon = false;
+
+        var ch = _charaView->GetCharacter();
+        _inspectShowcaseActive = true;
+        _inspectShowcasePose = 0;
+        _holdEndPose = 0; _hePose = 0; _chainedPose = 0;
+        _activeEmoteTimelineId = 0;
+        _emoteBannerPose = 0;
+        _emoteDrawsWeapon = false;
+        _emoteViaController = false;
+        _restoreEmoteRemaining = 0f;
+        _showcaseSeekTick = 0;
+
+        _expressionId = job.Expression;
+        _facialTimelineId = job.FacialEmote;
+        _facialSlot = -1;
+        _facialReplayCooldown = 0;
+        _isPaused = job.Paused;
+        _showcasePaused = job.Paused;
+        _currentAnimTime = Math.Max(0f, job.PoseTime);
+        _showcaseTime = _currentAnimTime;
+        _emoteElapsed = Math.Max(0f, job.EmoteElapsed);
+
+        _charaView->SetExpression(job.Expression);
+
+        var emotePlayed = false;
         if (job.EmoteTimeline != 0)
         {
             var emoteId = _gameData.GetEmoteIdForTimeline(job.EmoteTimeline);
             var bannerPose = emoteId != 0 ? _gameData.GetBannerPoseForEmote(emoteId) : (ushort)0;
-            if (bannerPose != 0) { pose = bannerPose; drawsWeapon = _gameData.EmoteDrawsWeapon(emoteId); }
+            if (bannerPose != 0)
+            {
+                _activeEmoteTimelineId = job.EmoteTimeline;
+                _emoteBannerPose = bannerPose;
+                _emoteDrawsWeapon = _gameData.EmoteDrawsWeapon(emoteId);
+                _inspectShowcasePose = bannerPose;
+                _activePoseId = bannerPose;
+                if (job.Paused && _showcaseTime > 0.01f) _charaView->SetPoseTimed(bannerPose, _showcaseTime);
+                else _charaView->SetPose(bannerPose);
+                _charaView->ToggleAnimationPlayback(job.Paused);
+                emotePlayed = true;
+            }
+            else if (ch != null)
+            {
+                // Non-banner body emote (e.g. /dance, /beesknees): drive via EmoteController / TimelineSequencer.
+                _activeEmoteTimelineId = job.EmoteTimeline;
+                _emoteDrawsWeapon = emoteId != 0 && _gameData.EmoteDrawsWeapon(emoteId);
+                _activePoseId = job.Pose > 0 ? job.Pose : (ushort)1;
+                _charaView->SetPose(_activePoseId); // lets SetExpression latch before the body emote starts
+                BeginBodyEmote(ch, job.EmoteTimeline);
+                if (job.Paused && _emoteElapsed > 0.05f)
+                {
+                    _restoreEmoteRemaining = _emoteElapsed;
+                    _charaView->ToggleAnimationPlayback(false);
+                }
+                else
+                {
+                    _charaView->ToggleAnimationPlayback(job.Paused);
+                }
+                emotePlayed = true;
+            }
         }
-        if (pose == 0) return true; // nothing playable shared for this job
 
-        _inspectShowcasePose = pose;
-        _showcasePaused = job.Paused;
-        _charaView->SetExpression(job.Expression);
-        if (job.Paused && job.PoseTime > 0f) _charaView->SetPoseTimed(pose, job.PoseTime);
-        else _charaView->SetPose(pose);
-        _charaView->ToggleAnimationPlayback(job.Paused);
+        if (!emotePlayed)
+        {
+            var pose = job.Pose > 0 ? job.Pose : (ushort)1;
+            _inspectShowcasePose = pose;
+            _activePoseId = pose;
+            if (job.Paused && _showcaseTime > 0.01f) _charaView->SetPoseTimed(pose, _showcaseTime);
+            else _charaView->SetPose(pose);
+            _charaView->ToggleAnimationPlayback(job.Paused);
+        }
 
-        _inspectWeaponDrawn = job.WeaponDrawn || drawsWeapon;
+        if (job.FacialEmote != 0 && ch != null)
+            ch->Timeline.TimelineSequencer.PlayTimeline(job.FacialEmote, null);
+
+        // Weapon / headgear / visor (on both our _charaView fallback and the game's Examine CharaView)
+        _inspectWeaponDrawn = job.WeaponDrawn || _emoteDrawsWeapon;
         _inspectWeaponHidden = job.WeaponHidden;
+        if (job.HideHeadgear is { } hideHelm) _inspectHelmHidden = hideHelm;
+        if (job.CloseVisor is { } closeVisor) _inspectVisorClosed = closeVisor;
+
+        _charaView->ToggleGearVisibility(_inspectHelmHidden, _inspectWeaponHidden, _inspectVisorClosed, false);
+        if (_inspectWeaponDrawn)
+        {
+            _charaView->ToggleDrawWeapon(false);
+            _charaView->ToggleDrawWeapon(true);
+        }
+        else
+        {
+            _charaView->ToggleDrawWeapon(false);
+        }
+        ApplyWeaponVisibilityToCharacter(ch, drawn: !_inspectWeaponHidden);
         ApplyInspectWeaponAndGear(animateDraw: true); // the game's own draw moves the weapon to the hands
 
-        if (job.Background is { } bg && (StageTheme)bg.Theme != StageTheme.CustomImage)
+        // Gaze
+        if (job.Gaze is { } gz && gz.Mode != 0)
+        {
+            _gazeMode = Math.Clamp(gz.Mode, 0, 2);
+            _gazeManual = new Vector2(Math.Clamp(gz.X, -1f, 1f), Math.Clamp(gz.Y, -1f, 1f));
+            _gazeHead = gz.Head;
+        }
+        else
+        {
+            _gazeMode = 0;
+            _gazeManual = Vector2.Zero;
+            _gazeHead = true;
+        }
+        ApplyGaze(force: true);
+
+        // Lighting (applied to our _charaView fallback)
+        _showcaseLighting = job.Lighting is { } l && Enum.IsDefined(typeof(LightingPreset), l) && (LightingPreset)l != LightingPreset.Custom
+            ? (LightingPreset)l
+            : null;
+        ApplyLighting();
+
+        // Camera & Zoom (perspective on _charaView + matching orthographic zoom & pan on Examine CharaView)
+        if (job.Camera is { } cam && cam.DistRatio > 0.05f)
+        {
+            var snap = new StageSceneSnapshot
+            {
+                OrbitYaw = Math.Clamp(cam.Yaw, -MathF.PI * 2f, MathF.PI * 2f),
+                OrbitPitch = Math.Clamp(cam.Pitch, -0.78f, 0.88f),
+                OrbitDistanceRatio = Math.Clamp(cam.DistRatio, 0.45f, 3.2f),
+                CameraZoom = Math.Clamp(cam.Zoom, 0f, 195f),
+                PanX = Math.Clamp(cam.PanX, -1.2f, 1.2f),
+                PanYRatio = Math.Clamp(cam.PanYRatio, 0.05f, 1.35f),
+            };
+            ApplyCameraSnapshot(snap);
+            var distFactor = 1.44f / snap.OrbitDistanceRatio;
+            var fovFactor = MathF.Exp((snap.CameraZoom - 96f) * 0.0052f);
+            _gameInspectZoom = Math.Clamp(distFactor * fovFactor, 0.55f, 3.0f);
+        }
+
+        // Background & Particles (FollowCurrentZoneBg MUST be false so viewer's current zone doesn't override owner's region!)
+        if (job.Background is { } bg && Enum.IsDefined(typeof(StageTheme), bg.Theme) && (StageTheme)bg.Theme != StageTheme.CustomImage)
         {
             _showcaseBgConfig = new Configuration
             {
                 Theme = (StageTheme)bg.Theme,
+                FollowCurrentZoneBg = false,
                 SelectedRegionBgId = bg.Region,
                 SelectedCharaCardBgId = bg.CharaCard,
                 SelectedBannerBgId = bg.Banner,
-                BackgroundPanX = bg.PanX,
-                BackgroundBrightness = _config.BackgroundBrightness,
-                BackgroundBlurRadius = _config.BackgroundBlurRadius,
+                BackgroundPanX = Math.Clamp(bg.PanX, -1f, 1f),
+                BackgroundBrightness = bg.Brightness.HasValue ? Math.Clamp(bg.Brightness.Value, 0.25f, 1.35f) : _config.BackgroundBrightness,
+                BackgroundBlurRadius = bg.Blur.HasValue ? Math.Clamp(bg.Blur.Value, 0, 18) : _config.BackgroundBlurRadius,
+                WidescreenStage = _config.WidescreenStage,
             };
-            InspectParticles = (ParticleStyle)bg.Particles;
+            InspectParticles = Enum.IsDefined(typeof(ParticleStyle), bg.Particles) ? (ParticleStyle)bg.Particles : ParticleStyle.None;
             RefreshBackground();
         }
-        _log.Information($"[Gearlight] Vitrine: pose {pose}{(job.Paused ? $" pausada em {job.PoseTime:F2}" : "")}, expressão {job.Expression}, arma {(_inspectWeaponDrawn ? "sacada" : "guardada")}.");
+
+        _log.Information($"[Gearlight] Vitrine aplicada: pose={_inspectShowcasePose}, emote={_activeEmoteTimelineId}, expr={job.Expression}, facial={job.FacialEmote}, pausada={job.Paused}({_showcaseTime:F2}s/{_emoteElapsed:F2}s), zoom={_gameInspectZoom:F2}, fundo={(job.Background != null ? $"{(StageTheme)job.Background.Theme}/{job.Background.Region}" : "padrão")}.");
         return true;
     }
 
-    private void ClearInspectShowcase()
+    public void ClearInspectShowcase()
     {
-        if (_inspectShowcasePose == 0 && _showcaseBgConfig == null && InspectParticles == null) return;
+        if (!_inspectShowcaseActive && _inspectShowcasePose == 0 && _showcaseBgConfig == null && InspectParticles == null && _showcaseLighting == null) return;
+        _inspectShowcaseActive = false;
         _inspectShowcasePose = 0;
+        _showcasePaused = false;
+        _showcaseTime = 0f;
+        _showcaseLighting = null;
         _customPose.SetMirror(null, null);
         var hadBg = _showcaseBgConfig != null;
         _showcaseBgConfig = null;
@@ -2927,10 +3104,17 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var cv = (CharaView*)&agent->CharaView;
         var ch = cv->State >= 6 ? cv->GetCharacter() : null;
         var own = _charaView != null ? _charaView->GetCharacter() : null;
-        // showcase: our (hidden) actor plays the shared pose, its bones drive the game's Examine actor (their mods)
-        if (_inspectShowcasePose != 0 && ch != null && own != null && ch->GameObject.DrawObject != null && own->GameObject.DrawObject != null)
+        // showcase: our (hidden) actor plays the shared pose/emote, its bones drive the game's Examine actor (their mods)
+        if (_inspectShowcaseActive && ch != null && own != null && ch->GameObject.DrawObject != null && own->GameObject.DrawObject != null)
         {
             _customPose.SetMirror((CharacterBase*)own->GameObject.DrawObject, (CharacterBase*)ch->GameObject.DrawObject);
+            // a paused banner showcase holds its exact frame: seek back whenever the frame drifts
+            if (_showcasePaused && _inspectShowcasePose != 0 && _showcaseTime > 0.01f && _charaView != null && ++_showcaseSeekTick % 10 == 0
+                && MathF.Abs(_charaView->GetAnimationTime() - _showcaseTime) > 0.05f)
+            {
+                _charaView->SetPoseTimed(_inspectShowcasePose, _showcaseTime);
+                _charaView->ToggleAnimationPlayback(true);
+            }
         }
         else _customPose.SetMirror(null, null);
         if (ch == null || own == null || !_cameraCalibrated || cv->Camera == null)
@@ -2999,13 +3183,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (_gameInspectOrigPos is { } op && Vector3.DistanceSquared((Vector3)ch->GameObject.Position, op) > 1e-6f)
             ch->SetPosition(op.X, op.Y, op.Z); // undo the actor move of the previous attempt
 
-        // Height: our target comes from a camera framed for perspective and a race-average height, which cut the legs
-        // of shorter characters off at the bottom. Its orthographic camera frames the whole body around the height
-        // it looks at, so keep the game's own height (captured before our first write) and only add our vertical pan.
+        // Height: anchor to neutral full-body target height (0.56 * _charHeight) so vertical pan (e.g. UpperBody = 0.78
+        // or manual pan) shifts the Examine camera proportionally up/down regardless of race height, without cutting legs.
         if (_gameInspectNativeLookY == null)
         {
             _gameInspectNativeLookY = sceneCam->LookAtVector.Y;
-            _gameInspectRefTargetY = Map(target).Y; // in their space (actors may stand at different heights)
+            var neutralTarget = new Vector3(_baseOrigin.X, _baseOrigin.Y + _charHeight * 0.56f, _baseOrigin.Z);
+            _gameInspectRefTargetY = Map(neutralTarget).Y; // in their space (actors may stand at different heights)
         }
         var dy = _gameInspectNativeLookY.Value - _gameInspectRefTargetY;
         target.Y += dy;

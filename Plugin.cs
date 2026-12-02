@@ -188,6 +188,7 @@ public sealed class Plugin : IDalamudPlugin
         // cache before the examined model loads, so it (skeleton included, e.g. IVCS) loads with the right player's mods
         _inspect.GameWindowLoading += () => { if (config.UseGearlightInspect) modIntegration.ResetPenumbraObjectCache(); };
         _armoryWindow.CloseGameInspectWindow = _inspect.CloseGameWindow;
+        _armoryWindow.BuildLocalInspectSnapshot = _inspect.BuildLocalSnapshot;
 
         var cmdInfo = new CommandInfo(OnCommand)
         {
