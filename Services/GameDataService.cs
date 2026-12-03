@@ -632,6 +632,25 @@ public sealed class GameDataService
                 foreach (var row in _bannerTimelines)
                     if (row.Type == 11 && row.AdditionalData.RowId != 0)
                         _bannerPoseByEmote.TryAdd(row.AdditionalData.RowId, (ushort)row.RowId);
+            // Some emotes have two rows with the same name: targeted first (bannerPose=0, e.g. Dote #146,
+            // All Saints' Charm #267) and untargeted second (real BannerTimeline pose: #147->37, #268->287).
+            // Link the same-name sibling so the emote plays natively through CharaViewPortrait without fighting EmoteController.
+            if (_emotes != null)
+            {
+                var bpByName = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (eid, bp) in _bannerPoseByEmote)
+                {
+                    var nm = _emotes.GetRowOrDefault(eid)?.Name.ExtractText();
+                    if (!string.IsNullOrWhiteSpace(nm)) bpByName.TryAdd(nm, bp);
+                }
+                foreach (var e in _emotes)
+                {
+                    if (e.RowId == 0 || _bannerPoseByEmote.ContainsKey(e.RowId)) continue;
+                    var nm = e.Name.ExtractText();
+                    if (!string.IsNullOrWhiteSpace(nm) && bpByName.TryGetValue(nm, out var bp))
+                        _bannerPoseByEmote.TryAdd(e.RowId, bp);
+                }
+            }
         }
         return _bannerPoseByEmote.TryGetValue(emoteId, out var pose) ? pose : (ushort)0;
     }
@@ -639,8 +658,8 @@ public sealed class GameDataService
     private readonly Dictionary<ushort, HashSet<ushort>> _emoteTimelineSets = new();
 
     /// <summary>
-    /// Every ActionTimeline an emote can put on the body (loop, intro, sitting/ground variants...), keyed by its main
-    /// (loop) timeline. Used to tell "our emote is playing" apart from another emote the game fell back to.
+    /// Every ActionTimeline an emote can put on the body (loop, intro, sitting/ground variants, and same-name
+    /// untargeted siblings), keyed by its main timeline. Used to tell "our emote is playing" apart from a fallback.
     /// </summary>
     public HashSet<ushort> GetEmoteTimelineSet(ushort mainTimelineId)
     {
@@ -648,8 +667,21 @@ public sealed class GameDataService
         set = new HashSet<ushort> { mainTimelineId };
         var emoteId = GetEmoteIdForTimeline(mainTimelineId);
         if (emoteId != 0 && _emotes?.GetRowOrDefault(emoteId) is { } row)
+        {
             for (var i = 0; i < row.ActionTimeline.Count; i++)
                 if (row.ActionTimeline[i].RowId != 0) set.Add((ushort)row.ActionTimeline[i].RowId);
+            var nm = row.Name.ExtractText();
+            if (!string.IsNullOrWhiteSpace(nm))
+            {
+                foreach (var sib in _emotes)
+                {
+                    if (sib.RowId == 0 || sib.RowId == emoteId) continue;
+                    if (!string.Equals(sib.Name.ExtractText(), nm, StringComparison.OrdinalIgnoreCase)) continue;
+                    for (var i = 0; i < sib.ActionTimeline.Count; i++)
+                        if (sib.ActionTimeline[i].RowId != 0) set.Add((ushort)sib.ActionTimeline[i].RowId);
+                }
+            }
+        }
         _emoteTimelineSets[mainTimelineId] = set;
         return set;
     }
