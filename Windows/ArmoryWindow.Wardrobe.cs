@@ -251,9 +251,13 @@ public sealed partial class ArmoryWindow
                 _wardrobePickerSlot = -1;
                 _hover = null;
                 _hoverThisFrame = null;
+                var backStash = _tryOnSceneStash;
                 _tryOnSceneStash = null;
                 _tryOnStandingPose = false;
                 _stageRenderer.SetTryOnStanding(false);
+                // Put the job's real saved scene back in config (and clear _stageJobId) BEFORE re-entering Inspect so
+                // StashForInspect doesn't stash Try On's Standing 1 and exiting Inspect later restores the real scene.
+                if (backStash != null) _stageRenderer.PrepareScene(backStash);
                 ShowInspect(returnSnap);
                 return;
             }

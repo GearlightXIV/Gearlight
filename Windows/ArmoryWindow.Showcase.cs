@@ -203,7 +203,7 @@ public sealed partial class ArmoryWindow
                 EmoteElapsed = paused && emoteTl != 0 ? Round2(st?.EmoteElapsed ?? 0f) : 0f,
                 WeaponDrawn = st?.WeaponDrawn ?? true,
                 WeaponHidden = st?.WeaponHidden ?? false,
-                HideHeadgear = st is { UseHeadgearOverride: true } ? st.HideHeadgearOverride : null,
+                HideHeadgear = st is { UseHeadgearOverride: true } && st.HideHeadgearOverride,
                 CloseVisor = st is { CloseVisorOverride: true } ? true : null,
                 Lighting = lighting != LightingPreset.Custom ? (int)lighting : null,
                 Camera = cam,

@@ -47,6 +47,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     // spawns its hand prop (WeaponSlot 2) before SetPoseTimed + ToggleAnimationPlayback(true) freezes it.
     private int _pausedEmotePropWarmupTicks;
     private int _pausedEmotePropWarmupGuard;
+    // Live paused-frame restore hold: SetPose / ToggleDrawWeapon / SetItemSlotData (e.g. leaving Try On) can reset
+    // CharaViewPortrait's timeline to 0 one or more frames later; re-enforce the exact paused time until it settles.
+    private float _pendingRestorePoseTime;
+    private int _pendingRestorePoseTicks;
 
     private bool NeedsPausedEmotePropWarmup =>
         !InspectMode && !_tryOnStanding && _isPaused && !_customPose.HasActivePose
@@ -497,7 +501,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                                 ArmPausedEmotePropWarmup();
                                 _charaView->ToggleAnimationPlayback(false);
                             }
-                            else if (_isPaused && keepTime > 0.01f)
+                            else if (_isPaused && !_tryOnStanding && keepTime > 0.01f)
                             {
                                 _currentAnimTime = keepTime;
                                 RestorePausedFrame();
@@ -535,6 +539,28 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                                 else _charaView->ToggleAnimationPlayback(true);
                                 _pauseStableFrames = 0;
                             }
+                        }
+                    }
+
+                    // Re-enforce a restored paused frame for several frames after SetPose / SetItemSlotData / rebuilds
+                    // so async CharaViewPortrait pose/equipment reloads never snap the timeline back to 0.
+                    if (_pendingRestorePoseTicks > 0 && _postModReapplyTicks == 0 && _pausedEmotePropWarmupTicks == 0)
+                    {
+                        if (_isPaused && !InspectMode && !_tryOnStanding && !_customPose.HasActivePose
+                            && CurrentPortraitPose > 0 && _pendingRestorePoseTime > 0.01f)
+                        {
+                            if (MathF.Abs(_charaView->GetAnimationTime() - _pendingRestorePoseTime) > 0.04f
+                                || !_charaView->IsAnimationPaused())
+                            {
+                                _charaView->SetPoseTimed(CurrentPortraitPose, _pendingRestorePoseTime);
+                                _charaView->ToggleAnimationPlayback(true);
+                                _currentAnimTime = _pendingRestorePoseTime;
+                            }
+                            _pendingRestorePoseTicks--;
+                        }
+                        else
+                        {
+                            _pendingRestorePoseTicks = 0;
                         }
                     }
 
@@ -592,9 +618,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                     TrackEmoteTime(deltaTime);
                     EnforceAnimationPauseState();
                     EnforceFacialEmote(activeChara);
-                    // While the stage is still restoring (equipping a gearset reloads it several times in a row) the
-                    // timeline may read 0: keep the frame we're restoring instead of overwriting it.
-                    if (SceneSettled) _currentAnimTime = _charaView->GetAnimationTime();
+                    // While the stage is still restoring (equipping a gearset reloads it several times in a row, or leaving
+                    // Try On is still settling SetItemSlotData) the timeline may read 0: keep the frame we're restoring.
+                    if (SceneSettled && _pendingRestorePoseTicks == 0) _currentAnimTime = _charaView->GetAnimationTime();
                     HoldOneShotPoseEnd(activeChara);
                     StatusText = string.Empty;
                 }
@@ -733,9 +759,17 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// inspected player shows neutral until their showcase (if any) loads.</summary>
     private void StashForInspect()
     {
-        // the camera too: orbiting / panning the examined player must not move our own character's camera
-        _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera,
-            _gazeMode, _gazeManual, _gazeHead, _activePoseId, _activeEmoteTimelineId, _emoteBannerPose, _emoteDrawsWeapon);
+        // When _stageJobId == 0 (e.g. BACK from Try On after PrepareScene restored StageByJob), skip stashing the
+        // temporary Try On stance so exiting Inspect later reloads the real job scene from StageByJob.
+        if (_stageJobId != 0)
+        {
+            _inspectStash ??= (_isPaused, _expressionId, _facialTimelineId, _currentAnimTime, _emoteElapsed, _userCamera,
+                _gazeMode, _gazeManual, _gazeHead, _activePoseId, _activeEmoteTimelineId, _emoteBannerPose, _emoteDrawsWeapon);
+        }
+        else
+        {
+            _inspectStash = null;
+        }
         // the examined player starts on neutral full-body framing, not on your character's angle (without mutating _config.CameraPreset)
         if (_cameraCalibrated) ApplyCameraPreset(CameraPreset.HeroicFullBody);
         _userCamera = null;
@@ -772,6 +806,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void LoadInspectPreview(InspectSnapshot inspect, bool selfPreview = false)
     {
         if (!IsSafeToRender()) return;
+        // Flush the local player's current paused frame / camera / gaze into StageByJob BEFORE entering InspectMode
+        // so Examine -> Copy Glamour -> Exit always recovers the exact saved frame even if paused just before Examine.
+        if (!InspectMode && !_tryOnStanding && _stageJobId != 0) StoreJobStage(_stageJobId);
         ClearInspectShowcase(); // another player: their own showcase (if any) is applied once the stage is up
         InspectMode = true; // MUST be set before StashForInspect() so ApplyCameraPreset never mutates _config.CameraPreset!
         StashForInspect();
@@ -1241,6 +1278,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _loadedSettleFrames = 0;
         _holdEndPose = 0; _hePose = 0; _chainedPose = 0;
         _pausedEmotePropWarmupTicks = 0;
+        _pendingRestorePoseTicks = 0;
         _ticksSinceSetup = 0;
         _loggedDiag = false;
         StatusText = Loc.T("Carregando modelo 3D...");
@@ -1505,14 +1543,27 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         else if (scene.PoseId > 0)
         {
+            // Set _isPaused and _currentAnimTime BEFORE SetPose so ForceWeaponAndPoseState inside SetPose already
+            // keeps animation playback paused instead of toggling playback on for a frame.
+            _isPaused = scene.State.Paused;
+            _config.PauseAnimation = scene.State.Paused;
+            _currentAnimTime = scene.State.Paused ? scene.State.PoseTime : 0f;
             SetPose(scene.PoseId, saveAsPreferred: true);
             if (scene.State.Paused)
             {
                 _isPaused = true;
                 _config.PauseAnimation = true;
                 _currentAnimTime = scene.State.PoseTime;
-                if (scene.State.PoseTime > 0.01f) SetPoseTime(scene.State.PoseTime);
-                else SetPaused(true);
+                if (scene.State.PoseTime > 0.01f)
+                {
+                    SetPoseTime(scene.State.PoseTime);
+                    _pendingRestorePoseTime = scene.State.PoseTime;
+                    _pendingRestorePoseTicks = 30;
+                }
+                else
+                {
+                    SetPaused(true);
+                }
             }
         }
         ApplyCameraPreset(scene.CameraPreset);
@@ -1523,6 +1574,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         SetGaze(scene.State.GazeMode, new Vector2(scene.State.GazeX, scene.State.GazeY), scene.State.GazeHead);
         if (_activeClassJobId != 0) StoreJobStage(_activeClassJobId);
+        _log.Information($"[Gearlight] RestorePoseAndCamera: pose={scene.PoseId}, emote={scene.EmoteTimelineId}, paused={scene.State.Paused}, time={scene.State.PoseTime:F2}s, tryOn={TryOnCount}.");
     }
 
     /// <summary>Turns the camera to face the character straight on (keeps distance, height and zoom).</summary>
@@ -1756,6 +1808,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (saveAsPreferred) _tryOnStanding = false; // the user picked a pose
         _pausedEmotePropWarmupTicks = 0;
+        _pendingRestorePoseTicks = 0;
         _emotePropRestartTicks = 0;
         _holdEndPose = 0; _hePose = 0; _chainedPose = 0; // picking a pose (even the same one) plays it again
         if (_activeEmoteTimelineId != 0 && _charaView != null && IsReady)
@@ -1791,6 +1844,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (saveAsPreferred) _tryOnStanding = false;
         _pausedEmotePropWarmupTicks = 0;
+        _pendingRestorePoseTicks = 0;
         _emotePropRestartTicks = 0;
         _customPose.ClearActivePose();
         var prevEmote = _activeEmoteTimelineId;
@@ -2237,6 +2291,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (_charaView == null || !IsReady) return;
         _pausedEmotePropWarmupTicks = 0;
+        _pendingRestorePoseTicks = 0;
         _isPaused = true;
         _config.PauseAnimation = true;
         _charaView->SetPoseTimed(CurrentPortraitPose, Math.Max(0f, seconds));
@@ -2306,7 +2361,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// <summary>Persists camera + exact paused frame so the scene survives plugin reloads and game restarts.</summary>
     private void SaveSceneSnapshot()
     {
-        if (InspectMode) return; // the scene on stage is someone else's
+        if (InspectMode || _tryOnStanding) return; // the scene on stage is someone else's or Try On's temporary stance
         var snap = _userCamera != null ? CaptureCamera() : new StageSceneSnapshot();
         snap.PoseTime = _currentAnimTime;
         snap.EmoteElapsed = _emoteElapsed;
@@ -2557,6 +2612,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _charaView->SetPoseTimed(CurrentPortraitPose, t);
             _charaView->ToggleAnimationPlayback(true);
             _currentAnimTime = t;
+            _pendingRestorePoseTime = t;
+            _pendingRestorePoseTicks = 20;
         }
     }
 
@@ -2908,6 +2965,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void SetPaused(bool paused)
     {
         _pausedEmotePropWarmupTicks = 0;
+        _pendingRestorePoseTicks = 0;
         _holdEndPose = 0; _hePose = 0;
         _isPaused = paused;
         _config.PauseAnimation = paused;
@@ -2981,6 +3039,19 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (ch == null) return;
 
         ch->DrawData.HideHeadgear(0, _inspectHelmHidden);
+        if (!_inspectHelmHidden)
+        {
+            var headId = ch->DrawData.EquipmentModelIds[0];
+            if (headId.Value != 0)
+            {
+                var model = (CharacterBase*)ch->GameObject.DrawObject;
+                if (model != null && model->GetModelType() == CharacterBase.ModelType.Human
+                    && ((Human*)model)->EquipmentModels[0].Value != headId.Value)
+                {
+                    ch->DrawData.LoadEquipment(DrawDataContainer.EquipmentSlot.Head, &headId, true);
+                }
+            }
+        }
         ch->DrawData.SetVisor(_inspectVisorClosed);
         if (animateDraw)
         {
@@ -3278,6 +3349,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _inspectShowcaseHasCamera = false;
         _showcaseLoadedProp = default;
         _showcaseChEmoteTriggered = false;
+        _showcaseChPropFreezeTicks = 0;
     }
 
     private bool _inspectShowcaseActive;
@@ -3296,6 +3368,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _inspectShowcaseHasCamera;    // showcase provided explicit camera framing: use owner's exact perspective camera & PanY above feet
     private WeaponModelId _showcaseLoadedProp; // emote prop (WeaponSlot 2, e.g. /tea cup) loaded onto the game's Examine actor
     private bool _showcaseChEmoteTriggered;    // true once we played the emote/timeline on the Examine actor so it spawns props natively
+    private int _showcaseChPropFreezeTicks;    // countdown once ch's prop spawned so its timeline freezes immediately (no stray looping VFX)
     private LightingPreset? _showcaseLighting;
     private Configuration? _showcaseBgConfig;  // their background while it is shown (never saved)
 
@@ -3521,6 +3594,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectPerspLogged = false;
         _showcaseLoadedProp = default;
         _showcaseChEmoteTriggered = false;
+        _showcaseChPropFreezeTicks = 0;
         _showcaseLighting = null;
         _customPose.SetMirrorGaze(false, false, Vector2.Zero);
         _customPose.SetMirrorScaleSource(null);
@@ -3583,9 +3657,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 }
                 : (ownProp.ModelId.Id != 0 && ownProp.ModelId.Type != 0 ? ownProp.ModelId : default);
             ref var chProp = ref ch->DrawData.Weapon((DrawDataContainer.WeaponSlot)2);
-            if (propWid.Id != 0 && !_showcaseChEmoteTriggered)
+            var ownPropDraw = ownProp.DrawData.DrawObject;
+            var chPropDraw = chProp.DrawData.DrawObject;
+            var ownPropVis = propWid.Id != 0 && !ownProp.IsHidden && ownPropDraw != null && (ownPropDraw->Flags & 0x01) != 0;
+            if (ownPropVis && !_showcaseChEmoteTriggered)
             {
                 _showcaseChEmoteTriggered = true;
+                _showcaseChPropFreezeTicks = 0;
                 _showcaseLoadedProp = propWid;
                 ch->Timeline.OverallSpeed = 1f;
                 _gameInspectFrames = -25; // let the emote timeline tick long enough to spawn & attach the prop natively
@@ -3601,12 +3679,18 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 }
                 _log.Information($"[Gearlight] Vitrine prop: disparado no Examine (prop={propWid.Id}/{propWid.Type}/{propWid.Variant}, emoteId={emoteId}, playedEmote={playedEmote}, bodyTl={ownBodyTl}).");
             }
-            var ownPropDraw = ownProp.DrawData.DrawObject;
-            var chPropDraw = chProp.DrawData.DrawObject;
-            if (chPropDraw != null && propWid.Id == 0)
+            // Once ch's emote prop has spawned and attached, freeze ch's timeline right away (CopyLivePose drives all
+            // body + prop bones from own; leaving ch's timeline running caused paused emotes like All Saints' Charm to
+            // keep looping and firing star/sparkle VFX out of nowhere, or /tea cups to despawn and respawn).
+            if (_showcaseChEmoteTriggered && chPropDraw != null && _gameInspectFrames <= 20)
             {
-                chProp.IsHidden = true;
-                chPropDraw->Flags = (byte)(chPropDraw->Flags & ~0x01);
+                if (++_showcaseChPropFreezeTicks >= 2)
+                    _gameInspectFrames = 21;
+            }
+            if (chPropDraw != null)
+            {
+                chProp.IsHidden = !ownPropVis;
+                chPropDraw->Flags = ownPropVis ? (byte)(chPropDraw->Flags | 0x01) : (byte)(chPropDraw->Flags & ~0x01);
             }
 
             // Mirror MainHand / OffHand visibility from own (if an emote prop like /tea hides the weapon, hide it on Examine too!)
@@ -3618,7 +3702,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var ownOhDraw = ownOh.DrawData.DrawObject;
             var chMhDraw = chMh.DrawData.DrawObject;
             var chOhDraw = chOh.DrawData.DrawObject;
-            var wantMhVis = !_inspectWeaponHidden && propWid.Id == 0 && !ownMh.IsHidden && (ownMhDraw == null || (ownMhDraw->Flags & 0x01) != 0);
+            var wantMhVis = !_inspectWeaponHidden && !ownPropVis && !ownMh.IsHidden && (ownMhDraw == null || (ownMhDraw->Flags & 0x01) != 0);
             if (chMhDraw != null)
             {
                 chMh.IsHidden = !wantMhVis;
@@ -3626,7 +3710,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             }
             if (chOh.ModelId.Id != 0 && chOhDraw != null)
             {
-                var wantOhVis = !_inspectWeaponHidden && propWid.Id == 0 && !ownOh.IsHidden && (ownOhDraw == null || (ownOhDraw->Flags & 0x01) != 0);
+                var wantOhVis = !_inspectWeaponHidden && !ownPropVis && !ownOh.IsHidden && (ownOhDraw == null || (ownOhDraw->Flags & 0x01) != 0);
                 chOh.IsHidden = !wantOhVis;
                 chOhDraw->Flags = wantOhVis ? (byte)(chOhDraw->Flags | 0x01) : (byte)(chOhDraw->Flags & ~0x01);
             }
@@ -3728,10 +3812,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             }
         }
 
-        // neutral and still: let the idle settle a moment, then stop the animation (for non-Showcase Examine only;
-        // during Showcase, CopyLivePose already mirrors every bone from own and freezing OverallSpeed stalls LookAt IK)
+        // Neutral and still: once the idle / weapon-draw / prop-spawn warmup finishes, freeze ch's own timeline.
+        // During Showcase, CopyLivePose drives 100% of ch's body/face/gaze/prop bones from own; freezing OverallSpeed
+        // stops ch's own timeline from looping and firing stray emote VFX (e.g. All Saints' Charm sparkles) while paused.
         if (++_gameInspectFrames > 20)
-            ch->Timeline.OverallSpeed = _inspectShowcaseActive ? 1f : 0f;
+            ch->Timeline.OverallSpeed = 0f;
 
         // same camera as our stage, moved/rotated from our actor onto theirs
         var (cam, target) = ComputeCameraVectors();
@@ -3892,10 +3977,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var sameBody = cur.Race == cust.Race && cur.Sex == cust.Sex && cur.Tribe == cust.Tribe && cur.BodyType == cust.BodyType;
             if (!sameBody) cust = cur; // a different body needs a full rebuild, which this actor doesn't allow
 
-            var isIndividualCol = _modIntegration.DescribeCollection(ch->GameObject.ObjectIndex).Contains("individual=True", StringComparison.Ordinal);
+            var colDesc = _modIntegration.DescribeCollection(ch->GameObject.ObjectIndex);
+            var isIndividualCol = colDesc.Contains("individual=True", StringComparison.Ordinal);
+            // Sync plugins (Lightless, Mare...) assign a non-Default temporary collection where individual=False;
+            // still force-reload equipment slots so Penumbra resolves every modded piece through that collection.
+            var hasModCol = isIndividualCol || (colDesc.Contains("válida=True", StringComparison.Ordinal) && !colDesc.StartsWith("Default", StringComparison.OrdinalIgnoreCase));
             var custChanged = !cur.Data.SequenceEqual(cust.Data);
             var customizeOk = true;
-            if (custChanged || isIndividualCol)
+            if (custChanged || hasModCol)
             {
                 ch->DrawData.CustomizeData = cust;
                 // zeroed ids = "changed": the game reloads those parts (Glamourer forces hair the same way)
@@ -3915,12 +4004,47 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 }
             }
 
+            EquipmentModelId headFinal = default;
             for (var i = 0; i < 10; i++)
             {
                 var id = worldHuman != null ? worldHuman->EquipmentModels[i]
                          : worldChara != null ? worldChara->DrawData.EquipmentModelIds[i] : ch->DrawData.EquipmentModelIds[i];
-                if (!isIndividualCol && ch->DrawData.EquipmentModelIds[i].Value == id.Value) continue;
+                // Headgear hidden on the world actor (e.g. /displayhead off or Glamourer Hat: Show=false) zeroes out
+                // worldHuman->EquipmentModels[0] while DrawData.EquipmentModelIds[0] still holds the actual head item.
+                // Preserve the head item so Examine / Showcase can show it whenever headgear is visible on stage!
+                if (i == 0 && id.Value == 0)
+                {
+                    if (worldChara != null && worldChara->DrawData.EquipmentModelIds[0].Value != 0)
+                        id = worldChara->DrawData.EquipmentModelIds[0];
+                    else if (ch->DrawData.EquipmentModelIds[0].Value != 0)
+                        id = ch->DrawData.EquipmentModelIds[0];
+                }
+                if (i == 0)
+                {
+                    headFinal = id;
+                    if (id.Value != 0 && !_inspectHelmHidden && ch->DrawData.IsHatHidden)
+                        ch->DrawData.HideHeadgear(0, false);
+                }
+                if (!hasModCol && ch->DrawData.EquipmentModelIds[i].Value == id.Value && (i != 0 || human->EquipmentModels[0].Value == id.Value)) continue;
                 ch->DrawData.LoadEquipment((DrawDataContainer.EquipmentSlot)i, &id, true);
+            }
+            // Facewear / Glasses: copy from the world actor too (Glamourer/synced glasses aren't in EquipmentModels[0..9]).
+            ushort gl0 = 0;
+            if (worldChara != null)
+            {
+                for (var g = 0; g < 2 && g < worldChara->DrawData.GlassesIds.Length && g < ch->DrawData.GlassesIds.Length; g++)
+                {
+                    var gid = worldChara->DrawData.GlassesIds[g];
+                    if (g == 0) gl0 = gid;
+                    if (ch->DrawData.GlassesIds[g] != gid || (hasModCol && gid != 0))
+                        ch->DrawData.SetGlasses(g, gid);
+                    if (worldHuman != null)
+                    {
+                        var gm = worldHuman->GlassesModels[g];
+                        if (gm.Value != 0 && (human->GlassesModels[g].Value != gm.Value || hasModCol))
+                            human->SetGlassesSlotModel((uint)g, &gm);
+                    }
+                }
             }
             // weapons: Glamourer (sync) swaps the world player's weapon models without touching its game data, so they
             // are read from the weapon models themselves and loaded the way Glamourer does (skip game object)
@@ -3960,7 +4084,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                     if (parts.Count > 0) worldScaleInfo = $", scales=[{string.Join(" ", parts)}]";
                 }
             }
-            _log.Information($"[Gearlight] Inspect: modelo recarregado ({weapons} arma(s) trocada(s), rosto/cabelo={customizeOk}, custH={cust.Height}->h={_charHeight:F2}{worldScaleInfo}, visual do mundo={(worldChara != null ? (sameBody ? "sim" : "corpo diferente") : "não, jogador longe")}).");
+            _log.Information($"[Gearlight] Inspect: modelo recarregado ({weapons} arma(s) trocada(s), rosto/cabelo={customizeOk}, head={headFinal.Id}/{headFinal.Variant}(hatHid={ch->DrawData.IsHatHidden},gl={gl0}), custH={cust.Height}->h={_charHeight:F2}{worldScaleInfo}, visual do mundo={(worldChara != null ? (sameBody ? "sim" : "corpo diferente") : "não, jogador longe")}).");
         }
         catch (Exception ex)
         {
