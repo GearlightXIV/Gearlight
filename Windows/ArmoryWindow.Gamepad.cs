@@ -184,12 +184,12 @@ public sealed partial class ArmoryWindow
         if (right != Vector2.Zero && _tourStep < 0)
         {
             if (overPanel) io.AddMouseWheelEvent(0f, right.Y * right.Length() * 14f * dt);
-            else _stageRenderer.Orbit(right.X * 2.6f * dt, -right.Y * 1.6f * dt);
+            else if (!StageLocked) _stageRenderer.Orbit(right.X * 2.6f * dt, -right.Y * 1.6f * dt);
         }
         var zoom = pad.Raw(GamepadButtons.L2) - pad.Raw(GamepadButtons.R2);
-        if (MathF.Abs(zoom) > 0.01f && !overPanel && _tourStep < 0) _stageRenderer.Zoom(zoom * 1.4f * dt);
-        if ((pressed & GamepadButtons.R3) != 0 && _tourStep < 0) _stageRenderer.ResetCamera();
-        if ((pressed & GamepadButtons.North) != 0 && _tourStep < 0 && _inspect == null) _stageRenderer.SetPaused(!_stageRenderer.IsPaused);
+        if (MathF.Abs(zoom) > 0.01f && !overPanel && _tourStep < 0 && !StageLocked) _stageRenderer.Zoom(zoom * 1.4f * dt);
+        if ((pressed & GamepadButtons.R3) != 0 && _tourStep < 0 && !StageLocked) _stageRenderer.ResetCamera();
+        if ((pressed & GamepadButtons.North) != 0 && _tourStep < 0 && _inspect == null && !StageLocked) _stageRenderer.SetPaused(!_stageRenderer.IsPaused);
 
         // L1 / R1: previous / next job (preview, like clicking it in the Jobs list)
         if ((pressed & (GamepadButtons.L1 | GamepadButtons.R1)) != 0 && _tourStep < 0 && _inspect == null && !_tryOnMode && _gearsets.Count > 1)

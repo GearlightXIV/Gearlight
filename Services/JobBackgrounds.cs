@@ -71,6 +71,8 @@ public class JobStageState
     public float GazeY { get; set; }
     /// <summary>Head turns with the eyes (otherwise only the eyes move).</summary>
     public bool GazeHead { get; set; } = true;
+    /// <summary>Scene locked: camera, pose / emote, pause, expression and gaze can't be changed by accident.</summary>
+    public bool Locked { get; set; }
 }
 
 /// <summary>

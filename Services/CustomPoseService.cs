@@ -221,6 +221,7 @@ public sealed unsafe class CustomPoseService : IDisposable
     private float _liveWeight = 1f; // 0..1 blend between the stage's own pose and the copied one (smooth in / out)
     private readonly Dictionary<(nint Src, nint Dst), int[]> _boneMaps = new();
     private readonly Dictionary<nint, bool[]> _centreBones = new(); // per target skeleton: root / hip / pelvis flags
+    private readonly Dictionary<nint, bool[]> _mirrorTransBones = new();
 
     public bool HasLiveSource => _liveSource != null;
 
@@ -229,16 +230,30 @@ public sealed unsafe class CustomPoseService : IDisposable
     private int _mirrorDiag;
     private CharacterBase* _mirrorSrc;
     private CharacterBase* _mirrorDst;
+    private CharacterBase* _mirrorMhSrc, _mirrorMhDst;
+    private CharacterBase* _mirrorOhSrc, _mirrorOhDst;
+    private CharacterBase* _mirrorPropSrc, _mirrorPropDst;
 
-    public void SetMirror(CharacterBase* source, CharacterBase* target)
+    public void SetMirror(
+        CharacterBase* source,
+        CharacterBase* target,
+        CharacterBase* mhSrc = null, CharacterBase* mhDst = null,
+        CharacterBase* ohSrc = null, CharacterBase* ohDst = null,
+        CharacterBase* propSrc = null, CharacterBase* propDst = null)
     {
         lock (_targetLock)
         {
-            if (_mirrorSrc == source && _mirrorDst == target) return;
+            var bodyChanged = _mirrorSrc != source || _mirrorDst != target;
             _mirrorSrc = source;
             _mirrorDst = target;
+            _mirrorMhSrc = mhSrc; _mirrorMhDst = mhDst;
+            _mirrorOhSrc = ohSrc; _mirrorOhDst = ohDst;
+            _mirrorPropSrc = propSrc; _mirrorPropDst = propDst;
+            if (!bodyChanged) return;
+            _mirrorDiag = 0;
             _boneMaps.Clear();
             _centreBones.Clear();
+            _mirrorTransBones.Clear();
         }
     }
 
@@ -260,6 +275,10 @@ public sealed unsafe class CustomPoseService : IDisposable
     /// <summary>Root / hip / pelvis: the bones whose position carries the whole body's movement.</summary>
     private static bool IsBodyCentreBone(string? name)
         => name is "n_root" or "n_hara" or "j_kosi";
+
+    /// <summary>Body centre + emote prop bone (n_throw) + weapon attachment bones (*buki*): need translations in Showcase mirror.</summary>
+    private static bool IsMirrorTranslationBone(string? name)
+        => name != null && (IsBodyCentreBone(name) || name == "n_throw" || name.Contains("buki", StringComparison.Ordinal));
 
     /// <summary>Shortest-path spherical blend of two Havok quaternions (t = 0 → a, 1 → b).</summary>
     private static hkQuaternionf Slerp(hkQuaternionf a, hkQuaternionf b, float t)
@@ -296,9 +315,18 @@ public sealed unsafe class CustomPoseService : IDisposable
         return flags;
     }
 
-    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst) => CopyLivePose(src, dst, _liveWeight, copyFaceTranslation: false);
+    private bool[] MirrorTransBones(hkaSkeleton* dst)
+    {
+        if (_mirrorTransBones.TryGetValue((nint)dst, out var flags)) return flags;
+        flags = new bool[dst->Bones.Length];
+        for (var i = 0; i < flags.Length; i++) flags[i] = IsMirrorTranslationBone(dst->Bones[i].Name.String);
+        _mirrorTransBones[(nint)dst] = flags;
+        return flags;
+    }
 
-    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst, float weight, bool copyFaceTranslation = false)
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst) => CopyLivePose(src, dst, _liveWeight, mirrorMode: false, copyAllTranslations: false);
+
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst, float weight, bool mirrorMode = false, bool copyAllTranslations = false)
     {
         var count = Math.Min(src->PartialSkeletonCount, dst->PartialSkeletonCount);
         if (count <= 0 || count > 16 || src->PartialSkeletons == null || dst->PartialSkeletons == null) return;
@@ -313,8 +341,8 @@ public sealed unsafe class CustomPoseService : IDisposable
             var sLocal = sPose->GetSyncedPoseLocalSpace();
             if (sLocal == null) continue;
             var map = BoneMap(sPose->Skeleton, dPose->Skeleton);
-            var centre = p == 0 ? CentreBones(dPose->Skeleton) : null;
-            var copyFace = copyFaceTranslation && p == 1;
+            var transFlags = p == 0 ? (mirrorMode ? MirrorTransBones(dPose->Skeleton) : CentreBones(dPose->Skeleton)) : null;
+            var copyFace = mirrorMode && p == 1;
             var n = Math.Min(map.Length, sLocal->Length);
             for (var i = 0; i < n; i++)
             {
@@ -324,14 +352,18 @@ public sealed unsafe class CustomPoseService : IDisposable
                 if (target == null) continue;
                 // blended with the stage's own rotation (what the game just computed for it) for a smooth in / out
                 target->Rotation = Slerp(target->Rotation, sLocal->Data[i].Rotation, weight);
-                // the body's centre also takes the character's position (and face bones in mirror mode need translations
-                // so facial expressions like smiles, winks and raised brows transfer faithfully)
-                if ((centre != null && d < centre.Length && centre[d]) || (copyFace && d != dPart->ConnectedBoneIndex))
+                // body centre (plus n_throw prop bone, *buki* weapon sockets, and face bones in mirror mode) also copy translation
+                if (copyAllTranslations || (transFlags != null && d < transFlags.Length && transFlags[d]) || (copyFace && d != dPart->ConnectedBoneIndex))
                 {
                     var a = target->Translation;
                     var b = sLocal->Data[i].Translation;
                     var w = weight;
                     target->Translation = new hkVector4f { X = a.X + (b.X - a.X) * w, Y = a.Y + (b.Y - a.Y) * w, Z = a.Z + (b.Z - a.Z) * w, W = a.W };
+                }
+                // Weapon / emote-prop skeletons (e.g. /tea cup, open grimoires) often toggle visibility via bone Scale (0 -> 1)
+                if (copyAllTranslations)
+                {
+                    target->Scale = sLocal->Data[i].Scale;
                 }
             }
             dPose->SyncModelSpace();
@@ -362,14 +394,29 @@ public sealed unsafe class CustomPoseService : IDisposable
         var result = _updateBonePhysicsHook!.Original(a1);
         if (_disposed) return result;
 
-        CharacterBase* mirrorSrc, mirrorDst;
-        lock (_targetLock) { mirrorSrc = _mirrorSrc; mirrorDst = _mirrorDst; }
+        CharacterBase* mirrorSrc, mirrorDst, mhSrc, mhDst, ohSrc, ohDst, propSrc, propDst;
+        lock (_targetLock)
+        {
+            mirrorSrc = _mirrorSrc; mirrorDst = _mirrorDst;
+            mhSrc = _mirrorMhSrc; mhDst = _mirrorMhDst;
+            ohSrc = _mirrorOhSrc; ohDst = _mirrorOhDst;
+            propSrc = _mirrorPropSrc; propDst = _mirrorPropDst;
+        }
         if (mirrorSrc != null && mirrorDst != null)
         {
             try
             {
-                if (mirrorSrc->Skeleton != null && mirrorDst->Skeleton != null)
-                    lock (_targetLock) CopyLivePose(mirrorSrc->Skeleton, mirrorDst->Skeleton, 1f, copyFaceTranslation: true);
+                lock (_targetLock)
+                {
+                    if (mirrorSrc->Skeleton != null && mirrorDst->Skeleton != null)
+                        CopyLivePose(mirrorSrc->Skeleton, mirrorDst->Skeleton, 1f, mirrorMode: true, copyAllTranslations: false);
+                    if (mhSrc != null && mhDst != null && mhSrc->Skeleton != null && mhDst->Skeleton != null)
+                        CopyLivePose(mhSrc->Skeleton, mhDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true);
+                    if (ohSrc != null && ohDst != null && ohSrc->Skeleton != null && ohDst->Skeleton != null)
+                        CopyLivePose(ohSrc->Skeleton, ohDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true);
+                    if (propSrc != null && propDst != null && propSrc->Skeleton != null && propDst->Skeleton != null)
+                        CopyLivePose(propSrc->Skeleton, propDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true);
+                }
                 if (++_mirrorDiag == 1)
                     _log.Information($"[Gearlight] Vitrine: espelhamento de ossos ativo (src partials={(mirrorSrc->Skeleton != null ? mirrorSrc->Skeleton->PartialSkeletonCount : -1)}, dst partials={(mirrorDst->Skeleton != null ? mirrorDst->Skeleton->PartialSkeletonCount : -1)}, mapas={_boneMaps.Count}).");
             }

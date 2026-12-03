@@ -262,7 +262,9 @@ public sealed partial class ArmoryWindow
             tagFg, tagBg, new Vector4(tagFg.X, tagFg.Y, tagFg.Z, 0.52f), dScale);
         var maxNameW = Math.Max(50f, max.X - rightPad - tagW - 8f * dScale - textX);
         AddTextFit(dl, new Vector2(textX, line1Y), ImGui.ColorConvertFloat4ToU32(rarityCol), bisSlot.ItemName, maxNameW);
-        var line2 = owned.Count > 0 ? $"{bisSlot.SlotName} • i{bisSlot.ItemLevel} • {string.Join(", ", owned)}" : $"{bisSlot.SlotName} • i{bisSlot.ItemLevel}";
+        // slot names are stored as pt-BR source keys (also in cached BiS sheets): translate when shown
+        var slotLabel = Loc.T(bisSlot.SlotName);
+        var line2 = owned.Count > 0 ? $"{slotLabel} • i{bisSlot.ItemLevel} • {string.Join(", ", owned)}" : $"{slotLabel} • i{bisSlot.ItemLevel}";
         AddTextFit(dl, new Vector2(textX, line2Y), ImGui.ColorConvertFloat4ToU32(ColTextDim), line2, Math.Max(40f, max.X - rightPad - textX));
 
         var meldsText = comp.MeldChecklist.Count > 0
@@ -277,7 +279,7 @@ public sealed partial class ArmoryWindow
         {
             ImGui.BeginTooltip();
             ImGui.TextColored(rarityCol, $"{bisSlot.ItemName} (i{bisSlot.ItemLevel})");
-            ImGui.TextColored(ColTextDim, bisSlot.SlotName);
+            ImGui.TextColored(ColTextDim, Loc.T(bisSlot.SlotName));
             if (equippedSlot != null && equippedSlot.ItemId > 0)
             {
                 ImGui.Separator();

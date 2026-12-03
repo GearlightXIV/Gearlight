@@ -53,6 +53,12 @@ public sealed partial class ArmoryWindow
 
             // Portrait poses, emotes and expressions live in the bottom pose picker; only .pose files are set up here.
             DrawFf80SectionDivider(Loc.T("POSE PERSONALIZADA (.pose)"), dScale);
+            var poseLocked = StageLocked;
+            if (poseLocked)
+            {
+                ImGui.TextColored(ColTextDim, Loc.T("Cena travada: destrave no cadeado da barra de baixo para mudar a pose."));
+                ImGui.BeginDisabled();
+            }
             var tabAvailW = ImGui.GetContentRegionAvail().X;
             {
                 ImGui.TextColored(_customPose.IsHookActive ? ColGold : new Vector4(1f, 0.45f, 0.42f, 1f),
@@ -150,6 +156,8 @@ public sealed partial class ArmoryWindow
                         _stageRenderer.ClearCustomPose();
                 }
             }
+
+            if (poseLocked) ImGui.EndDisabled();
 
             DrawFf80SectionDivider(Loc.T("MODS & OPÇÕES"), dScale);
             var mirrorGlam = _config.MirrorGlamourerOutfit;

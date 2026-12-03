@@ -19,6 +19,13 @@ public sealed class FfFonts : IDisposable
     private static bool LatinOnlyFontsUnusable => Gearlight.Localization.Loc.CurrentCode is "ja" or "zh" or "ko";
 
     private readonly IFontHandle _jupiterDial, _jupiterTitle, _jupiterMenu, _jupiterHeader;
+    // the menu font at larger window sizes: built by Dalamud from the bigger Jupiter glyphs at these exact pixel sizes,
+    // so the menu is never stretched (Jupiter23 is ~31 px; a big window asked ~39 px and it came out blurry)
+    private readonly IFontHandle _jupiterMenu36, _jupiterMenu42;
+    // Miedinger between its 24 px and 48 px game sizes (the HUD name asked ~32 px on a big window and was stretched)
+    private readonly IFontHandle _miedinger30, _miedinger36;
+    private IFontHandle Miedinger30 => LatinOnlyFontsUnusable ? AxisMedium : _miedinger30;
+    private IFontHandle Miedinger36 => LatinOnlyFontsUnusable ? AxisLarge : _miedinger36;
     private readonly IFontHandle _miedingerLarge, _miedingerHeader, _miedingerMedium, _miedingerSmall;
 
     public IFontHandle JupiterDial => LatinOnlyFontsUnusable ? AxisLarge : _jupiterDial;
@@ -41,6 +48,10 @@ public sealed class FfFonts : IDisposable
         _jupiterTitle = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter45));
         _jupiterMenu = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter23));
         _jupiterHeader = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.Jupiter20));
+        _jupiterMenu36 = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.Jupiter, 36f));
+        _jupiterMenu42 = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.Jupiter, 42f));
+        _miedinger30 = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.MiedingerMid, 30f));
+        _miedinger36 = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamily.MiedingerMid, 36f));
         _miedingerLarge = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid36));
         _miedingerHeader = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid18));
         _miedingerMedium = atlas.NewGameFontHandle(new GameFontStyle(GameFontFamilyAndSize.MiedingerMid14));
@@ -58,9 +69,21 @@ public sealed class FfFonts : IDisposable
     public IFontHandle PickAxis(float pixelSize) => Nearest(pixelSize,
         (AxisSmall, 12f), (AxisBody, 14f), (AxisMedium, 18f), (AxisLarge, 36f));
 
+    /// <summary>The menu (Jupiter) font whose native pixel size is closest to <paramref name="pixelSize"/>.</summary>
+    public IFontHandle PickJupiterMenu(float pixelSize)
+    {
+        if (LatinOnlyFontsUnusable) return AxisMedium;
+        (IFontHandle Font, float Px)[] fonts = [(_jupiterMenu, 23f * PtToPx), (_jupiterMenu36, 36f), (_jupiterMenu42, 42f)];
+        var best = fonts[0];
+        foreach (var f in fonts)
+            if (MathF.Abs(f.Px - pixelSize) < MathF.Abs(best.Px - pixelSize)) best = f;
+        return best.Font;
+    }
+
     /// <summary>Miedinger font whose native pixel size is closest to <paramref name="pixelSize"/>.</summary>
     public IFontHandle PickMiedinger(float pixelSize) => Nearest(pixelSize,
-        (MiedingerSmall, 12f), (MiedingerMedium, 14f), (MiedingerHeader, 18f), (MiedingerLarge, 36f));
+        (MiedingerSmall, 12f), (MiedingerMedium, 14f), (MiedingerHeader, 18f), (Miedinger30, 30f / PtToPx), (Miedinger36, 36f / PtToPx),
+        (MiedingerLarge, 36f));
 
     private static IFontHandle Nearest(float pixelSize, params (IFontHandle Font, float Pt)[] fonts)
     {
@@ -77,6 +100,10 @@ public sealed class FfFonts : IDisposable
         _jupiterTitle.Dispose();
         _jupiterMenu.Dispose();
         _jupiterHeader.Dispose();
+        _jupiterMenu36.Dispose();
+        _jupiterMenu42.Dispose();
+        _miedinger30.Dispose();
+        _miedinger36.Dispose();
         _miedingerLarge.Dispose();
         _miedingerHeader.Dispose();
         _miedingerMedium.Dispose();

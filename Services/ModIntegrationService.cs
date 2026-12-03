@@ -94,6 +94,43 @@ public sealed unsafe class ModIntegrationService : IDisposable
 
     private readonly ICallGateSubscriber<nint, int, object?>? _penumbraRedrawn;
     private readonly ICallGateSubscriber<int, uint, (int, JObject?)>? _glamourerGetState;
+
+    // Glamourer.SetItem.V3: (objectIndex, ApiEquipSlot, itemId, stains, key, ApplyFlag) -> GlamourerApiEc (0 = success)
+    private ICallGateSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int>? _glamourerSetItem;
+
+    // our chara-data slot -> Glamourer's ApiEquipSlot (belt has none)
+    private static readonly Dictionary<int, byte> GlamourerSlotBySlot = new()
+    {
+        [0] = 1, [1] = 2, [2] = 3, [3] = 4, [4] = 5, [6] = 7, [7] = 8, [8] = 9, [9] = 10, [10] = 11, [11] = 12, [12] = 14,
+    };
+
+    /// <summary>
+    /// Puts a look on the player's own character through Glamourer (visual only, like applying a design: any item,
+    /// anywhere; reverted from Glamourer). Empty slots are left as they are. Returns how many pieces Glamourer took,
+    /// or -1 when Glamourer isn't available.
+    /// </summary>
+    public int ApplyLookWithGlamourer(IEnumerable<(int Slot, uint ItemId, byte Stain0, byte Stain1)> pieces)
+    {
+        try
+        {
+            _glamourerSetItem ??= _pi.GetIpcSubscriber<int, byte, ulong, IReadOnlyList<byte>, uint, ulong, int>("Glamourer.SetItem.V3");
+            var applied = 0;
+            foreach (var p in pieces)
+            {
+                if (p.ItemId == 0 || !GlamourerSlotBySlot.TryGetValue(p.Slot, out var apiSlot)) continue;
+                const ulong flags = 0x01 | 0x02; // Once | Equipment (like applying a design)
+                var ec = _glamourerSetItem.InvokeFunc(0, apiSlot, p.ItemId, new[] { p.Stain0, p.Stain1 }, 0u, flags);
+                if (ec == 0) applied++;
+                else _log.Information($"[Gearlight] Glamourer recusou a peça {p.ItemId} (slot {p.Slot}): código {ec}.");
+            }
+            return applied;
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "[Gearlight] Glamourer.SetItem indisponível.");
+            return -1;
+        }
+    }
     private readonly ICallGateSubscriber<nint, object?>? _glamourerStateChanged;
 
     /// <summary>Address of the local player (set every frame by the stage renderer; IPC events compare against it).</summary>
@@ -447,7 +484,8 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 // designs still show, while the plate's gear is never overridden by a design's equipment.
                 var flags = appearanceOnly ? rule.TypeFlags & 2 : rule.TypeFlags;
                 if (flags == 0) continue;
-                ApplyDesignJsonToCharacterData(data, design, flags, useHeadgearOverride, closeVisorOverride);
+                ApplyDesignJsonToCharacterData(data, design, flags, useHeadgearOverride, closeVisorOverride,
+                    item => _gameData.IsItemEquippableByJob(item, classJobId));
                 appliedNames.Add(design["Name"]?.ToString() ?? rule.DesignId.ToString()[..8]);
             }
 
@@ -490,8 +528,10 @@ public sealed unsafe class ModIntegrationService : IDisposable
         JObject design,
         int typeFlags,
         bool useHeadgearOverride,
-        bool closeVisorOverride)
+        bool closeVisorOverride,
+        Func<uint, bool>? weaponFitsJob = null)
     {
+        var mainSkipped = false;
         var itemIds = data->ItemIds;
         var stain0 = data->ItemStain0Ids;
         var stain1 = data->ItemStain1Ids;
@@ -514,7 +554,12 @@ public sealed unsafe class ModIntegrationService : IDisposable
                     // For weapons, ONLY override if it's a valid real weapon item ID (skip 0 / Glamourer sentinel 4294966911 so gearset weapon stays as fallback!)
                     if (slotIdx is 0 or 1)
                     {
-                        if (itemId > 0 && itemId < 1_000_000)
+                        // like Glamourer itself: a design's weapon only goes on a job that can hold it (a Pictomancer
+                        // brush from a design shared by every job must not replace a Summoner's book); the off hand
+                        // follows the main hand
+                        var fits = itemId > 0 && itemId < 1_000_000 && (weaponFitsJob?.Invoke((uint)itemId) ?? true);
+                        if (slotIdx == 0) mainSkipped = !fits;
+                        if (fits && !(slotIdx == 1 && mainSkipped))
                             itemIds[slotIdx] = (uint)itemId;
                     }
                     else

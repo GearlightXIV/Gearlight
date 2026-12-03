@@ -95,6 +95,14 @@ public sealed partial class ArmoryWindow
 
     private static float Round2(float v) => MathF.Round(v, 2);
     private static float Round3(float v) => MathF.Round(v, 3);
+    private static float WrapAngle(float rad)
+    {
+        if (!float.IsFinite(rad)) return 0f;
+        rad %= MathF.Tau;
+        if (rad > MathF.PI) rad -= MathF.Tau;
+        if (rad < -MathF.PI) rad += MathF.Tau;
+        return rad;
+    }
 
     /// <summary>The user's scene for every job they set up on the stage (custom images and .pose files stay local).</summary>
     private ShowcaseDoc BuildShowcaseDoc()
@@ -147,7 +155,7 @@ public sealed partial class ArmoryWindow
                 ?? CharacterStageRenderer.PresetToCameraSnapshot(st?.CameraPreset ?? _config.CameraPreset);
             var cam = new ShowcaseCamera
             {
-                Yaw = Round3(camSnap.OrbitYaw),
+                Yaw = Round3(WrapAngle(camSnap.OrbitYaw)),
                 Pitch = Round3(camSnap.OrbitPitch),
                 DistRatio = Round3(camSnap.OrbitDistanceRatio),
                 Zoom = Round2(camSnap.CameraZoom),

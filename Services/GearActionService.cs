@@ -240,6 +240,70 @@ public sealed class GearActionService : IDisposable
             _log.Warning($"[Gearlight] Meld ErrorToast do jogo: '{message.TextValue}'");
     }
 
+    // ---------- filling the game's open Glamour Plate editor (Try On "build this look on a plate") ----------
+
+    /// <summary>The game's Glamour Plate editor is open and visible (opened by the player, not our hidden plate load).</summary>
+    public unsafe bool IsPlateEditorOpen
+    {
+        get
+        {
+            if (_suppressPlateWindow) return false;
+            var agent = AgentMiragePrismMiragePlate.Instance();
+            if (agent == null || !agent->AgentInterface.IsAgentActive() || agent->Data == null) return false;
+            var addon = GetAddon(PlateWindow);
+            // open mode 2 = "Plate Selection" (from the Gear Set list, anywhere): plates can only be picked there,
+            // edited only in the editor opened at a Glamour Dresser
+            return addon != null && addon->IsVisible && agent->Data->OpenMode != 2;
+        }
+    }
+
+    /// <summary>
+    /// Puts pieces into the plate currently selected in the game's editor, through the same game function as picking
+    /// a piece there (slot = Glamour Plate slot 0..11). Nothing is saved: the player checks and clicks Save in the
+    /// game's window. Returns how many slots were filled.
+    /// </summary>
+    public unsafe int FillOpenPlate(IEnumerable<(int PlateSlot, AgentMiragePrismMiragePlateData.ItemSource Source, uint SourceId, uint ItemId, byte Stain0, byte Stain1)> pieces)
+    {
+        if (!IsPlateEditorOpen) return 0;
+        var agent = AgentMiragePrismMiragePlate.Instance();
+        var data = agent->Data;
+        var previous = data->SelectedItemIndex;
+        var filled = 0;
+        try
+        {
+            foreach (var p in pieces)
+            {
+                if (p.PlateSlot is < 0 or > 11) continue;
+                data->SelectedItemIndex = (uint)p.PlateSlot;
+                agent->SetSelectedItemData(p.Source, p.SourceId, p.ItemId, p.Stain0, p.Stain1);
+                filled++;
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "[Gearlight] Falha ao preencher a Glamour Plate.");
+        }
+        finally
+        {
+            data->SelectedItemIndex = previous;
+        }
+        _log.Information($"[Gearlight] Glamour Plate: {filled} peça(s) colocada(s) no editor do jogo (não salvo; modo de abertura {data->OpenMode}).");
+        return filled;
+    }
+
+    /// <summary>How the open plate window was opened (logged: tells whether it can edit away from a Glamour Dresser).</summary>
+    public unsafe uint PlateEditorOpenMode
+    {
+        get
+        {
+            var agent = AgentMiragePrismMiragePlate.Instance();
+            return agent != null && agent->Data != null ? agent->Data->OpenMode : 0;
+        }
+    }
+
+    /// <summary>A short message in the game's own toast (Gearlight closes to let the player see the plate window).</summary>
+    public void ShowGameToast(string message) => _toastGui.ShowQuest(message);
+
     // ---------- loading Glamour Plates without showing the game's plate window ----------
 
     private const string PlateWindow = "MiragePrismMiragePlate";

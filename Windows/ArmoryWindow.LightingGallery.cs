@@ -133,7 +133,7 @@ public sealed partial class ArmoryWindow
         foreach (var (preset, name) in CameraCards)
         {
             if (DrawGalleryCard($"##cam_{preset}", Loc.T(name), !customCamera && _config.CameraPreset == preset, 16f / 10f,
-                    (dl, a, b) => DrawCameraPreview(dl, a, b, preset), dScale))
+                    (dl, a, b) => DrawCameraPreview(dl, a, b, preset), dScale) && !StageLocked)
             {
                 _stageRenderer.ApplyCameraPreset(preset);
                 _config.Save();

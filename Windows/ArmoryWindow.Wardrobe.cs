@@ -4,6 +4,7 @@ using Dalamud.Interface.Utility;
 using Gearlight.Localization;
 using Gearlight.Rendering;
 using Gearlight.Services;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 
 namespace Gearlight.Windows;
 
@@ -66,10 +67,37 @@ public sealed partial class ArmoryWindow
         _gameData.GetWardrobeIndex(); // start building the item list now
         _stageRenderer.LogStageItems();
         _tryOnSceneStash = _stageRenderer.CaptureScene("tryon");
+        // clothes are easier to judge standing: a plain standing pose, without touching the job's saved pose (the
+        // scene captured above comes back on exit; another pose can still be picked while in Try On)
+        _tryOnStandingPose = _tryOnSceneStash != null && _inspect == null;
+        _tryOnStandingPending = _tryOnStandingPose; // applied once the stage is up (it may still be loading)
+        _stageRenderer.SetTryOnStanding(_tryOnStandingPose); // also kept through the rebuilds of weapon try-ons
     }
+
+    private bool _tryOnStandingPending;
+
+    /// <summary>Puts the stage in the standing pose once it is ready (entering Try On from Examine reloads it first).</summary>
+    private void TickTryOnStandingPose()
+    {
+        if (!_tryOnStandingPending || !_tryOnMode) { _tryOnStandingPending = false; return; }
+        if (!_stageRenderer.IsReady || !_stageRenderer.SceneSettled || _stageRenderer.HoldingForPause) return;
+        _tryOnStandingPending = false;
+        if (_stageRenderer.ActivePoseId != StandingPoseId || _stageRenderer.ActiveEmoteTimelineId != 0 || _customPose.HasActivePose)
+            _stageRenderer.SetPose(StandingPoseId, saveAsPreferred: false);
+        // standing, but alive: a paused job scene would freeze it (the paused frame comes back on exit with the scene)
+        if (_stageRenderer.IsPaused) _stageRenderer.SetPaused(false);
+        // and the default full-body framing (the job's zoom / pan / angle come back with its scene on exit)
+        _stageRenderer.ApplyCameraPreset(CameraPreset.HeroicFullBody);
+        _stageRenderer.FaceFront(); // straight on: the preset's slight "heroic" angle isn't what you want to judge clothes
+    }
+
+    private const ushort StandingPoseId = 1; // "Standing 1"
+    private bool _tryOnStandingPose;
 
     private void TickPendingTryOnLook(GearsetInfo? selectedGearset)
     {
+        TickWardrobeDyePreview();
+        TickTryOnStandingPose();
         if (_pendingTryOnLook == null || _inspect != null) return;
         if (!_tryOnMode) { _pendingTryOnLook = null; return; }
         if (!_stageRenderer.IsReady || _stageRenderer.HoldingForPause) return;
@@ -97,7 +125,22 @@ public sealed partial class ArmoryWindow
         // every tried piece); otherwise just undo the pieces
         var stash = _tryOnSceneStash;
         _tryOnSceneStash = null;
-        if (stash != null && _stageRenderer.CaptureScene("tryon") is { } now && UndoKey(now) != UndoKey(stash)
+        // the standing pose isn't saved anywhere, so the scene would look unchanged: restore it explicitly
+        var forceRestore = _tryOnStandingPose;
+        _tryOnStandingPose = false;
+        _stageRenderer.SetTryOnStanding(false); // before the restore below (a rebuild must load the job's own pose)
+        // Only the pose / framing differ (our standing pose, or one picked in Try On): put them back live. A stage
+        // rebuild lost emote hand props (e.g. Drink Tea's cup). Paused frames and .pose files still need the rebuild.
+        if (stash != null && forceRestore && !stash.State.Paused && string.IsNullOrEmpty(stash.CustomPosePath)
+            && (stash.EmoteTimelineId > 0 || stash.PoseId > 0)
+            && _stageRenderer.CaptureScene("tryon") is { } current && UndoKeyBesidesPose(current) == UndoKeyBesidesPose(stash))
+        {
+            _stageRenderer.RestorePoseAndCamera(stash);
+            if (_stageRenderer.TryOnCount > 0) _stageRenderer.RevertAllTryOn();
+            _undoQuietUntil = DateTime.UtcNow.AddSeconds(2);
+            return;
+        }
+        if (stash != null && _stageRenderer.CaptureScene("tryon") is { } now && (forceRestore || UndoKey(now) != UndoKey(stash))
             && _stageRenderer.PrepareScene(stash))
         {
             var gs = _gearsets.FirstOrDefault(g => g.Id == _selectedGearsetId);
@@ -207,6 +250,8 @@ public sealed partial class ArmoryWindow
                 _hover = null;
                 _hoverThisFrame = null;
                 _tryOnSceneStash = null;
+                _tryOnStandingPose = false;
+                _stageRenderer.SetTryOnStanding(false);
                 ShowInspect(returnSnap);
                 return;
             }
@@ -607,10 +652,13 @@ public sealed partial class ArmoryWindow
             _openPickerNextFrame = true;
         }
         var tried = _stageRenderer.IsTriedOn(slot.SlotIndex);
-        if (slot.ItemId > 0 && _gameData.GetItemDyeCount(slot.ItemId) > 0 && ImGui.BeginMenu(Loc.T("Tingir")))
+        // the palette is its own popup beside the slot, on the outer side (a submenu opened over the character:
+        // ImGui places submenus itself)
+        if (slot.ItemId > 0 && _gameData.GetItemDyeCount(slot.ItemId) > 0 && ImGui.MenuItem(Loc.T("Tingir") + "..."))
         {
-            DrawWardrobeDyeContents(slot.SlotIndex, slot.ItemId, slot.Stain0Id, slot.Stain1Id);
-            ImGui.EndMenu();
+            _wardrobeDyeSlot = slot.SlotIndex;
+            _openDyeNextFrame = true;
+            ImGui.CloseCurrentPopup();
         }
         if (tried && ImGui.MenuItem(Loc.T("Desfazer")))
             _stageRenderer.RevertTryOn(slot.SlotIndex);
@@ -619,10 +667,63 @@ public sealed partial class ArmoryWindow
     }
 
     private bool _openPickerNextFrame;
+    private bool _openDyeNextFrame;
+    private int _wardrobeDyeSlot = -1;
 
-    /// <summary>Dye palette for a tried piece (used inside the slot's right-click menu).</summary>
+    /// <summary>The dye palette of a slot as a popup beside it, on the side away from the character.</summary>
+    private void DrawWardrobeDyePopup(GearSlotInfo slot, Vector2 capMin, Vector2 capMax, bool isLeftSide)
+    {
+        var midY = (capMin.Y + capMax.Y) * 0.5f;
+        ImGui.SetNextWindowPos(isLeftSide ? new Vector2(capMin.X - 10f, midY) : new Vector2(capMax.X + 10f, midY),
+            ImGuiCond.Always, isLeftSide ? new Vector2(1f, 0.5f) : new Vector2(0f, 0.5f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
+        if (!ImGui.BeginPopup("##WardrobeDyePopup"))
+        {
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar();
+            if (!_openDyeNextFrame && _wardrobeDyeSlot == slot.SlotIndex) _wardrobeDyeSlot = -1;
+            return;
+        }
+        ImGui.TextColored(ColGoldMuted, slot.ItemName);
+        ImGui.Separator();
+        DrawWardrobeDyeContents(slot.SlotIndex, slot.ItemId, slot.Stain0Id, slot.Stain1Id);
+        ImGui.EndPopup();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar();
+    }
+
+    // hover preview of a dye: the piece's dyes before the palette opened, what the stage shows now, last frame drawn
+    private (int Slot, uint Item, byte S0, byte S1)? _wDyeCommit;
+    private (byte, byte)? _wDyeShown;
+    private int _wDyeFrame;
+
+    /// <summary>Per frame: the dye palette closed while previewing a hovered dye — put the chosen dyes back.</summary>
+    private void TickWardrobeDyePreview()
+    {
+        if (_wDyeCommit is not { } c || ImGui.GetFrameCount() - _wDyeFrame <= 1) return;
+        if (_wDyeShown is { } shown && shown != (c.S0, c.S1) && _tryOnMode)
+            _stageRenderer.TryOnStage(c.Item, c.Slot, c.S0, c.S1);
+        _wDyeCommit = null;
+        _wDyeShown = null;
+    }
+
+    /// <summary>
+    /// Dye palette for a tried piece (inside the slot's right-click menu): hovering a dye shows it on the piece
+    /// (armor and accessories — a weapon's dye rebuilds the stage, so it only changes on click), clicking keeps it,
+    /// leaving or closing without a click puts the previous dyes back.
+    /// </summary>
     private void DrawWardrobeDyeContents(int slot, uint itemId, byte stain0, byte stain1)
     {
+        _wDyeFrame = ImGui.GetFrameCount();
+        if (_wDyeCommit is not { } commit || commit.Slot != slot || commit.Item != itemId)
+        {
+            _wDyeCommit = commit = (slot, itemId, stain0, stain1);
+            _wDyeShown = (stain0, stain1);
+        }
+        stain0 = commit.S0; // what was chosen, not what a hovered preview shows right now
+        stain1 = commit.S1;
         if (_gameData.GetItemDyeCount(itemId) >= 2)
         {
             ImGui.RadioButton(Loc.T("Canal 1"), ref _wardrobeDyeChannel, 0);
@@ -638,6 +739,7 @@ public sealed partial class ArmoryWindow
         var col = 0;
         var current = _wardrobeDyeChannel == 0 ? stain0 : stain1;
         byte? pick = null;
+        byte? hoverId = null;
         string? hoverName = null;
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(2f, 2f));
         foreach (var stain in palette)
@@ -655,18 +757,31 @@ public sealed partial class ArmoryWindow
                     ImGuiColorEditFlags.NoTooltip | (selected ? ImGuiColorEditFlags.None : ImGuiColorEditFlags.NoBorder), new Vector2(sw)))
                 pick = stain.Id;
             if (selected) ImGui.PopStyleColor();
-            if (ImGui.IsItemHovered()) hoverName = stain.Name;
+            if (ImGui.IsItemHovered()) { hoverName = stain.Name; hoverId = stain.Id; }
             col++;
         }
         ImGui.PopStyleVar();
         ImGui.TextColored(ColGoldMuted, hoverName ?? palette.FirstOrDefault(x => x.Id == current)?.Name ?? Loc.T("Sem tintura"));
         ImGui.Separator();
         if (ImGui.Selectable(Loc.T("Sem tintura"), false, ImGuiSelectableFlags.DontClosePopups)) pick = 0;
+        if (ImGui.IsItemHovered()) hoverId = 0;
 
+        (byte, byte) With(byte id) => _wardrobeDyeChannel == 0 ? (id, stain1) : (stain0, id);
         if (pick is { } p)
         {
-            var (s0, s1) = _wardrobeDyeChannel == 0 ? (p, stain1) : (stain0, p);
+            var (s0, s1) = With(p);
             _stageRenderer.TryOnStage(itemId, slot, s0, s1);
+            _wDyeCommit = (slot, itemId, s0, s1);
+            _wDyeShown = (s0, s1);
+        }
+        else if (slot >= 2)
+        {
+            var want = hoverId is { } h ? With(h) : (stain0, stain1);
+            if (_wDyeShown != want)
+            {
+                _stageRenderer.TryOnStage(itemId, slot, want.Item1, want.Item2);
+                _wDyeShown = want;
+            }
         }
     }
 
@@ -698,6 +813,77 @@ public sealed partial class ArmoryWindow
         }
         ImGui.SetClipboardText(sb.ToString().TrimEnd());
         ShowToast(Loc.T("Lista do glamour copiada!"));
+    }
+
+    /// <summary>The pieces picked in Try On (not the gear worn underneath), with their dyes.</summary>
+    private List<WardrobePiece> TriedPieces()
+    {
+        var list = new List<WardrobePiece>();
+        foreach (var slot in WardrobeSlots)
+            if (_stageRenderer.GetTriedItem(slot) is { } t && t.Item != 0)
+                list.Add(new WardrobePiece { Slot = slot, ItemId = t.Item % 1_000_000, Stain0 = t.Stain0, Stain1 = t.Stain1 });
+        return list;
+    }
+
+    /// <summary>
+    /// Hanger click: the game only lets plates be edited in the editor opened at a Glamour Dresser (from anywhere
+    /// else it opens "Plate Selection", tested), so with that editor open the tried pieces go in; otherwise it says how.
+    /// </summary>
+    private void StartBuildLookOnPlate(GearsetInfo gs)
+    {
+        if (TriedPieces().Count == 0)
+        {
+            ShowToast(Loc.T("Escolha as peças no Provador primeiro."));
+            return;
+        }
+        if (!_gearActions.IsPlateEditorOpen)
+        {
+            ShowToast(Loc.T("O jogo só deixa editar Glamour Plates no Glamour Dresser: abra o editor de placas lá e clique no cabide de novo."));
+            return;
+        }
+        BuildLookOnOpenPlate();
+    }
+
+    /// <summary>Try On → Glamourer: the stage's look on the player's own character.</summary>
+    private void ApplyLookWithGlamourer()
+    {
+        var pieces = TriedPieces().Select(p => (p.Slot, p.ItemId, p.Stain0, p.Stain1)).ToList();
+        if (pieces.Count == 0)
+        {
+            ShowToast(Loc.T("Escolha as peças no Provador primeiro."));
+            return;
+        }
+        var applied = _stageRenderer.ApplyLookWithGlamourer(pieces);
+        ShowToast(applied < 0
+            ? Loc.T("Glamourer não encontrado: instale ou ative o Glamourer para usar isto.")
+            : Loc.T("Look vestido na sua personagem pelo Glamourer ({0} peças).", applied));
+    }
+
+    /// <summary>
+    /// Try On → Glamour Plate: every piece shown on the stage goes into the plate selected in the game's open editor,
+    /// taken from the Glamour Dresser or the Armoire (pieces in neither are listed as missing). Gearlight then closes so
+    /// the player can check the plate and click Save in the game's window — nothing is saved by us.
+    /// </summary>
+    private void BuildLookOnOpenPlate()
+    {
+        var plate = new List<(int, AgentMiragePrismMiragePlateData.ItemSource, uint, uint, byte, byte)>();
+        var missing = new List<string>();
+        foreach (var p in TriedPieces())
+        {
+            if (p.Slot == 5) continue;
+            var plateSlot = p.Slot < 5 ? p.Slot : p.Slot - 1; // the 12 plate slots skip the belt
+            if (_gameData.FindGlamourSource(p.ItemId) is { } src)
+                plate.Add((plateSlot, src.Source, src.SourceId, p.ItemId, p.Stain0, p.Stain1));
+            else
+                missing.Add(_gameData.BuildPreviewSlot(p.Slot, p.ItemId, 0, 0).ItemName);
+        }
+        var filled = _gearActions.FillOpenPlate(plate);
+        var missingText = string.Join(", ", missing.Take(3)) + (missing.Count > 3 ? $" +{missing.Count - 3}" : "");
+        var msg = missing.Count == 0
+            ? Loc.T("Gearlight: {0} peça(s) colocada(s) na placa. Confira e clique em Save.", filled)
+            : Loc.T("Gearlight: {0} peça(s) na placa; fora do Dresser/Armoire: {1}. Confira e clique em Save.", filled, missingText);
+        _gearActions.ShowGameToast(msg);
+        IsOpen = false; // the game's plate window is behind Gearlight
     }
 
     private List<WardrobePiece> CaptureWardrobePieces()

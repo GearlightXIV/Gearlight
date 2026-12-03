@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.32
+
+- Scene lock: a padlock left of the bottom bar keeps a composition you like from being changed by accident — camera, pose / emote, pause, expression and gaze are locked (the photo still works). Remembered per job.
+- Try On:
+  - Opens in a plain standing pose, animated, framed full-body and straight on; your job's own pose, camera and paused frame come back when you leave (also if the plugin is reloaded meanwhile). Emote hand props (e.g. Drink Tea's cup) no longer go missing afterwards.
+  - Weapon try-ons keep the standing pose instead of jumping back to your saved one.
+  - New hanger button beside BODY: with the Glamour Plate editor open at a Glamour Dresser, it puts the tried-on pieces you own (Dresser or Armoire) onto the plate — you check it and click Save in the game.
+  - New sparkle button: wears the tried-on look on your character through Glamourer (visual only, anywhere).
+  - The dye palette opens beside the slot, away from the character, and hovering a dye previews it on the piece.
+- Hiding the weapon no longer plays the weapon-draw movement first.
+- A Glamourer design shared by several jobs no longer puts another job's weapon on the stage (e.g. a Pictomancer brush on a Summoner).
+- Showcase: paused scenes show their exact frame, and the job you're on shares exactly the background on screen.
+- Sharper text on large windows (left menu and character name).
+- BiS slot names follow the plugin's language.
+- Removed the "Examined" menu entry.
+
 ## 0.1.31
 
 - Showcase (beta) sync fixes:

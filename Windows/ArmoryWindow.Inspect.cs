@@ -23,11 +23,10 @@ public sealed partial class ArmoryWindow
     {
         if (remember)
         {
-            RememberInspect(snapshot);
             _showcasePreviewingSelf = false;
         }
         _inspect = snapshot;
-        _showcaseAppliedFor = null; // allow showcase to re-apply when returning from Try On or reopening from history
+        _showcaseAppliedFor = null; // allow showcase to re-apply when returning from Try On
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
         IsOpen = true;
@@ -150,68 +149,6 @@ public sealed partial class ArmoryWindow
     }
 
     private const int MaxCommentLines = 3;
-
-    // ---------- examined this session ----------
-
-    private const int InspectHistoryMax = 10;
-    private readonly List<(InspectSnapshot Snap, DateTime At)> _inspectHistory = [];
-
-    /// <summary>Keeps the last players examined this session (newest first, one entry per player).</summary>
-    private void RememberInspect(InspectSnapshot snap)
-    {
-        _inspectHistory.RemoveAll(h => h.Snap.Name == snap.Name && h.Snap.World == snap.World);
-        _inspectHistory.Insert(0, (snap, DateTime.Now));
-        if (_inspectHistory.Count > InspectHistoryMax) _inspectHistory.RemoveRange(InspectHistoryMax, _inspectHistory.Count - InspectHistoryMax);
-    }
-
-    /// <summary>
-    /// Reopens an examined player from the history, even after they left: the stage rebuilds them from the saved
-    /// look and gear (without their mods — those only show while the game's own Examine of them is open).
-    /// </summary>
-    private void ReopenInspect(InspectSnapshot snap)
-    {
-        if (_inspect != null && !ReferenceEquals(_inspect, snap))
-        {
-            // the game's hidden Examine window belongs to the player shown now: close it first
-            _stageRenderer.RestoreGameInspectBackground();
-            CloseGameInspectWindow?.Invoke();
-        }
-        if (_tryOnMode) ExitTryOnMode();
-        _classOverviewOpen = false;
-        ShowInspect(snap);
-    }
-
-    private void DrawInspectHistoryPopup()
-    {
-        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
-        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
-        if (!ImGui.BeginPopup("##InspectHistoryPopup"))
-        {
-            ImGui.PopStyleVar();
-            ImGui.PopStyleColor(2);
-            return;
-        }
-        using (_fonts.MiedingerSmall.Push())
-            ImGui.TextColored(ColGold, Loc.T("Examinados nesta sessão").ToUpperInvariant());
-        ImGui.Separator();
-        InspectSnapshot? open = null;
-        var w = MathF.Round(330f * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-        foreach (var (snap, at) in _inspectHistory)
-        {
-            var gs = snap.Gearset;
-            var line = $"{snap.Name}  ·  {gs.JobAbbreviation} {gs.JobLevel}  ·  ILV {gs.ItemLevel}";
-            var current = _inspect != null && ReferenceEquals(_inspect, snap);
-            if (ImGui.Selectable($"{line}##insph{snap.Name}{snap.World}", current, ImGuiSelectableFlags.None, new Vector2(w, 0f)) && !current)
-                open = snap;
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(Loc.T("{0} ({1}) · examinado às {2}. Clique para abrir de novo.", snap.Name, snap.World, at.ToString("HH:mm")));
-        }
-        ImGui.EndPopup();
-        ImGui.PopStyleVar();
-        ImGui.PopStyleColor(2);
-        if (open != null) ReopenInspect(open);
-    }
 
     /// <summary>Bottom of the inspect search comment this frame (0 = none); the gear slots start below it.</summary>
     private float _inspectCommentBottom;

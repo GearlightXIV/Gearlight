@@ -39,7 +39,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         ClassOverview = 13, // not a drawer: the full class overview panel (left menu "CLASSES")
         Wardrobe = 14,
         Cleanup = 15,
-        InspectHistory = 16, // not a drawer: the "EXAMINED" menu entry opens the list of players examined this session
     }
 
     private readonly Configuration _config;
@@ -544,7 +543,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (ImGui.IsItemActive())
         {
             var delta = ImGui.GetIO().MouseDelta;
-            if (ImGui.IsMouseDragging(ImGuiMouseButton.Left))
+            if (StageLocked) { }
+            else if (ImGui.IsMouseDragging(ImGuiMouseButton.Left))
                 _stageRenderer.Orbit(delta.X * 0.015f, delta.Y * 0.009f);
             else if (ImGui.IsMouseDragging(ImGuiMouseButton.Right))
                 _stageRenderer.Pan(-delta.X * 0.0022f, delta.Y * 0.0022f);
@@ -553,9 +553,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             var wheel = ImGui.GetIO().MouseWheel;
             var overNav = _navScrollRect is { } nr && ImGui.IsMouseHoveringRect(nr.Min, nr.Max, false);
-            if (MathF.Abs(wheel) > 0.001f && !overNav) // the wheel over a scrollable menu scrolls the menu
+            if (MathF.Abs(wheel) > 0.001f && !overNav && !StageLocked) // the wheel over a scrollable menu scrolls the menu
                 _stageRenderer.Zoom(-wheel * 0.28f);
-            if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+            if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) && !StageLocked)
                 _stageRenderer.ResetCamera();
         }
 
@@ -698,6 +698,62 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     }
 
     /// <summary>Eye outline (crossed out when the thing it stands for is hidden), in the mini toggle style.</summary>
+    /// <summary>The scene lock is on (and not in Try On, whose own pose / camera are temporary anyway).</summary>
+    private bool StageLocked => _stageRenderer.SceneLocked && !_tryOnMode && _inspect == null;
+
+    /// <summary>Four-pointed sparkle (Glamourer's "magic" look applied on the character).</summary>
+    private static void DrawSparkleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var r = sz * 0.30f;
+        var k = r * 0.28f;
+        dl.AddQuadFilled(c + new Vector2(0, -r), c + new Vector2(k, 0), c + new Vector2(0, r), c + new Vector2(-k, 0), col);
+        dl.AddQuadFilled(c + new Vector2(-r, 0), c + new Vector2(0, -k), c + new Vector2(r, 0), c + new Vector2(0, k), col);
+        var s2 = c + new Vector2(r * 0.85f, -r * 0.85f);
+        var r2 = r * 0.35f;
+        dl.AddQuadFilled(s2 + new Vector2(0, -r2), s2 + new Vector2(r2 * 0.3f, 0), s2 + new Vector2(0, r2), s2 + new Vector2(-r2 * 0.3f, 0), col);
+        dl.AddQuadFilled(s2 + new Vector2(-r2, 0), s2 + new Vector2(0, -r2 * 0.3f), s2 + new Vector2(r2, 0), s2 + new Vector2(0, r2 * 0.3f), col);
+    }
+
+    /// <summary>Coat hanger: hook, shoulders and the bar.</summary>
+    private static void DrawHangerGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col)
+    {
+        var t = MathF.Max(1.6f, MathF.Round(sz * 0.08f));
+        var w = sz * 0.30f;
+        var top = c.Y - sz * 0.10f;
+        var bar = c.Y + sz * 0.16f;
+        // hook
+        dl.PathArcTo(new Vector2(c.X, c.Y - sz * 0.22f), sz * 0.07f, MathF.PI * 0.95f, MathF.PI * 2.4f, 10);
+        dl.PathStroke(col, ImDrawFlags.None, t);
+        dl.AddLine(new Vector2(c.X, c.Y - sz * 0.15f), new Vector2(c.X, top), col, t);
+        // shoulders and bar
+        dl.AddLine(new Vector2(c.X, top), new Vector2(c.X - w, bar), col, t);
+        dl.AddLine(new Vector2(c.X, top), new Vector2(c.X + w, bar), col, t);
+        dl.AddLine(new Vector2(MathF.Round(c.X - w), MathF.Round(bar)), new Vector2(MathF.Round(c.X + w), MathF.Round(bar)), col, t);
+    }
+
+    /// <summary>Pixel-snapped padlock: a body and its shackle, open (lifted to one side) when unlocked.</summary>
+    private static void DrawPadlockGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col, bool locked)
+    {
+        var w = MathF.Round(sz * 0.46f);
+        var h = MathF.Round(sz * 0.32f);
+        var bodyMin = new Vector2(MathF.Round(c.X - w * 0.5f), MathF.Round(c.Y - h * 0.15f));
+        var bodyMax = bodyMin + new Vector2(w, h);
+        dl.AddRectFilled(bodyMin, bodyMax, col, MathF.Max(1f, sz * 0.05f));
+        var t = MathF.Max(1.6f, MathF.Round(sz * 0.085f));
+        var r = MathF.Round(w * 0.30f);
+        var cx = c.X + (locked ? 0f : r * 0.9f);
+        var top = bodyMin.Y - r * (locked ? 0.95f : 1.25f);
+        // shackle: two legs and an arch
+        dl.AddLine(new Vector2(cx - r, bodyMin.Y), new Vector2(cx - r, top), col, t);
+        if (locked) dl.AddLine(new Vector2(cx + r, bodyMin.Y), new Vector2(cx + r, top), col, t);
+        else dl.AddLine(new Vector2(cx + r, top + r * 0.6f), new Vector2(cx + r, top), col, t);
+        dl.PathArcTo(new Vector2(cx, top), r, MathF.PI, MathF.Tau, 10);
+        dl.PathStroke(col, ImDrawFlags.None, t);
+        // keyhole
+        var hole = ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.06f, 0.09f, 0.9f));
+        dl.AddRectFilled(new Vector2(MathF.Round(c.X - 0.5f), MathF.Round(bodyMin.Y + h * 0.3f)), new Vector2(MathF.Round(c.X + 1.5f), MathF.Round(bodyMin.Y + h * 0.75f)), hole);
+    }
+
     private static void DrawEyeToggleGlyph(ImDrawListPtr dl, Vector2 c, float sz, uint col, bool hidden)
     {
         var w = sz * 0.30f;
@@ -721,7 +777,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             (OverlayDrawer.Cleanup, Loc.T("LIMPEZA"), -1),
             (OverlayDrawer.Stats, "STATUS", -1),
             (OverlayDrawer.Profile, Loc.T("PERFIL"), -1),
-            .. (_inspectHistory.Count > 0 ? [(OverlayDrawer.InspectHistory, Loc.T("EXAMINADOS"), _inspectHistory.Count)] : Array.Empty<(OverlayDrawer, string, int)>()),
         ];
 
         var fontSize = MathF.Round(24f * uiScale);
@@ -760,7 +815,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
 
         var navMaxW = 0f;
-        using (_fonts.JupiterMenu.Push())
+        using (_fonts.PickJupiterMenu(fontSize).Push())
         {
             for (var i = 0; i < items.Length; i++)
             {
@@ -772,7 +827,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     OverlayDrawer.Jobs => _jobsOpen,
                     OverlayDrawer.ClassOverview => _classOverviewOpen,
                     OverlayDrawer.Wardrobe => _tryOnMode, // not a drawer: toggles the Try On mode on the stage
-                    OverlayDrawer.InspectHistory => ImGui.IsPopupOpen("##InspectHistoryPopup"),
                     _ => _activeDrawer == drawer,
                 };
                 var pos = startPos + new Vector2(0f, row * rowStep);
@@ -789,12 +843,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 if (clicked)
                 {
-                    if (drawer == OverlayDrawer.InspectHistory)
-                    {
-                        ImGui.SetNextWindowPos(new Vector2(pos.X + dim.X + 34f * uiScale, pos.Y - 4f * uiScale));
-                        ImGui.OpenPopup("##InspectHistoryPopup");
-                    }
-                    else if (drawer == OverlayDrawer.Wardrobe)
+                    if (drawer == OverlayDrawer.Wardrobe)
                     {
                         if (_tryOnMode) ExitTryOnMode();
                         else EnterTryOnMode();
@@ -851,7 +900,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
         TourAnchor("nav", startPos - new Vector2(8f * uiScale, 4f * uiScale),
             startPos + new Vector2(navMaxW + 20f * uiScale, MathF.Min(items.Length, visibleRows) * rowStep));
-        DrawInspectHistoryPopup();
     }
 
     // Jupiter (the title font) has old-style figures: digits sink below the caps like lowercase letters. Counts next
@@ -1346,6 +1394,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             }
             if (_wardrobePickerSlot == slot.SlotIndex)
                 DrawWardrobePicker(slot.SlotIndex, gearset.ClassJobId, uiScale, capMin, capMin + capSize, isLeftSide);
+            if (_openDyeNextFrame && _wardrobeDyeSlot == slot.SlotIndex)
+            {
+                _openDyeNextFrame = false;
+                ImGui.OpenPopup("##WardrobeDyePopup");
+            }
+            if (_wardrobeDyeSlot == slot.SlotIndex)
+                DrawWardrobeDyePopup(slot, capMin, capMin + capSize, isLeftSide);
             if (ImGui.BeginPopupContextItem($"##radCtx_{slot.SlotIndex}"))
             {
                 DrawTryOnSlotMenu(slot);
@@ -1448,6 +1503,24 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 if (_inspect == null)
                     DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, midY, gearset, uiScale);
+            }
+            else if (slot.SlotIndex == 3 && _tryOnMode && _inspect == null)
+            {
+                // Try On: build the look on a Glamour Plate (the game's editor opens if needed; the player saves it there)
+                var plateTip = Loc.T("Montar as peças experimentadas numa Glamour Plate: com o editor de placas aberto no Glamour Dresser, as que estão no Dresser ou no Armoire entram na placa. Depois confira e clique em Save na janela do jogo.");
+                if (DrawSlotMiniToggle(dl, "##inlineTryOnPlate", new Vector2(cursorX, miniY), miniSz, _gearActions.IsPlateEditorOpen, plateTip,
+                        (d, c, s, col) => DrawHangerGlyph(d, c, s, col)))
+                {
+                    StartBuildLookOnPlate(gearset);
+                }
+
+                // Try On -> Glamourer: wear the look on your own character, anywhere (visual only)
+                var glamTip = Loc.T("Vestir este look na sua personagem pelo Glamourer: só visual, em qualquer lugar e com qualquer peça. Para desfazer, use o Glamourer.");
+                if (DrawSlotMiniToggle(dl, "##inlineTryOnGlamourer", new Vector2(cursorX - miniSz - miniGap, miniY), miniSz, false, glamTip,
+                        (d, c, s, col) => DrawSparkleGlyph(d, c, s, col)))
+                {
+                    ApplyLookWithGlamourer();
+                }
             }
             else if (slot.SlotIndex == 3 && !_tryOnMode && _inspect == null)
             {
@@ -1656,6 +1729,21 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         dl.AddRectFilled(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.075f, 0.60f)), radius);
         dl.AddRect(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.84f, 0.58f, 0.34f)), radius, ImDrawFlags.None, 1.0f);
 
+        // padlock: left of the strip, mirroring the eye on its right
+        var locked = StageLocked;
+        if (!_tryOnMode)
+        {
+            var lockSz = MathF.Round(21f * uiScale);
+            var lockPos = new Vector2(MathF.Round(sMin.X - 8f * pScale - lockSz), MathF.Round((sMin.Y + sMax.Y - lockSz) * 0.5f));
+            if (DrawSlotMiniToggle(dl, "##sceneLock", lockPos, lockSz, locked,
+                    locked ? Loc.T("Cena travada: clique para destravar.") : Loc.T("Travar a cena: câmera, pose, pausa, expressão e olhar não mudam por acidente."),
+                    (d, c, gs, col) => DrawPadlockGlyph(d, c, gs, col, locked)))
+            {
+                _stageRenderer.SetSceneLocked(!locked);
+                locked = !locked;
+            }
+        }
+
         using (_fonts.AxisBody.Push())
         {
             ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 12f);
@@ -1670,6 +1758,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
             ImGui.SetCursorScreenPos(sMin + new Vector2(padX, padY));
 
+            // locked: pose, pause, gaze and camera are disabled (the photo still works)
+            if (locked) ImGui.BeginDisabled();
             DrawQuickPosePicker(poses, activePose, activeEmote, comboW, btnH, pScale);
 
             using (_fonts.MiedingerSmall.Push()) // match the slot labels / HUD typography
@@ -1693,6 +1783,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 ImGui.SameLine(0, gap);
                 if (ImGui.Button(camLabel + "##stripCam", new Vector2(camW, btnH)))
                     _stageRenderer.ResetCamera();
+                if (locked) ImGui.EndDisabled();
 
                 ImGui.SameLine(0, gap);
                 if (ImGui.Button((_photo.Busy ? "..." : photoLabel) + "##stripPhoto", new Vector2(photoW, btnH)))
@@ -2680,6 +2771,15 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _onlineSources.Dispose();
         _fxaa.Dispose();
         _iconCutouts.Dispose();
+        // Unloaded (plugin reload / game exit) while in Try On: its standing pose, framing and anything picked there
+        // are temporary. Put the job's scene captured on entering back into the config first; otherwise the stage
+        // saves the Try On scene over it when it shuts down.
+        if (_tryOnMode && _tryOnSceneStash is { } stash)
+        {
+            _stageRenderer.SetTryOnStanding(false);
+            _stageRenderer.PrepareScene(stash);
+            _stageRenderer.SkipShutdownSave();
+        }
         _stageRenderer.Dispose();
         _backdropRenderer.Dispose();
     }

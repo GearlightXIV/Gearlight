@@ -546,6 +546,29 @@ public sealed class GameDataService
     public bool EmoteDrawsWeapon(uint emoteId)
         => _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Emote>()?.GetRowOrDefault(emoteId)?.DrawsWeapon ?? false;
 
+    /// <summary>
+    /// True when a BannerTimeline portrait pose allows drawing the weapon in hand. Emote portrait poses (Type == 11,
+    /// e.g. /tea, /joy, /dance) only draw weapons if their Emote row has DrawsWeapon == true; forcing ToggleDrawWeapon
+    /// on non-weapon emotes in Examine jams the weapon horizontally through the emote hand.
+    /// </summary>
+    public bool BannerPoseAllowsWeaponDraw(ushort bannerTimelineId)
+    {
+        if (bannerTimelineId == 0 || _bannerTimelines == null) return false;
+        var row = _bannerTimelines.GetRowOrDefault(bannerTimelineId);
+        if (row == null) return true;
+        if (row.Value.Type == 11)
+            return row.Value.AdditionalData.RowId != 0 && EmoteDrawsWeapon(row.Value.AdditionalData.RowId);
+        return true;
+    }
+
+    /// <summary>Emote row id for a BannerTimeline emote pose (Type == 11), or 0.</summary>
+    public ushort GetEmoteIdForBannerPose(ushort bannerTimelineId)
+    {
+        if (bannerTimelineId == 0 || _bannerTimelines == null) return 0;
+        var row = _bannerTimelines.GetRowOrDefault(bannerTimelineId);
+        return row != null && row.Value.Type == 11 ? (ushort)row.Value.AdditionalData.RowId : (ushort)0;
+    }
+
     public ushort GetBannerPoseForEmote(uint emoteId)
     {
         if (_bannerPoseByEmote == null)
@@ -856,6 +879,37 @@ public sealed class GameDataService
         if (cabinet != null)
             foreach (var row in cabinet)
                 if (row.Item.RowId != 0) _cabinetByItem[row.Item.RowId] = row.RowId;
+    }
+
+    /// <summary>
+    /// Where a piece can come from for a Glamour Plate: its Glamour Dresser (prism box) index or its Armoire (cabinet)
+    /// id; null when it is in neither. The Dresser is only known after its window was opened once this session.
+    /// </summary>
+    public unsafe (AgentMiragePrismMiragePlateData.ItemSource Source, uint SourceId)? FindGlamourSource(uint itemId)
+    {
+        itemId %= 1_000_000;
+        if (itemId == 0) return null;
+        try
+        {
+            var mirage = MirageManager.Instance();
+            if (mirage != null)
+            {
+                var ids = mirage->PrismBoxItemIds;
+                for (var i = 0; i < ids.Length; i++)
+                    if (ids[i] != 0 && ids[i] % 500_000 == itemId)
+                        return (AgentMiragePrismMiragePlateData.ItemSource.PrismBox, (uint)i);
+            }
+            EnsureCabinetMap();
+            var ui = UIState.Instance();
+            if (ui != null && _cabinetByItem!.TryGetValue(itemId, out var cabinetId)
+                && ui->Cabinet.IsCabinetLoaded() && ui->Cabinet.IsItemInCabinet(cabinetId))
+                return (AgentMiragePrismMiragePlateData.ItemSource.Cabinet, cabinetId);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Glamour source lookup failed.");
+        }
+        return null;
     }
 
     private static readonly (InventoryType Type, int Slot)[] ArmouryPages =

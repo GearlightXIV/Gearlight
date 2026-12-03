@@ -516,7 +516,7 @@ public sealed partial class ArmoryWindow
     {
         if (_inspect != null) return;
         var io = ImGui.GetIO();
-        if (io.KeyCtrl && !io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Z, false)
+        if (io.KeyCtrl && !io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Z, false) && !StageLocked
             && ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
             UndoStage(selectedGearset);
 
@@ -566,6 +566,19 @@ public sealed partial class ArmoryWindow
 
     /// <summary>What counts as a change: everything in the scene except timestamps, playback time while playing
     /// and (with the auto turntable on) the camera.</summary>
+    /// <summary><see cref="UndoKey"/> without pose / emote and camera: what else of the scene changed.</summary>
+    private string UndoKeyBesidesPose(SavedStageScene s)
+    {
+        var st = s.State;
+        return JsonSerializer.Serialize(new
+        {
+            s.CustomPosePath,
+            st.ExpressionId, st.FacialEmoteTimelineId, st.Paused,
+            st.WeaponDrawn, st.WeaponHidden, st.Lighting, st.UseHeadgearOverride, st.HideHeadgearOverride, st.CloseVisorOverride,
+            Bg = s.Background.Key.ToString(),
+        });
+    }
+
     private string UndoKey(SavedStageScene s)
     {
         var st = s.State;
