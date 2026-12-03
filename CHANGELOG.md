@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.36
+
+- Emotes:
+  - Fixed emotes with duplicate targeted/untargeted rows (such as **All Saints' Charm** and **Dote**) so they resolve to their native portrait pose instead of cutting off and restarting mid-animation.
+  - Fixed persistent emotes (such as **Ranger Poses**, dances, `/sit`, `/read`) getting stuck in `EmoteLoop` when switching to another pose or emote.
+  - Fixed switching from banner emotes with props (such as **Drink Tea**) or animated poses (such as **Happy**) into non-banner emotes (such as **Blow Bubbles**) by resetting to neutral Standing 1 first and tracking all timeline slots (`0..13`).
+
 ## 0.1.35
 
 - Showcase (Examine):

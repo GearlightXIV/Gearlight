@@ -1756,11 +1756,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (saveAsPreferred) _tryOnStanding = false; // the user picked a pose
         _pausedEmotePropWarmupTicks = 0;
+        _emotePropRestartTicks = 0;
         _holdEndPose = 0; _hePose = 0; _chainedPose = 0; // picking a pose (even the same one) plays it again
         if (_activeEmoteTimelineId != 0 && _charaView != null && IsReady)
             StopBodyEmote(_charaView->GetCharacter(), _activeEmoteTimelineId);
         _activePoseId = bannerTimelineId;
         _activeEmoteTimelineId = 0;
+        _emoteBannerPose = 0;
+        _emoteDrawsWeapon = false;
         _customPose.ClearActivePose();
 
         if (saveAsPreferred && _activeClassJobId > 0)
@@ -1774,7 +1777,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (_charaView != null && IsReady)
         {
             var ch = _charaView->GetCharacter();
-            if (ch != null) ch->Timeline.BaseOverride = 0;
+            if (ch != null)
+            {
+                if (ch->Mode is CharacterModes.EmoteLoop or CharacterModes.InPositionLoop || ch->EmoteController.IsEmoting())
+                    StopBodyEmote(ch, 0);
+                ch->Timeline.BaseOverride = 0;
+            }
             ForceWeaponAndPoseState(reapplyPose: true);
         }
     }
@@ -1783,6 +1791,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (saveAsPreferred) _tryOnStanding = false;
         _pausedEmotePropWarmupTicks = 0;
+        _emotePropRestartTicks = 0;
         _customPose.ClearActivePose();
         var prevEmote = _activeEmoteTimelineId;
         _activeEmoteTimelineId = actionTimelineId;
@@ -1804,7 +1813,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var ch = _charaView->GetCharacter();
             if (ch != null)
             {
-                if (prevEmote != 0 && (_emoteViaController || _emoteBannerPose == 0)) StopBodyEmote(ch, prevEmote);
+                if (prevEmote != 0 || ch->Mode is CharacterModes.EmoteLoop or CharacterModes.InPositionLoop || ch->EmoteController.IsEmoting())
+                    StopBodyEmote(ch, prevEmote);
                 BeginBodyEmote(ch, actionTimelineId);
             }
         }
@@ -1888,8 +1898,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         var emoteId = _gameData.GetEmoteIdForTimeline(timelineId);
         _emoteBannerPose = emoteId != 0 ? _gameData.GetBannerPoseForEmote(emoteId) : (ushort)0;
+        _emoteDrawsWeapon = false;
         _emoteSlot = -1;
         _emoteReplayCooldown = 0;
+        _emotePlayedFrames = 0;
         if (_emoteBannerPose != 0)
         {
             _emoteViaController = false;
@@ -1902,7 +1914,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _charaView->ToggleDrawWeapon(true);
             return;
         }
-        StartBodyEmote(ch, timelineId);
+        // Non-banner body emote (played via EmoteController / TimelineSequencer): always put CharaViewPortrait into
+        // neutral Standing 1 first so a previous banner emote (e.g. Drink Tea) or animated pose (e.g. Happy, Battle
+        // Stance) doesn't keep looping over it or respawning props, then launch cleanly 2 frames later.
+        ch->Timeline.BaseOverride = 0;
+        _charaView->SetPose(1);
+        _emoteViaController = true;
+        _emoteReplayCooldown = 2;
     }
 
     /// <summary>EmoteController.PlayEmote with the game's own option vtable, no target, no chat log line.</summary>
@@ -1962,11 +1980,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             // One-shot emotes (/wave, /blowkiss) end; looping ones (/dance) keep IsEmoting() true. A finished emote
             // is replayed on the very next frame (waiting showed the portrait pose in between); the cooldown only
             // throttles retries when the game refuses to start it.
-            // "Playing" = the body slot runs one of THIS emote's timelines. When a one-shot emote ends the game falls
-            // back to the last looping emote (e.g. a dance tried earlier) or the portrait pose; IsEmoting() alone
-            // can't tell those apart, which let an old dance take over.
-            var body = (ushort)ch->Timeline.TimelineSequencer.GetSlotTimeline(0);
-            var ours = _gameData.GetEmoteTimelineSet(id).Contains(body);
+            // "Playing" = ANY timeline slot (0..13) runs one of THIS emote's timelines (some emotes like Blow Bubbles
+            // use slot 1/2 rather than slot 0). Checking every slot prevents cutting off non-slot-0 emotes mid-animation.
+            var tlSet = _gameData.GetEmoteTimelineSet(id);
+            var ours = false;
+            var seqCtrl = &ch->Timeline.TimelineSequencer;
+            for (uint s = 0; s < 14; s++)
+            {
+                var cur = (ushort)seqCtrl->GetSlotTimeline(s);
+                if (cur != 0 && tlSet.Contains(cur)) { ours = true; break; }
+            }
             if (ch->EmoteController.IsEmoting() && ours)
             {
                 _emotePlayedFrames++;
@@ -2005,14 +2028,27 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private void StopBodyEmote(Character* ch, ushort timelineId)
     {
-        if (ch == null || timelineId == 0) return;
+        if (ch == null) return;
         _emoteViaController = false;
         ch->Timeline.BaseOverride = 0;
+        // Persistent emotes (Ranger poses, dances, /sit, /read...) put the character in EmoteLoop / InPositionLoop:
+        // SetMode(Normal, 0) exits the emote loop cleanly so CharaViewPortrait.SetPose works immediately again.
+        if (ch->Mode is CharacterModes.EmoteLoop or CharacterModes.InPositionLoop || ch->EmoteController.IsEmoting())
+        {
+            ch->SetMode(CharacterModes.Normal, 0);
+            ch->EmoteController.EmoteId = 0;
+        }
         var seq = &ch->Timeline.TimelineSequencer;
+        var tlSet = timelineId != 0 ? _gameData.GetEmoteTimelineSet(timelineId) : null;
         for (uint s = 0; s < 14; s++)
-            if (seq->GetSlotTimeline(s) == timelineId)
+        {
+            var cur = (ushort)seq->GetSlotTimeline(s);
+            if (cur != 0 && (cur == timelineId || (tlSet != null && tlSet.Contains(cur))))
                 seq->SetSlotTimeline(s, 0);
+        }
         _emoteSlot = -1;
+        _emotePlayedFrames = 0;
+        _emoteReplayCooldown = 0;
     }
 
     public bool ApplyCustomPoseFile(string filePath, bool saveAsPreferred = true)
