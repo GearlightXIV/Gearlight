@@ -831,6 +831,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectRedrawFrames = 0;
         _gameInspectLookPending = false;
         _gameInspectBodySwapTried = false;
+        _gameInspectBodySwapStage = 0;
         _previewingGearsetId = GameDataService.InspectGearsetId; // also stops the "local gear changed" auto-reload
         try
         {
@@ -3246,7 +3247,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _gameInspectRedrawPending;
     private uint _inspectTargetEntityId;
     private int _gameInspectRedrawFrames;
-    private bool _gameInspectBodySwapTried; // the examined player's world body (race...) was pushed to the Examine CharaView once
+    private bool _gameInspectBodySwapTried;
+    private int _gameInspectBodySwapStage; // 1 = drawing disabled (re-enabled next frame), 2 = rebuilt // the examined player's world body (race...) was pushed to the Examine CharaView once
     private bool _gameInspectLookPending;
     private int _gameInspectDiagFrames;
     private int _gameInspectLookSettle;
@@ -3701,6 +3703,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         var cv = (CharaView*)&agent->CharaView;
         var ch = cv->State >= 6 ? cv->GetCharacter() : null;
+        if (_gameInspectBodySwapStage == 1 && ch != null)
+        {
+            // the old model is gone: build the new one from the (world) data written into the actor
+            _gameInspectBodySwapStage = 2;
+            ch->GameObject.EnableDraw();
+            _log.Information("[Gearlight] Inspect: modelo do Examine recriado com o corpo do mundo.");
+            return;
+        }
         var own = _charaView != null ? _charaView->GetCharacter() : null;
         // showcase: our (hidden) actor plays the shared pose/emote, its bones, weapons and emote prop (e.g. /tea cup)
         // drive the game's Examine actor (which renders with their synced mods)
@@ -4050,8 +4060,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         var gl = data.GlassesIds;
         for (var g = 0; g < gl.Length && g < worldChara->DrawData.GlassesIds.Length; g++) gl[g] = worldChara->DrawData.GlassesIds[g];
-        _log.Information($"[Gearlight] Inspect: corpo do mundo diferente (raça {cv->ModelData.CustomizeData.Race}->{data.CustomizeData.Race}, tribo {cv->ModelData.CustomizeData.Tribe}->{data.CustomizeData.Tribe}): recarregando o modelo do Examine.");
+        var ch = cv->GetCharacter();
+        if (ch == null) return false;
+        _log.Information($"[Gearlight] Inspect: corpo do mundo diferente (raça {cv->ModelData.CustomizeData.Race}->{data.CustomizeData.Race}, tribo {cv->ModelData.CustomizeData.Tribe}->{data.CustomizeData.Tribe}): recriando o modelo do Examine.");
         cv->SetModelData(&data);
+        // SetModelData alone keeps the old model (a new body needs a new CharacterBase): put the world look into the
+        // actor's own data and recreate its draw object, the way a redraw does for world actors (Glamourer race changes)
+        ch->DrawData.CustomizeData = data.CustomizeData;
+        for (var i = 0; i < 10; i++) ch->DrawData.EquipmentModelIds[i] = eq[i];
+        ch->GameObject.DisableDraw();
+        _gameInspectBodySwapStage = 1;
         // the new model: renew Penumbra's cache and copy the world look again once it shows
         _gameInspectReady = false;
         _gameInspectFrames = 0;

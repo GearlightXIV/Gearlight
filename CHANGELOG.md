@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.39
+
+- Examine: players whose race or body is changed by a sync plugin (Lightless, Mare...) now get their model rebuilt with that body, instead of keeping the server's one.
+
 ## 0.1.38
 
 - Try On: the character's face is neutral while trying clothes on (the job's expression no longer carries over, e.g. after Copy glamour from Examine); the job's expression comes back when leaving Try On.
