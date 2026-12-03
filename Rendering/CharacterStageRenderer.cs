@@ -830,6 +830,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _inspectTargetEntityId = inspect.EntityId;
         _gameInspectRedrawFrames = 0;
         _gameInspectLookPending = false;
+        _gameInspectBodySwapTried = false;
         _previewingGearsetId = GameDataService.InspectGearsetId; // also stops the "local gear changed" auto-reload
         try
         {
@@ -3087,6 +3088,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     }
 
     public ushort ActiveFacialTimelineId => _facialTimelineId;
+    public byte ExpressionId => _expressionId;
 
     /// <summary>Layers a facial expression emote (/smile, /grin...) over the current pose/emote; 0 clears it.</summary>
     public void SetFacialEmote(ushort timelineId)
@@ -3244,6 +3246,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _gameInspectRedrawPending;
     private uint _inspectTargetEntityId;
     private int _gameInspectRedrawFrames;
+    private bool _gameInspectBodySwapTried; // the examined player's world body (race...) was pushed to the Examine CharaView once
     private bool _gameInspectLookPending;
     private int _gameInspectDiagFrames;
     private int _gameInspectLookSettle;
@@ -3369,6 +3372,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private WeaponModelId _showcaseLoadedProp; // emote prop (WeaponSlot 2, e.g. /tea cup) loaded onto the game's Examine actor
     private bool _showcaseChEmoteTriggered;    // true once we played the emote/timeline on the Examine actor so it spawns props natively
     private int _showcaseChPropFreezeTicks;    // countdown once ch's prop spawned so its timeline freezes immediately (no stray looping VFX)
+    private readonly HashSet<nint> _showcaseVfxBefore = new(); // VFX objects in the world before the emote was played on ch
+    private bool _showcaseVfxLogged;
     private LightingPreset? _showcaseLighting;
     private Configuration? _showcaseBgConfig;  // their background while it is shown (never saved)
 
@@ -3595,6 +3600,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _showcaseLoadedProp = default;
         _showcaseChEmoteTriggered = false;
         _showcaseChPropFreezeTicks = 0;
+        _showcaseVfxBefore.Clear();
+        _showcaseVfxLogged = false;
         _showcaseLighting = null;
         _customPose.SetMirrorGaze(false, false, Vector2.Zero);
         _customPose.SetMirrorScaleSource(null);
@@ -3603,6 +3610,64 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _showcaseBgConfig = null;
         InspectParticles = null;
         if (hadBg) RefreshBackground();
+    }
+
+    /// <summary>All VFX objects currently in the render world (walked from the scene root; capped).</summary>
+    private static void WalkWorldVfx(Action<nint> visit)
+    {
+        var world = World.Instance();
+        if (world == null) return;
+        var stack = new Stack<(nint Obj, int Depth)>();
+        var root = (FFXIVClientStructs.FFXIV.Client.Graphics.Scene.Object*)world;
+        if (root->ChildObject != null) stack.Push(((nint)root->ChildObject, 0));
+        var budget = 20000;
+        while (stack.Count > 0 && budget > 0)
+        {
+            var (firstPtr, depth) = stack.Pop();
+            var first = (FFXIVClientStructs.FFXIV.Client.Graphics.Scene.Object*)firstPtr;
+            var o = first;
+            do
+            {
+                if (--budget <= 0) break;
+                if (o->GetObjectType() == ObjectType.VfxObject) visit((nint)o);
+                if (o->ChildObject != null && depth < 6) stack.Push(((nint)o->ChildObject, depth + 1));
+                o = o->NextSiblingObject;
+            } while (o != null && o != first);
+        }
+    }
+
+    private static void SnapshotWorldVfx(HashSet<nint> into)
+    {
+        into.Clear();
+        WalkWorldVfx(p => into.Add(p));
+    }
+
+    /// <summary>
+    /// Playing the shared emote on the game's Examine actor (needed to spawn its hand prop) also spawns the emote's VFX
+    /// (All Saints' Charm's star...), which then froze in place with the timeline. Hide every VFX that appeared since
+    /// then near that actor; our own stage never shows emote VFX either.
+    /// </summary>
+    private void HideShowcaseEmoteVfx(Character* ch)
+    {
+        var body = AsCharacterBase(ch->GameObject.DrawObject);
+        if (body == null) return;
+        var center = body->DrawObject.Object.Position;
+        var hidden = 0;
+        WalkWorldVfx(p =>
+        {
+            if (_showcaseVfxBefore.Contains(p)) return;
+            var v = (FFXIVClientStructs.FFXIV.Client.Graphics.Scene.VfxObject*)p;
+            if (Vector3.DistanceSquared(v->DrawObject.Object.Position, center) > 6f * 6f) return;
+            v->IsVisible = false;
+            v->DrawObject.Object.Scale = Vector3.Zero;
+            v->Color = v->Color with { W = 0f };
+            hidden++;
+        });
+        if (hidden > 0 && !_showcaseVfxLogged)
+        {
+            _showcaseVfxLogged = true;
+            _log.Information($"[Gearlight] Vitrine: {hidden} VFX do emote escondidos no Examine.");
+        }
     }
 
     private void UpdateGameInspectView()
@@ -3664,6 +3729,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             {
                 _showcaseChEmoteTriggered = true;
                 _showcaseChPropFreezeTicks = 0;
+                SnapshotWorldVfx(_showcaseVfxBefore);
+                _showcaseVfxLogged = false;
                 _showcaseLoadedProp = propWid;
                 ch->Timeline.OverallSpeed = 1f;
                 _gameInspectFrames = -25; // let the emote timeline tick long enough to spawn & attach the prop natively
@@ -3687,6 +3754,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 if (++_showcaseChPropFreezeTicks >= 2)
                     _gameInspectFrames = 21;
             }
+            if (_showcaseChEmoteTriggered) HideShowcaseEmoteVfx(ch);
             if (chPropDraw != null)
             {
                 chProp.IsHidden = !ownPropVis;
@@ -3956,6 +4024,42 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
     }
 
+    /// <summary>Loads a new model on the game's Examine CharaView with the world player's body (race, sex...) and gear.</summary>
+    private bool TrySwapGameInspectBody(Character* worldChara, Human* worldHuman)
+    {
+        _gameInspectBodySwapTried = true;
+        var agent = AgentInspect.Instance();
+        if (agent == null || !agent->AgentInterface.IsAgentActive()) return false;
+        var cv = (CharaView*)&agent->CharaView;
+        if (cv->State < 6) return false;
+        var data = cv->ModelData; // keeps the crest, visor, etc.
+        data.CustomizeData = worldHuman->Customize;
+        var eq = data.EquipmentModelIds;
+        for (var i = 0; i < 10 && i < eq.Length; i++)
+        {
+            var id = worldHuman->EquipmentModels[i];
+            if (i == 0 && id.Value == 0) id = worldChara->DrawData.EquipmentModelIds[0]; // hidden hat: keep the item
+            eq[i] = id;
+        }
+        var wp = data.WeaponModelIds;
+        for (var w = 0; w < 2 && w < wp.Length; w++)
+        {
+            var wm = worldChara->DrawData.Weapon((DrawDataContainer.WeaponSlot)w).Weapon;
+            if (wm != null)
+                wp[w] = new WeaponModelId { Id = wm->ModelSetId, Type = wm->SecondaryId, Variant = (byte)wm->Variant, Stain0 = wm->Stain0, Stain1 = wm->Stain1 };
+        }
+        var gl = data.GlassesIds;
+        for (var g = 0; g < gl.Length && g < worldChara->DrawData.GlassesIds.Length; g++) gl[g] = worldChara->DrawData.GlassesIds[g];
+        _log.Information($"[Gearlight] Inspect: corpo do mundo diferente (raça {cv->ModelData.CustomizeData.Race}->{data.CustomizeData.Race}, tribo {cv->ModelData.CustomizeData.Tribe}->{data.CustomizeData.Tribe}): recarregando o modelo do Examine.");
+        cv->SetModelData(&data);
+        // the new model: renew Penumbra's cache and copy the world look again once it shows
+        _gameInspectReady = false;
+        _gameInspectFrames = 0;
+        _gameInspectRedrawPending = true;
+        _gameInspectRedrawFrames = -40; // ~0.8 s for the new model to load first
+        return true;
+    }
+
     /// <summary>
     /// Reloads the examined model's face, hair, tail/ears and every gear slot in place, so their files go through
     /// Penumbra again. With the player in the world nearby, their live look (customize + armor) is used.
@@ -3975,7 +4079,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                        : worldChara != null ? worldChara->DrawData.CustomizeData : ch->DrawData.CustomizeData;
             var cur = ch->DrawData.CustomizeData;
             var sameBody = cur.Race == cust.Race && cur.Sex == cust.Sex && cur.Tribe == cust.Tribe && cur.BodyType == cust.BodyType;
-            if (!sameBody) cust = cur; // a different body needs a full rebuild, which this actor doesn't allow
+            // Sync plugins can change the race / body (Glamourer through Lightless, Mare...): the Examine data only has
+            // the server's body. That needs a new model: ask the game's Examine CharaView to load one with the world
+            // model's look (once per examined player), then this runs again on the new model.
+            if (!sameBody && worldHuman != null && !_gameInspectBodySwapTried && TrySwapGameInspectBody(worldChara, worldHuman))
+                return;
+            if (!sameBody) cust = cur; // the body couldn't be rebuilt: keep the examined model's own face / hair
 
             var colDesc = _modIntegration.DescribeCollection(ch->GameObject.ObjectIndex);
             var isIndividualCol = colDesc.Contains("individual=True", StringComparison.Ordinal);

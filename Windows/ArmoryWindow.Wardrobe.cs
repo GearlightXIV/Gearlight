@@ -90,6 +90,10 @@ public sealed partial class ArmoryWindow
         _stageRenderer.ApplyCameraPreset(CameraPreset.HeroicFullBody);
         _stageRenderer.FaceFront(); // straight on: the preset's slight "heroic" angle isn't what you want to judge clothes
         if (_stageRenderer.GazeMode != 0) _stageRenderer.SetGaze(0, Vector2.Zero, true);
+        // neutral face: the job's expression (sad, angry...) was picked for its own pose, not for judging clothes;
+        // it comes back with the scene on exit
+        if (_stageRenderer.ActiveFacialTimelineId != 0) _stageRenderer.SetFacialEmote(0);
+        if (_stageRenderer.ExpressionId != 0) _stageRenderer.SetExpression(0);
     }
 
     private const ushort StandingPoseId = 1; // "Standing 1"
@@ -137,6 +141,9 @@ public sealed partial class ArmoryWindow
             && (!string.IsNullOrWhiteSpace(stash.CustomPosePath) || stash.EmoteTimelineId > 0 || stash.PoseId > 0)
             && current != null && UndoKeyBesidesPose(current) == UndoKeyBesidesPose(stash))
         {
+            // the face first: the pose restored next (re)starts and picks the expression up
+            if (stash.State.FacialEmoteTimelineId != 0) _stageRenderer.SetFacialEmote(stash.State.FacialEmoteTimelineId);
+            else if (_stageRenderer.ExpressionId != stash.State.ExpressionId) _stageRenderer.SetExpression(stash.State.ExpressionId);
             _stageRenderer.RestorePoseAndCamera(stash);
             if (_stageRenderer.TryOnCount > 0) _stageRenderer.RevertAllTryOn();
             _undoQuietUntil = DateTime.UtcNow.AddSeconds(2);

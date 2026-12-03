@@ -573,9 +573,9 @@ public sealed partial class ArmoryWindow
     private string UndoKeyBesidesPose(SavedStageScene s)
     {
         var st = s.State;
+        // no expression: Try On's live exit puts the face back itself (it is neutral while trying on)
         return JsonSerializer.Serialize(new
         {
-            st.ExpressionId, st.FacialEmoteTimelineId,
             st.WeaponDrawn, st.WeaponHidden, st.Lighting, st.UseHeadgearOverride, st.HideHeadgearOverride, st.CloseVisorOverride,
             Bg = s.Background.Key.ToString(),
         });

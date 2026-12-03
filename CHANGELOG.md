@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.38
+
+- Try On: the character's face is neutral while trying clothes on (the job's expression no longer carries over, e.g. after Copy glamour from Examine); the job's expression comes back when leaving Try On.
+- Examine: when a sync plugin (Lightless, Mare...) changes a player's race or body, the Examine now loads their real body from the world, so their hair, face and modded pieces show correctly (fixes stretched nails / missing hair mods).
+- Showcase: emote effects (e.g. All Saints' Charm's star) no longer freeze on screen when someone examines you; the emote's hand prop still shows.
+
 ## 0.1.36
 
 - Emotes:
