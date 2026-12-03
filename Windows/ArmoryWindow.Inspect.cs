@@ -21,6 +21,7 @@ public sealed partial class ArmoryWindow
 
     private void ShowInspect(InspectSnapshot snapshot, bool remember, bool selfPreview = false)
     {
+        if (_tryOnMode) ExitTryOnMode();
         if (remember)
         {
             _showcasePreviewingSelf = false;
@@ -29,6 +30,7 @@ public sealed partial class ArmoryWindow
         _showcaseAppliedFor = null; // allow showcase to re-apply when returning from Try On
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
+        _classOverviewOpen = false;
         IsOpen = true;
         _stageRenderer.LoadInspectPreview(snapshot, selfPreview: selfPreview);
     }
@@ -194,6 +196,8 @@ public sealed partial class ArmoryWindow
         _pendingTryOnLook = new WardrobeLook { Name = ins.Name, Pieces = InspectPieces(ins) };
         _wardrobeLookName = ins.Name;
         _tryOnReturnInspect = ins;
+        // Boot the local stage directly into Standing 1 so the job's saved pose/emote never flashes before Try On starts.
+        _stageRenderer.SetTryOnStanding(true);
         ExitInspect(keepGameWindow: true);
         EnterTryOnMode();
     }

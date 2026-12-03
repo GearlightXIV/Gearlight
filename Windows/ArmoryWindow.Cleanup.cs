@@ -162,7 +162,7 @@ public sealed partial class ArmoryWindow
         ImGui.PushClipRect(textPos, textPos + new Vector2(textW, lineH), true);
         TextColoredFit(rarityCol, it.Hq ? $"{it.Name} " : it.Name, nameW);
         ImGui.PopClipRect();
-        var where = it.Container is >= InventoryType.Inventory1 and <= InventoryType.Inventory4 ? Loc.T("Inventário") : "Armoury";
+        var where = it.Container is >= InventoryType.Inventory1 and <= InventoryType.Inventory4 ? Loc.T("Inventário") : Loc.T("Armoury");
         var line2 = ImGui.GetCursorScreenPos();
         ImGui.PushClipRect(line2, line2 + new Vector2(nameW, lineH), true);
         TextColoredFit(ColTextDim, $"ILV {it.ItemLevel} · {where}", nameW);

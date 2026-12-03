@@ -41,8 +41,23 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// </summary>
     private bool _sceneSettled;
     /// <summary>Stage look fully restored (240 frames at most, so it never stays "loading" forever).</summary>
-    public bool SceneSettled => (_sceneSettled || _ticksSinceSetup > 240) && _restoreEmoteRemaining <= 0f;
+    public bool SceneSettled => (_sceneSettled || _ticksSinceSetup > 240) && _restoreEmoteRemaining <= 0f && _pausedEmotePropWarmupTicks == 0;
     private int _emotePropRestartTicks;
+    // Paused banner emote (e.g. Drink Tea, Paint It): let the emote tick unpaused briefly after SetPose so the game
+    // spawns its hand prop (WeaponSlot 2) before SetPoseTimed + ToggleAnimationPlayback(true) freezes it.
+    private int _pausedEmotePropWarmupTicks;
+    private int _pausedEmotePropWarmupGuard;
+
+    private bool NeedsPausedEmotePropWarmup =>
+        !InspectMode && !_tryOnStanding && _isPaused && !_customPose.HasActivePose
+        && _activeEmoteTimelineId != 0 && _emoteBannerPose != 0;
+
+    private void ArmPausedEmotePropWarmup()
+    {
+        _pausedEmotePropWarmupTicks = 12;
+        _pausedEmotePropWarmupGuard = 45;
+        _pauseStableFrames = 0;
+    }
     private WeaponModelId _savedMainHand;
     private WeaponModelId _savedOffHand;
     private int _loadedSettleFrames;
@@ -164,9 +179,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         // the game's X axis is mirrored from the screen (pad right = look to the screen's right)
         if (_gazeMode == 2) return new Vector2(-_gazeManual.X, _gazeManual.Y);
-        var yaw = _orbitYaw - _frontYaw;
-        while (yaw > MathF.PI) yaw -= MathF.Tau;
-        while (yaw < -MathF.PI) yaw += MathF.Tau;
+        var yaw = WrapAngle(_orbitYaw - _frontYaw);
         // the game's eye/head X axis runs opposite to our orbit yaw (tested: looking at the camera was mirrored)
         return new Vector2(Math.Clamp(-yaw, -1f, 1f), Math.Clamp(_orbitPitch, -1f, 1f));
     }
@@ -288,6 +301,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void Update(bool windowOpen, float deltaTime)
     {
         if (_disposed) return;
+        _bgTexture.TickDeferredReleases();
+        TickInspectBgReleases();
         if (!windowOpen) _framesRenderedSinceOpen = 0;
 
         var safe = IsSafeToRender();
@@ -318,6 +333,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             {
                 _wasWindowOpen = false;
                 if (_isSetup) SaveSceneSnapshot();
+            }
+            if (_customPose.HasLiveSource || _posePropHidden)
+            {
+                _customPose.SetLiveSource(null);
+                SetPosePropHidden(false);
+                _liveWeight = 0f;
             }
 
             // Hibernate instead of destroying: closing the window keeps the exact scene (paused emote frame, pose,
@@ -470,7 +491,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                             // SetPose inside restarts the animation from 0: put a paused frame back where it was
                             var keepTime = _currentAnimTime;
                             ForceWeaponAndPoseState(logDiag: true);
-                            if (_isPaused && keepTime > 0.01f)
+                            if (NeedsPausedEmotePropWarmup)
+                            {
+                                _currentAnimTime = keepTime;
+                                ArmPausedEmotePropWarmup();
+                                _charaView->ToggleAnimationPlayback(false);
+                            }
+                            else if (_isPaused && keepTime > 0.01f)
                             {
                                 _currentAnimTime = keepTime;
                                 RestorePausedFrame();
@@ -486,6 +513,28 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                             _tryOnResumeTime = null;
                             _sceneSettled = true;
                             if (!(_tryOnHoldingFrame && _holdIsTryOn)) _emotePropRestartTicks = 60;
+                        }
+                    }
+
+                    // Paused banner emote warmup: wait briefly for the timeline to start and spawn its hand prop
+                    // (e.g. Drink Tea cup in WeaponSlot 2) before seeking to the saved frame and freezing it.
+                    if (_pausedEmotePropWarmupTicks > 0 && _postModReapplyTicks == 0)
+                    {
+                        var chWarm = _charaView->GetCharacter();
+                        var hasTimeline = chWarm != null && chWarm->Timeline.TimelineSequencer.GetSlotTimeline(0) != 0;
+                        var hasProp = chWarm != null && chWarm->DrawData.Weapon((DrawDataContainer.WeaponSlot)2).ModelId.Id != 0;
+                        if (hasProp && _pausedEmotePropWarmupTicks > 3) _pausedEmotePropWarmupTicks = 3;
+                        if (hasTimeline || --_pausedEmotePropWarmupGuard <= 0)
+                            _pausedEmotePropWarmupTicks--;
+                        if (_pausedEmotePropWarmupTicks <= 0)
+                        {
+                            _pausedEmotePropWarmupTicks = 0;
+                            if (_isPaused && !_tryOnStanding && !InspectMode && !_customPose.HasActivePose)
+                            {
+                                if (_currentAnimTime > 0.01f) RestorePausedFrame();
+                                else _charaView->ToggleAnimationPlayback(true);
+                                _pauseStableFrames = 0;
+                            }
                         }
                     }
 
@@ -580,6 +629,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
     }
 
+    private FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture* _lastBoundStageBg;
+
     private void ApplyOffscreenBackground()
     {
         if (_charaView == null || !_isSetup || !_hasStageAspect) return;
@@ -603,6 +654,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         {
             _charaView->BackgroundState = 0;
             orm->BackgroundTextures[idx] = kTex;
+            _lastBoundStageBg = kTex;
+        }
+        else if (_lastBoundStageBg != null && orm->BackgroundTextures[idx].Value == _lastBoundStageBg)
+        {
+            orm->BackgroundTextures[idx] = null;
+            _lastBoundStageBg = null;
         }
     }
 
@@ -613,6 +670,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// </summary>
     private void SyncJobBackground()
     {
+        if (InspectMode) return;
         var job = _activeClassJobId;
         if (job == 0) return;
         if (!_config.BackgroundPerJob)
@@ -715,14 +773,23 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (!IsSafeToRender()) return;
         ClearInspectShowcase(); // another player: their own showcase (if any) is applied once the stage is up
+        InspectMode = true; // MUST be set before StashForInspect() so ApplyCameraPreset never mutates _config.CameraPreset!
         StashForInspect();
-        InspectMode = true;
         _inspectSelfPreview = selfPreview;
         _inspectWeaponDrawn = false;
         _inspectWeaponHidden = false;
         _inspectHelmHidden = false;
         _inspectVisorClosed = false;
         _inspectLoadedUtc = DateTime.UtcNow;
+        // Reset per-target Examine camera/frame state so examining Player B right after Player A starts fresh
+        _gameInspectReady = false;
+        _gameInspectFrames = 0;
+        _gameInspectZoom = 1f;
+        _gameInspectOrigPos = null;
+        _gameInspectLensLogged = false;
+        _gameInspectOrthoBase = 0f;
+        _gameInspectOrthoM22Base = 0f;
+        _gameInspectNativeLookY = null;
         _gameInspectRedrawPending = !selfPreview; // each examined player: let Penumbra resolve them again once they show
         _inspectTargetEntityId = inspect.EntityId;
         _gameInspectRedrawFrames = 0;
@@ -1030,72 +1097,80 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var data = CharaViewCharacterData.CreateFromLocalPlayer();
         if (data == null) return null;
 
-        data->ClassJobId = classJobId;
-        data->HeadgearHidden = _config.UseHeadgearOverride && !inspect
-            ? _config.HideHeadgearOverride
-            : !headgearVisible;
-        data->WeaponHidden = _weaponHidden;
-        data->VisorClosed = _config.CloseVisorOverride || visorEnabled;
-
-        var itemIds = data->ItemIds;
-        var stain0 = data->ItemStain0Ids;
-        var stain1 = data->ItemStain1Ids;
-
-        for (var i = 0; i < itemIds.Length; i++)
+        try
         {
-            itemIds[i] = 0;
-            stain0[i] = 0;
-            stain1[i] = 0;
-        }
+            data->ClassJobId = classJobId;
+            data->HeadgearHidden = _config.UseHeadgearOverride && !inspect
+                ? _config.HideHeadgearOverride
+                : !headgearVisible;
+            data->WeaponHidden = inspect ? !weaponsVisible : _weaponHidden;
+            data->VisorClosed = (!inspect && _config.CloseVisorOverride) || visorEnabled;
 
-        foreach (var slot in slots)
+            var itemIds = data->ItemIds;
+            var stain0 = data->ItemStain0Ids;
+            var stain1 = data->ItemStain1Ids;
+
+            for (var i = 0; i < itemIds.Length; i++)
+            {
+                itemIds[i] = 0;
+                stain0[i] = 0;
+                stain1[i] = 0;
+            }
+
+            foreach (var slot in slots)
+            {
+                if (slot.SlotIndex < 0 || slot.SlotIndex >= itemIds.Length) continue;
+                if (slot.ItemId == 0) continue;
+
+                itemIds[slot.SlotIndex] = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
+                stain0[slot.SlotIndex] = slot.Stain0Id;
+                stain1[slot.SlotIndex] = slot.Stain1Id;
+            }
+
+            if (data->GlassesIds.Length > 0) data->GlassesIds[0] = glasses0;
+            if (data->GlassesIds.Length > 1) data->GlassesIds[1] = glasses1;
+
+            if (applyGlamourerAutomation && _config.MirrorGlamourerOutfit && _objectTable.LocalPlayer != null)
+            {
+                _modIntegration.PatchCharacterDataFromGlamourerAutomation(
+                    data,
+                    _objectTable.LocalPlayer.Name.TextValue,
+                    _objectTable.LocalPlayer.HomeWorld.RowId,
+                    gearsetId,
+                    classJobId,
+                    _config.UseHeadgearOverride,
+                    _config.HideHeadgearOverride,
+                    _config.CloseVisorOverride,
+                    _weaponHidden,
+                    appearanceOnly: glamourerAppearanceOnly,
+                    liveAppearance: forceLiveGlamourer || (_previewingGearsetId == null && !glamourerAppearanceOnly)); // worn look: Glamourer's live face/hair
+            }
+
+            // weapons tried on in the Try On drawer (they can't be swapped live, see _weaponTryOn)
+            foreach (var (wslot, w) in _weaponTryOn)
+            {
+                itemIds[wslot] = w.Item;
+                stain0[wslot] = w.Stain0;
+                stain1[wslot] = w.Stain1;
+                _tryOnSlots.Add(wslot);
+                _triedItems[wslot] = w;
+            }
+
+            var itemsDiag = string.Join(",", itemIds.ToArray());
+            _log.Information($"[Gearlight] BuildCleanCharacterData(Job={classJobId}, GS={gearsetId}, active={_previewingGearsetId == null}): Items=[{itemsDiag}] Gl=[{glasses0},{glasses1}]");
+
+            return data;
+        }
+        catch
         {
-            if (slot.SlotIndex < 0 || slot.SlotIndex >= itemIds.Length) continue;
-            if (slot.ItemId == 0) continue;
-
-            itemIds[slot.SlotIndex] = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
-            stain0[slot.SlotIndex] = slot.Stain0Id;
-            stain1[slot.SlotIndex] = slot.Stain1Id;
+            IMemorySpace.Free(data, (ulong)sizeof(CharaViewCharacterData));
+            throw;
         }
-
-        if (data->GlassesIds.Length > 0) data->GlassesIds[0] = glasses0;
-        if (data->GlassesIds.Length > 1) data->GlassesIds[1] = glasses1;
-
-        if (applyGlamourerAutomation && _config.MirrorGlamourerOutfit && _objectTable.LocalPlayer != null)
-        {
-            _modIntegration.PatchCharacterDataFromGlamourerAutomation(
-                data,
-                _objectTable.LocalPlayer.Name.TextValue,
-                _objectTable.LocalPlayer.HomeWorld.RowId,
-                gearsetId,
-                classJobId,
-                _config.UseHeadgearOverride,
-                _config.HideHeadgearOverride,
-                _config.CloseVisorOverride,
-                _weaponDrawn,
-                appearanceOnly: glamourerAppearanceOnly,
-                liveAppearance: forceLiveGlamourer || (_previewingGearsetId == null && !glamourerAppearanceOnly)); // worn look: Glamourer's live face/hair
-        }
-
-        // weapons tried on in the Try On drawer (they can't be swapped live, see _weaponTryOn)
-        foreach (var (wslot, w) in _weaponTryOn)
-        {
-            itemIds[wslot] = w.Item;
-            stain0[wslot] = w.Stain0;
-            stain1[wslot] = w.Stain1;
-            _tryOnSlots.Add(wslot);
-            _triedItems[wslot] = w;
-        }
-
-        var itemsDiag = string.Join(",", itemIds.ToArray());
-        _log.Information($"[Gearlight] BuildCleanCharacterData(Job={classJobId}, GS={gearsetId}, active={_previewingGearsetId == null}): Items=[{itemsDiag}] Gl=[{glasses0},{glasses1}]");
-
-        return data;
     }
 
     private void SetupPortraitWithData(CharaViewCharacterData* charData, uint classJobId)
     {
-        ReleaseView();
+        ReleaseView(forRebuild: true);
 
         var uiSpace = IMemorySpace.GetUISpace();
         if (uiSpace == null)
@@ -1111,8 +1186,17 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             return;
         }
 
-        IMemorySpace.Memset(ptr, 0, (ulong)sizeof(CharaViewPortrait));
-        ptr->Ctor();
+        try
+        {
+            IMemorySpace.Memset(ptr, 0, (ulong)sizeof(CharaViewPortrait));
+            ptr->Ctor();
+        }
+        catch
+        {
+            IMemorySpace.Free(ptr, (ulong)sizeof(CharaViewPortrait));
+            IMemorySpace.Free(charData, (ulong)sizeof(CharaViewCharacterData));
+            throw;
+        }
 
         _charaView = ptr;
         _ownedCharData = charData;
@@ -1157,6 +1241,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _cameraCalibrated = false;
         _loadedSettleFrames = 0;
         _holdEndPose = 0; _hePose = 0; _chainedPose = 0;
+        _pausedEmotePropWarmupTicks = 0;
         _ticksSinceSetup = 0;
         _loggedDiag = false;
         StatusText = Loc.T("Carregando modelo 3D...");
@@ -1170,15 +1255,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         {
             _charaView->ToggleCharacterVisibility(true);
             _charaView->ToggleGearVisibility(
-                _config.UseHeadgearOverride && _config.HideHeadgearOverride,
-                false,
-                _config.CloseVisorOverride,
+                EffectiveHeadgearHidden,
+                WeaponHidden,
+                EffectiveVisorClosed,
                 false);
-            _charaView->ToggleDrawWeapon(_weaponDrawn);
+            _charaView->ToggleDrawWeapon(WeaponDrawn);
 
-            if (_activePoseId > 0)
+            var poseToApply = !InspectMode && _tryOnStanding ? (ushort)1 : _activePoseId;
+            if (poseToApply > 0)
             {
-                _charaView->SetPose(_activePoseId);
+                _charaView->SetPose(poseToApply);
             }
 
             if (_expressionId > 0)
@@ -1186,7 +1272,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _charaView->SetExpression(_expressionId);
             }
 
-            _charaView->ToggleAnimationPlayback(_isPaused);
+            _charaView->ToggleAnimationPlayback(!InspectMode && _tryOnStanding ? false : _isPaused);
 
             if (!InspectMode && !_tryOnStanding && _activeClassJobId > 0
                 && _config.PreferredCustomPosePathByJob.TryGetValue(_activeClassJobId, out var savedPosePath)
@@ -1215,8 +1301,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
             RefreshBackground();
             ApplyLighting();
-            CalibrateCameraAndApplyPreset(InspectMode ? CameraPreset.HeroicFullBody : _config.CameraPreset);
-            RestorePausedFrame();
+            CalibrateCameraAndApplyPreset(InspectMode || _tryOnStanding ? CameraPreset.HeroicFullBody : _config.CameraPreset);
+            if (NeedsPausedEmotePropWarmup)
+            {
+                ArmPausedEmotePropWarmup();
+                _charaView->ToggleAnimationPlayback(false);
+            }
+            else if (InspectMode || !_tryOnStanding)
+            {
+                RestorePausedFrame();
+            }
         }
         catch (Exception ex)
         {
@@ -1251,24 +1345,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _frontYaw = dx * dx + dz * dz > 0.01f ? MathF.Atan2(dx, dz) : rotYaw;
         _log.Information($"[Gearlight] Câmera: frente={_frontYaw:F2} rad (câmera padrão), rotação do ator={rotYaw:F2} rad.");
 
-        // Estimate exact character standing height from Race (Lalafell ~0.95m .. Roegadyn/Hrothgar ~2.10m)
-        _charHeight = _charaView->Race switch
-        {
-            3 => 0.96f, // Lalafell
-            4 => 1.56f, // Miqo'te
-            6 => 1.56f, // Au Ra
-            1 => 1.70f, // Hyur
-            2 => 1.92f, // Elezen
-            8 => 1.92f, // Viera
-            5 => 2.12f, // Roegadyn
-            7 => 2.10f, // Hrothgar
-            _ => 1.65f,
-        };
+        // Estimate actual standing height from Race + Sex + Tribe + CustomizeData.Height (0..100).
+        // Female Au Ra (1.46-1.59m) vs Male Au Ra (2.03-2.17m) and min-height Lalafell (0.87m) differ hugely;
+        // using an overestimated height pushed shorter races' feet down toward the bottom pose bar.
+        _charHeight = EstimateCharacterHeight(chara, _charaView->Race);
 
         _cameraCalibrated = true;
         ApplyCameraPreset(preset);
 
-        if (keepCamera != null)
+        if (keepCamera != null && (!_tryOnStanding || _holdIsTryOn))
         {
             ApplyCameraSnapshot(keepCamera);
             _userCamera = keepCamera;
@@ -1279,6 +1364,44 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _turntableHomeYaw = _orbitYaw;
             PushSphericalCamera();
         }
+    }
+
+    private const float FullBodyCenterOffset = 0.52f;
+
+    private static float EstimateCharacterHeight(Character* chara, uint fallbackRace)
+    {
+        var race = fallbackRace;
+        byte sex = 0;
+        byte tribe = 0;
+        byte heightByte = 50;
+        if (chara != null)
+        {
+            var cust = chara->DrawData.CustomizeData;
+            if (cust.Race is >= 1 and <= 8)
+            {
+                race = cust.Race;
+                sex = cust.Sex;
+                tribe = cust.Tribe;
+                heightByte = cust.Height;
+            }
+        }
+        var female = sex == 1;
+        var highlander = race == 1 && tribe == 2;
+        var (minH, maxH) = race switch
+        {
+            1 when highlander => female ? (1.73f, 1.88f) : (1.85f, 2.00f), // Hyur Highlander
+            1                 => female ? (1.57f, 1.70f) : (1.68f, 1.82f), // Hyur Midlander
+            2                 => female ? (1.83f, 1.98f) : (1.94f, 2.10f), // Elezen
+            3                 => (0.87f, 0.97f),                           // Lalafell
+            4                 => female ? (1.50f, 1.62f) : (1.59f, 1.73f), // Miqo'te
+            5                 => female ? (1.92f, 2.23f) : (2.13f, 2.30f), // Roegadyn
+            6                 => female ? (1.46f, 1.59f) : (2.03f, 2.17f), // Au Ra
+            7                 => female ? (1.86f, 2.01f) : (1.96f, 2.13f), // Hrothgar
+            8                 => female ? (1.79f, 1.91f) : (1.72f, 1.86f), // Viera
+            _                 => (1.60f, 1.70f),
+        };
+        var t = Math.Clamp(heightByte / 100f, 0f, 1f);
+        return minH + (maxH - minH) * t;
     }
 
     public void ApplyCameraPreset(CameraPreset preset)
@@ -1296,15 +1419,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _charaView->ImageRotation = 0;
         _panX = 0f;
 
-        // Center character cleanly right in the middle of the stage (horizontally & vertically)
-        var centerOffset = 0.56f;
+        // Center character cleanly above the bottom pose/emote bar (lower LookAt target lifts feet off the bottom)
+        var centerOffset = FullBodyCenterOffset;
         switch (preset)
         {
             case CameraPreset.HeroicFullBody:
                 _orbitYaw = _frontYaw + 0.22f;
                 _orbitPitch = 0.02f;
                 _cameraZoom = 96f;
-                _orbitDistance = _charHeight * 1.44f;
+                _orbitDistance = _charHeight * 1.58f;
                 _panY = _charHeight * centerOffset;
                 break;
 
@@ -1312,7 +1435,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _orbitYaw = _frontYaw + 0.30f;
                 _orbitPitch = -0.10f;
                 _cameraZoom = 104f;
-                _orbitDistance = _charHeight * 1.38f;
+                _orbitDistance = _charHeight * 1.44f;
                 _panY = _charHeight * centerOffset;
                 break;
 
@@ -1321,14 +1444,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _orbitPitch = 0.03f;
                 _cameraZoom = 152f;
                 _orbitDistance = _charHeight * 1.05f;
-                _panY = _charHeight * 0.78f;
+                _panY = _charHeight * 0.77f;
                 break;
 
             case CameraPreset.WeaponShowcase:
                 _orbitYaw = _frontYaw + -0.48f;
                 _orbitPitch = -0.02f;
                 _cameraZoom = 90f;
-                _orbitDistance = _charHeight * 1.48f;
+                _orbitDistance = _charHeight * 1.52f;
                 _panY = _charHeight * centerOffset;
                 break;
         }
@@ -1339,20 +1462,55 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     }
 
     /// <summary>
-    /// Puts a scene's pose or emote and its camera back without rebuilding the stage (leaving Try On): the emote is
-    /// started the same way as picking it from the list, so its hand props (cup, book...) come back too — a rebuild
-    /// lost them.
+    /// Puts a scene's pose, emote or .pose file, paused frame and camera back live without rebuilding the stage
+    /// (leaving Try On): instant switch with zero loading delay, and emote hand props (cup, book...) come back too —
+    /// a rebuild lost them.
     /// </summary>
     public void RestorePoseAndCamera(SavedStageScene scene)
     {
-        if (scene.EmoteTimelineId > 0) SetEmoteTimeline(scene.EmoteTimelineId);
-        else if (scene.PoseId > 0) SetPose(scene.PoseId);
+        if (!string.IsNullOrWhiteSpace(scene.CustomPosePath) && File.Exists(scene.CustomPosePath))
+        {
+            ApplyCustomPoseFile(scene.CustomPosePath, saveAsPreferred: true);
+        }
+        else if (scene.EmoteTimelineId > 0)
+        {
+            SetEmoteTimeline(scene.EmoteTimelineId, saveAsPreferred: true);
+            if (scene.State.Paused)
+            {
+                if (_emoteBannerPose > 0)
+                {
+                    _isPaused = true;
+                    _config.PauseAnimation = true;
+                    _currentAnimTime = scene.State.PoseTime;
+                    ArmPausedEmotePropWarmup();
+                }
+                else if (_emoteBannerPose == 0 && scene.State.EmoteElapsed > 0.05f)
+                {
+                    _isPaused = true;
+                    _config.PauseAnimation = true;
+                    _emoteElapsed = scene.State.EmoteElapsed;
+                    _restoreEmoteRemaining = scene.State.EmoteElapsed;
+                }
+                else
+                    SetPaused(true);
+            }
+        }
+        else if (scene.PoseId > 0)
+        {
+            SetPose(scene.PoseId, saveAsPreferred: true);
+            if (scene.State.Paused)
+            {
+                if (scene.State.PoseTime > 0.01f) SetPoseTime(scene.State.PoseTime);
+                else SetPaused(true);
+            }
+        }
         ApplyCameraPreset(scene.CameraPreset);
         if (scene.State.Camera is { } cam && _cameraCalibrated)
         {
             ApplyCameraSnapshot(cam);
             _userCamera = cam;
         }
+        if (_activeClassJobId != 0) StoreJobStage(_activeClassJobId);
     }
 
     /// <summary>Turns the camera to face the character straight on (keeps distance, height and zoom).</summary>
@@ -1440,12 +1598,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
 
         _charaView->ToggleGearVisibility(
-            _config.UseHeadgearOverride && _config.HideHeadgearOverride,
-            hideWeapon: _weaponHidden,
-            _config.CloseVisorOverride,
+            EffectiveHeadgearHidden,
+            hideWeapon: WeaponHidden,
+            EffectiveVisorClosed,
             false);
 
-        if (_weaponHidden && !reapplyPose)
+        if (WeaponHidden && !reapplyPose)
         {
             // hiding the weapon: leave drawn / sheathed alone — re-drawing first played the "take the weapon" movement
             // before it disappeared
@@ -1460,9 +1618,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         {
             _charaView->ToggleDrawWeapon(false);
         }
-        ApplyWeaponVisibilityToCharacter(ch, drawn: !_weaponHidden);
+        ApplyWeaponVisibilityToCharacter(ch, drawn: !WeaponHidden);
 
-        _charaView->ToggleAnimationPlayback(_isPaused);
+        _charaView->ToggleAnimationPlayback((!InspectMode && _tryOnStanding) || _pausedEmotePropWarmupTicks > 0 ? false : _isPaused);
 
         if (logDiag && ch != null)
         {
@@ -1585,6 +1743,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void SetPose(ushort bannerTimelineId, bool saveAsPreferred = true)
     {
         if (saveAsPreferred) _tryOnStanding = false; // the user picked a pose
+        _pausedEmotePropWarmupTicks = 0;
         _holdEndPose = 0; _hePose = 0; _chainedPose = 0; // picking a pose (even the same one) plays it again
         if (_activeEmoteTimelineId != 0 && _charaView != null && IsReady)
             StopBodyEmote(_charaView->GetCharacter(), _activeEmoteTimelineId);
@@ -1611,7 +1770,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void SetEmoteTimeline(ushort actionTimelineId, bool saveAsPreferred = true)
     {
         if (saveAsPreferred) _tryOnStanding = false;
+        _pausedEmotePropWarmupTicks = 0;
         _customPose.ClearActivePose();
+        var prevEmote = _activeEmoteTimelineId;
         _activeEmoteTimelineId = actionTimelineId;
         _isPaused = false;
         _config.PauseAnimation = false;
@@ -1631,7 +1792,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var ch = _charaView->GetCharacter();
             if (ch != null)
             {
-                if (_emoteViaController || _emoteBannerPose == 0) StopBodyEmote(ch, _activeEmoteTimelineId);
+                if (prevEmote != 0 && (_emoteViaController || _emoteBannerPose == 0)) StopBodyEmote(ch, prevEmote);
                 BeginBodyEmote(ch, actionTimelineId);
             }
         }
@@ -1702,6 +1863,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// <summary>Portrait pose currently driving the body: the emote's own pose while one is active, else the chosen pose.</summary>
     private ushort CurrentPortraitPose => InspectMode && _inspectShowcaseActive
         ? (_activeEmoteTimelineId != 0 ? _emoteBannerPose : _inspectShowcasePose)
+        : !InspectMode && _tryOnStanding ? (ushort)1
         : _activeEmoteTimelineId != 0 ? _emoteBannerPose
         : _chainedPose != 0 ? _chainedPose : _activePoseId;
 
@@ -1845,6 +2007,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (!_customPose.LoadPoseFile(filePath)) return false;
         if (saveAsPreferred) _tryOnStanding = false;
+        _pausedEmotePropWarmupTicks = 0;
 
 
         _activeEmoteTimelineId = 0;
@@ -1894,11 +2057,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _liveSawAction;       // the character left that stance at least once (the animation really started)
     private const float LiveBlendIn = 0.25f, LiveBlendOut = 0.6f, LiveMaxAfter = 4f; // a failed meld animates longer
 
+    private static CharacterBase* AsCharacterBase(DrawObject* d)
+        => d != null && d->Object.GetObjectType() == ObjectType.CharacterBase ? (CharacterBase*)d : null;
+
     public void SetLivePoseFromPlayer(bool extracting)
     {
         var lp = _objectTable.LocalPlayer;
         var world = lp != null && lp.Address != nint.Zero ? (Character*)lp.Address : null;
-        var body = world != null ? (CharacterBase*)world->GameObject.DrawObject : null;
+        var body = world != null ? AsCharacterBase(world->GameObject.DrawObject) : null;
         if (body == null || !IsReady || InspectMode)
         {
             if (_customPose.HasLiveSource) _customPose.SetLiveSource(null);
@@ -2002,19 +2168,19 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private void SyncCustomPoseTargets(Character* ch)
     {
-        if (ch == null || ch->GameObject.DrawObject == null)
+        var body = ch != null ? AsCharacterBase(ch->GameObject.DrawObject) : null;
+        if (ch == null || body == null)
         {
             _customPose.ClearTargetCharacterBase();
             return;
         }
 
-        var body = (CharacterBase*)ch->GameObject.DrawObject;
-        var mhDraw = ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.MainHand).DrawData.DrawObject;
-        var ohDraw = ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.OffHand).DrawData.DrawObject;
+        var mhDraw = AsCharacterBase(ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.MainHand).DrawData.DrawObject);
+        var ohDraw = AsCharacterBase(ch->DrawData.Weapon(DrawDataContainer.WeaponSlot.OffHand).DrawData.DrawObject);
         _customPose.SetTargetCharacterBase(
             body,
-            mhDraw != null ? (CharacterBase*)mhDraw : null,
-            ohDraw != null ? (CharacterBase*)ohDraw : null,
+            mhDraw,
+            ohDraw,
             _config.CustomPoseApplyPosition,
             _config.CustomPoseApplyScale);
     }
@@ -2022,6 +2188,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void SetPoseTime(float seconds)
     {
         if (_charaView == null || !IsReady) return;
+        _pausedEmotePropWarmupTicks = 0;
         _isPaused = true;
         _config.PauseAnimation = true;
         _charaView->SetPoseTimed(CurrentPortraitPose, Math.Max(0f, seconds));
@@ -2040,6 +2207,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
         var wantPaused = (_isPaused && _restoreEmoteRemaining <= 0f) || _customPose.HasActivePose
                          || (_holdEndPose != 0 && _holdEndPose == CurrentPortraitPose && _activeEmoteTimelineId == 0);
+        if ((!InspectMode && _tryOnStanding) || _pausedEmotePropWarmupTicks > 0) wantPaused = false;
         // Examine showcase: our hidden actor must animate (its bones drive the game's Examine actor), whatever the
         // user's own pause state is; paused non-banner emotes replay until _restoreEmoteRemaining hits 0, then pause.
         if (InspectMode && _inspectShowcaseActive) wantPaused = _showcasePaused && _restoreEmoteRemaining <= 0f;
@@ -2076,7 +2244,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private void ApplyCameraSnapshot(StageSceneSnapshot c)
     {
         if (_charaView == null) return;
-        _orbitYaw = _frontYaw + c.OrbitYaw;
+        _orbitYaw = _frontYaw + WrapAngle(c.OrbitYaw);
         _orbitPitch = Math.Clamp(c.OrbitPitch, -0.78f, 0.88f);
         _orbitDistance = Math.Clamp(c.OrbitDistanceRatio * _charHeight, Math.Max(0.45f, _charHeight * 0.65f), Math.Max(2.8f, _charHeight * 3.0f));
         _cameraZoom = Math.Clamp(c.CameraZoom, 0f, 195f);
@@ -2156,17 +2324,24 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     }
 
     /// <summary>Snapshot of the current stage (active job) as a named scene.</summary>
-    public SavedStageScene? CaptureScene(string name)
+    public SavedStageScene? CaptureScene(string name, bool persist = true)
     {
         var job = _activeClassJobId;
         if (job == 0) return null;
-        StoreJobStage(job);
-        var st = _config.StageByJob[job];
+        if (persist) StoreJobStage(job);
+        var st = persist && !_tryOnStanding && _config.StageByJob.TryGetValue(job, out var stored)
+            ? stored
+            : BuildJobStageState(job);
+        var poseId = _config.PreferredPoseByJob.TryGetValue(job, out var prefPose) && prefPose > 0
+            ? prefPose
+            : (_tryOnStanding && _config.AutoBattleStance
+                ? _gameData.GetDefaultBattlePose(job)
+                : _activePoseId);
         return new SavedStageScene
         {
             Name = name,
             ClassJobId = job,
-            PoseId = _config.PreferredPoseByJob.GetValueOrDefault(job),
+            PoseId = poseId,
             EmoteTimelineId = _config.PreferredEmoteTimelineByJob.GetValueOrDefault(job),
             CustomPosePath = _config.PreferredCustomPosePathByJob.GetValueOrDefault(job),
             CameraPreset = _config.CameraPreset,
@@ -2229,10 +2404,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// <summary>Canonical camera snapshot for one of the four built-in presets.</summary>
     public static StageSceneSnapshot PresetToCameraSnapshot(CameraPreset preset) => preset switch
     {
-        CameraPreset.LowAngleEpic   => new() { OrbitYaw =  0.30f, OrbitPitch = -0.10f, OrbitDistanceRatio = 1.38f, CameraZoom = 104f, PanX = 0f, PanYRatio = 0.56f },
-        CameraPreset.UpperBody      => new() { OrbitYaw =  0.14f, OrbitPitch =  0.03f, OrbitDistanceRatio = 1.05f, CameraZoom = 152f, PanX = 0f, PanYRatio = 0.78f },
-        CameraPreset.WeaponShowcase => new() { OrbitYaw = -0.48f, OrbitPitch = -0.02f, OrbitDistanceRatio = 1.48f, CameraZoom =  90f, PanX = 0f, PanYRatio = 0.56f },
-        _                           => new() { OrbitYaw =  0.22f, OrbitPitch =  0.02f, OrbitDistanceRatio = 1.44f, CameraZoom =  96f, PanX = 0f, PanYRatio = 0.56f },
+        CameraPreset.LowAngleEpic   => new() { OrbitYaw =  0.30f, OrbitPitch = -0.10f, OrbitDistanceRatio = 1.44f, CameraZoom = 104f, PanX = 0f, PanYRatio = FullBodyCenterOffset },
+        CameraPreset.UpperBody      => new() { OrbitYaw =  0.14f, OrbitPitch =  0.03f, OrbitDistanceRatio = 1.05f, CameraZoom = 152f, PanX = 0f, PanYRatio = 0.77f },
+        CameraPreset.WeaponShowcase => new() { OrbitYaw = -0.48f, OrbitPitch = -0.02f, OrbitDistanceRatio = 1.52f, CameraZoom =  90f, PanX = 0f, PanYRatio = FullBodyCenterOffset },
+        _                           => new() { OrbitYaw =  0.22f, OrbitPitch =  0.02f, OrbitDistanceRatio = 1.58f, CameraZoom =  96f, PanX = 0f, PanYRatio = FullBodyCenterOffset },
     };
 
     private bool _sceneLocked;
@@ -2254,19 +2429,24 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// <summary>Saves the current job's stage look into the configuration now (before reading it, e.g. for the showcase).</summary>
     public void FlushJobStage()
     {
-        if (!InspectMode && _stageJobId != 0) StoreJobStage(_stageJobId);
+        if (!InspectMode && !_tryOnStanding && _stageJobId != 0) StoreJobStage(_stageJobId);
     }
 
     private void StoreJobStage(uint job)
     {
-        if (job == 0 || InspectMode) return; // the scene on stage is someone else's
+        if (job == 0 || InspectMode || _tryOnStanding) return; // the scene on stage is someone else's or Try On's temporary stance
+        _config.StageByJob[job] = BuildJobStageState(job);
+    }
+
+    private JobStageState BuildJobStageState(uint job)
+    {
         var settled = SceneSettled;
         var prev = _config.StageByJob.GetValueOrDefault(job);
         var keepPrev = !settled && prev != null && job == _stageJobId;
         var poseTime = keepPrev && _isPaused ? prev!.PoseTime : _currentAnimTime;
         if (settled && _isPaused && _charaView != null && IsReady && _activeEmoteTimelineId == 0 && poseTime <= 0.001f)
             poseTime = _charaView->GetAnimationTime();
-        _config.StageByJob[job] = new JobStageState
+        return new JobStageState
         {
             ExpressionId = _expressionId,
             FacialEmoteTimelineId = _facialTimelineId,
@@ -2371,6 +2551,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (!_tryOnRebuild)
         {
             _weaponTryOn.Clear();
+            _reapplyTryOns = null;
             // a stage that is showing a finished frame keeps showing it while the new one loads; a reload that
             // comes while one is still loading (a job change reloads twice in a row) keeps the frame already held
             var holdingNow = IsHoldingTryOnFrame;
@@ -2408,7 +2589,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     };
 
     /// <summary>Slots currently showing a "try on" item instead of the loaded look (cleared by any reload).</summary>
-    public int TryOnCount => _tryOnSlots.Count;
+    public int TryOnCount => _tryOnSlots.Count > 0 ? _tryOnSlots.Count : (_reapplyTryOns?.Count ?? 0);
 
     public bool IsTriedOn(int slot) => _tryOnSlots.Contains(slot);
 
@@ -2497,10 +2678,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     {
         if (_reloadCurrent == null) return;
         _log.Information($"[Gearlight] Provador: palco remontado para a arma ({string.Join(", ", _weaponTryOn.Select(w => $"{w.Key}:{w.Value.Item}"))}), {reapply.Count} peça(s) reaplicada(s) depois.");
+        var isRevertAll = reapply.Count == 0 && _weaponTryOn.Count == 0;
         _tryOnHoldingFrame = true;
-        _holdIsTryOn = true;
+        _holdIsTryOn = !isRevertAll;
         _tryOnHoldStartedUtc = DateTime.UtcNow;
-        _tryOnResumeTime = _charaView != null && IsReady && !_isPaused ? _charaView->GetAnimationTime() : null;
+        _tryOnResumeTime = (reapply.Count > 0 || _weaponTryOn.Count > 0) && _charaView != null && IsReady && !_isPaused
+            ? _charaView->GetAnimationTime()
+            : null;
         _tryOnReapplySettle = 1;
         _tryOnRebuild = true;
         try { _reloadCurrent(); }
@@ -2529,9 +2713,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             }
             else if (_reapplyTryOns == null && _charaView != null && IsReady && !_stylePending && _sceneSettled && _cameraCalibrated && !HoldingForPause)
             {
-                // heavy mods keep streaming files after the scene is up: wait for the character's model to report
-                // loaded (up to a few seconds past the scene) so the new frame doesn't show half-loaded textures
-                var modelLoaded = _charaView->CharacterLoaded || _holdIsTryOn || held > TimeSpan.FromSeconds(6);
+                // heavy mods keep streaming files after the scene is up: wait briefly for the character's model to report
+                // loaded (check both CharaView and CharaViewPortrait flags so it doesn't stall for seconds)
+                var modelLoaded = _charaView->CharacterLoaded || _charaView->CharaViewPortraitCharacterLoaded || _holdIsTryOn || held > TimeSpan.FromSeconds(1.8);
                 if (!modelLoaded) { }
                 else if (_tryOnReapplySettle > 0) _tryOnReapplySettle--;
                 else
@@ -2639,10 +2823,20 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void RevertAllTryOn()
     {
-        if (_weaponTryOn.Count > 0)
+        _reapplyTryOns = null;
+        var needsRebuild = _weaponTryOn.Count > 0
+            || _tryOnSlots.Any(s => _tryOnModelOriginals.TryGetValue(s, out var m) && m.Id == 0);
+        if (needsRebuild && _reloadCurrent != null)
         {
-            // one rebuild without the weapons drops every tried piece at once
+            // One rebuild without tried weapons or queued armor drops every tried piece at once
+            // (reverting slot-by-slot when an original slot was empty 0/0 used to trigger a rebuild on the first slot
+            // while the remaining slots were still in _tryOnSlots, queuing all remaining copied pieces to reapply!).
             _weaponTryOn.Clear();
+            _tryOnSlots.Clear();
+            _triedItems.Clear();
+            _tryOnOriginals.Clear();
+            _tryOnModelOriginals.Clear();
+            _pendingModels.Clear();
             RebuildForTryOn(new List<(int, uint, byte, byte, uint)>());
             _reapplyTryOns = null;
             return;
@@ -2662,6 +2856,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void SetPaused(bool paused)
     {
+        _pausedEmotePropWarmupTicks = 0;
         _holdEndPose = 0; _hePose = 0;
         _isPaused = paused;
         _config.PauseAnimation = paused;
@@ -2726,8 +2921,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     private void ApplyInspectWeaponAndGear(bool animateDraw)
     {
+        if (_inspectSelfPreview) return;
         var agent = AgentInspect.Instance();
         if (agent == null || !agent->AgentInterface.IsAgentActive()) return;
+        if (_inspectTargetEntityId != 0 && agent->RequestEntityId != _inspectTargetEntityId && agent->CurrentEntityId != _inspectTargetEntityId) return;
         var cv = (CharaView*)&agent->CharaView;
         var ch = cv->State >= 6 ? cv->GetCharacter() : null;
         if (ch == null) return;
@@ -2762,7 +2959,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             {
                 var t = _charaView->GetAnimationTime();
                 _charaView->SetPoseTimed(pose, Math.Max(0f, t));
-                _charaView->ToggleAnimationPlayback(_isPaused);
+                _charaView->ToggleAnimationPlayback(!InspectMode && _tryOnStanding ? false : _isPaused);
             }
         }
     }
@@ -2918,7 +3115,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private int _gameInspectFrames;
     private uint _gameInspectSlot;
     private int _gameInspectBgSlot = -1;
-    private readonly HashSet<nint> _gameInspectRefd = new();
+    private FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture* _gameInspectBoundBg;
+    private readonly List<(nint Tex, int FramesLeft)> _inspectBgPendingRelease = new();
     private Vector3? _gameInspectOrigPos;
     private bool _gameInspectLensLogged;
     private bool _gameInspectRedrawPending;
@@ -2940,15 +3138,65 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public (Vector2 Uv0, Vector2 Uv1) DisplayUv => (Vector2.Zero, Vector2.One);
     private FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture* _gameInspectPrevBg;
 
+    private void TickInspectBgReleases()
+    {
+        for (var i = _inspectBgPendingRelease.Count - 1; i >= 0; i--)
+        {
+            var (tex, frames) = _inspectBgPendingRelease[i];
+            if (frames <= 1)
+            {
+                _inspectBgPendingRelease.RemoveAt(i);
+                if (tex != nint.Zero)
+                {
+                    try { ((FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture*)tex)->DecRef(); }
+                    catch { /* ignore on shutdown */ }
+                }
+            }
+            else
+            {
+                _inspectBgPendingRelease[i] = (tex, frames - 1);
+            }
+        }
+    }
+
+    private void FlushInspectBgReleases()
+    {
+        if (_gameInspectBoundBg != null)
+        {
+            var bound = _gameInspectBoundBg;
+            _gameInspectBoundBg = null;
+            try { bound->DecRef(); } catch { /* ignore */ }
+        }
+        foreach (var (tex, _) in _inspectBgPendingRelease)
+        {
+            if (tex != nint.Zero)
+            {
+                try { ((FFXIVClientStructs.FFXIV.Client.Graphics.Kernel.Texture*)tex)->DecRef(); }
+                catch { /* ignore */ }
+            }
+        }
+        _inspectBgPendingRelease.Clear();
+    }
+
     /// <summary>Gives the game's Examine slot its own background back. Call BEFORE the game window closes.</summary>
     public void RestoreGameInspectBackground()
     {
-        if (_gameInspectBgSlot < 0) return;
-        var orm = OffscreenRenderingManager.Instance();
-        if (orm != null && _gameInspectBgSlot < orm->BackgroundTextures.Length)
-            orm->BackgroundTextures[_gameInspectBgSlot] = _gameInspectPrevBg;
-        _gameInspectBgSlot = -1;
-        _gameInspectPrevBg = null;
+        if (_gameInspectBgSlot >= 0)
+        {
+            var orm = OffscreenRenderingManager.Instance();
+            if (orm != null && _gameInspectBgSlot < orm->BackgroundTextures.Length
+                && orm->BackgroundTextures[_gameInspectBgSlot].Value == _gameInspectBoundBg)
+            {
+                orm->BackgroundTextures[_gameInspectBgSlot] = _gameInspectPrevBg;
+            }
+            if (_gameInspectBoundBg != null)
+            {
+                _inspectBgPendingRelease.Add(((nint)_gameInspectBoundBg, 8));
+                _gameInspectBoundBg = null;
+            }
+            _gameInspectBgSlot = -1;
+            _gameInspectPrevBg = null;
+        }
         _gameInspectReady = false;
         _gameInspectZoom = 1f;
         _gameInspectOrigPos = null;
@@ -3223,15 +3471,23 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _gameInspectFrames = 0;
             return;
         }
+        if (_inspectSelfPreview)
+        {
+            _customPose.SetMirror(null, null);
+            _gameInspectReady = false;
+            return;
+        }
         var agent = AgentInspect.Instance();
         if (agent == null || !agent->AgentInterface.IsAgentActive())
         {
+            _customPose.SetMirror(null, null);
             _gameInspectReady = false;
             return;
         }
         // the game's Examine may be showing someone else (a player reopened from the history): use our own actor then
         if (_inspectTargetEntityId != 0 && agent->RequestEntityId != _inspectTargetEntityId && agent->CurrentEntityId != _inspectTargetEntityId)
         {
+            _customPose.SetMirror(null, null);
             _gameInspectReady = false;
             return;
         }
@@ -3307,10 +3563,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             }
 
             _customPose.SetMirror(
-                (CharacterBase*)own->GameObject.DrawObject, (CharacterBase*)ch->GameObject.DrawObject,
-                (CharacterBase*)ownMhDraw, (CharacterBase*)chMhDraw,
-                (CharacterBase*)ownOhDraw, (CharacterBase*)chOhDraw,
-                (CharacterBase*)ownPropDraw, (CharacterBase*)chPropDraw);
+                AsCharacterBase(own->GameObject.DrawObject), AsCharacterBase(ch->GameObject.DrawObject),
+                AsCharacterBase(ownMhDraw), AsCharacterBase(chMhDraw),
+                AsCharacterBase(ownOhDraw), AsCharacterBase(chOhDraw),
+                AsCharacterBase(ownPropDraw), AsCharacterBase(chPropDraw));
 
             // a paused banner showcase holds its exact frame: seek back whenever the frame drifts
             if (_showcasePaused && _inspectShowcasePose != 0 && _showcaseTime > 0.01f && _charaView != null && ++_showcaseSeekTick % 10 == 0
@@ -3329,8 +3585,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectSlot = cv->ClientObjectIndex;
 
         // our background in its slot (its render is opaque: without it the backdrop is the game's grey). The game's
-        // own value goes back before its window closes (RestoreGameInspectBackground), and each of our textures that
-        // lands there keeps one extra reference (never returned, a few MB at most) so the game can't free it under us.
+        // own value goes back before its window closes (RestoreGameInspectBackground), and we keep an extra refcount
+        // while bound, releasing replaced textures after 8 frames once no command list can reference them.
         var orm = OffscreenRenderingManager.Instance();
         var idx = (int)cv->ClientObjectIndex;
         var bg = _bgTexture.HeroSliceKernelTexture != null ? _bgTexture.HeroSliceKernelTexture : _bgTexture.KernelTexture;
@@ -3341,8 +3597,18 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _gameInspectBgSlot = idx;
                 _gameInspectPrevBg = orm->BackgroundTextures[idx].Value;
             }
-            if (_gameInspectRefd.Add((nint)bg)) bg->IncRef();
-            orm->BackgroundTextures[idx] = bg;
+            if (bg != _gameInspectBoundBg)
+            {
+                bg->IncRef();
+                orm->BackgroundTextures[idx] = bg;
+                if (_gameInspectBoundBg != null)
+                    _inspectBgPendingRelease.Add(((nint)_gameInspectBoundBg, 8));
+                _gameInspectBoundBg = bg;
+            }
+            else
+            {
+                orm->BackgroundTextures[idx] = bg;
+            }
         }
 
         // neutral and still: let the idle settle a moment, then stop the animation
@@ -3403,13 +3669,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (_gameInspectOrigPos is { } op && Vector3.DistanceSquared((Vector3)ch->GameObject.Position, op) > 1e-6f)
             ch->SetPosition(op.X, op.Y, op.Z); // undo the actor move of the previous attempt
 
-        // Height: for normal Examine (no showcase camera), anchor to the game's native full-body height so shorter
-        // characters' legs aren't cut off. When a Showcase supplies explicit camera framing, use the owner's exact PanY
-        // directly above the character's feet so close-ups don't shift down by the nativeLookY offset.
+        // Height: for normal Examine (no showcase camera), anchor to the examined character's centered full-body height
+        // (vanilla Examine aims high for shorter races like Lalafell / female Au Ra, pushing their feet near the bottom).
+        // When a Showcase supplies explicit camera framing, use the owner's exact PanY directly above their feet.
         if (_gameInspectNativeLookY == null)
         {
-            _gameInspectNativeLookY = sceneCam->LookAtVector.Y;
-            var neutralTarget = new Vector3(_baseOrigin.X, _baseOrigin.Y + _charHeight * 0.56f, _baseOrigin.Z);
+            var nativeY = sceneCam->LookAtVector.Y;
+            var idealY = theirPos.Y + _charHeight * 0.53f;
+            var maxLift = MathF.Max(0.06f, _gameInspectOrthoBase * 0.08f);
+            _gameInspectNativeLookY = Math.Clamp(idealY, nativeY - maxLift, nativeY);
+            var neutralTarget = new Vector3(_baseOrigin.X, _baseOrigin.Y + _charHeight * FullBodyCenterOffset, _baseOrigin.Z);
             _gameInspectRefTargetY = Map(neutralTarget).Y; // in their space (actors may stand at different heights)
         }
         if (!_inspectShowcaseHasCamera)
@@ -3551,7 +3820,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         || (_isSetup && _framesRenderedSinceOpen < 2) // just (re)opened: the target still holds an old / empty (black) frame
         || (_isSetup && _supersampler.WaitingToActivate) // high-res targets about to come in: show the character once, not twice
         || _charaView != null && _isSetup && _isPaused && !InspectMode && !_customPose.HasActivePose && _ticksSinceSetup < 180
-        && (_pauseStableFrames < 4 || _restoreEmoteRemaining > 0f || _postModReapplyTicks > 0);
+        && (_pauseStableFrames < 4 || _restoreEmoteRemaining > 0f || _postModReapplyTicks > 0 || _pausedEmotePropWarmupTicks > 0);
 
     // The game reports "paused" as soon as it is asked, before the timeline (slower on a cold start / plugin reload)
     // actually stops: count frames where the animation time really doesn't move.
@@ -3664,16 +3933,17 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (orm != null && idx >= 0 && idx < orm->BackgroundTextures.Length)
         {
             var cur = orm->BackgroundTextures[idx].Value;
-            if (cur != null && (cur == _bgTexture.KernelTexture || cur == _bgTexture.HeroSliceKernelTexture))
+            if (cur != null && (cur == _bgTexture.KernelTexture || cur == _bgTexture.HeroSliceKernelTexture || cur == _lastBoundStageBg))
             {
                 orm->BackgroundTextures[idx] = null;
             }
         }
+        _lastBoundStageBg = null;
     }
 
-    public void ReleaseView()
+    public void ReleaseView(bool forRebuild = false)
     {
-        if (!InspectMode) RestoreGameInspectBackground();
+        if (!forRebuild && !InspectMode) RestoreGameInspectBackground();
         _modIntegration.ClearCustomizePlus();
         _customPose.ClearTargetCharacterBase();
         ClearOffscreenBackgroundSlot();
@@ -3683,7 +3953,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _cameraCalibrated = false;
         _loadedSettleFrames = 0;
         _holdEndPose = 0; _hePose = 0; _chainedPose = 0;
-        if (!_tryOnRebuild) _tryOnHoldingFrame = false;
+        if (!forRebuild && !_tryOnRebuild) _tryOnHoldingFrame = false;
 
         if (_charaView != null)
         {
@@ -3725,8 +3995,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (_disposed) return;
         _disposed = true;
         if (_isSetup && !_skipShutdownSave) SaveSceneSnapshot();
+        ClearInspectShowcase();
+        _customPose.SetLiveSource(null);
+        SetPosePropHidden(false);
         RestoreGameInspectBackground();
         ReleaseView();
+        FlushInspectBgReleases();
         _supersampler.Dispose();
         _modIntegration.Dispose();
         _bgTexture.Dispose();

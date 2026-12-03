@@ -52,12 +52,28 @@ public sealed record BisGearsetRef(
 
 public sealed class JobBisSheet
 {
+    private volatile int _state = (int)BisLoadState.Idle;
+    private volatile IReadOnlyList<BisGearsetRef> _sets = Array.Empty<BisGearsetRef>();
+
     public string JobAbbr { get; init; } = string.Empty;
     public string SheetName { get; set; } = string.Empty;
     public string SourceLabel { get; set; } = string.Empty;
-    public BisLoadState State { get; set; } = BisLoadState.Idle;
+    public BisLoadState State
+    {
+        get => (BisLoadState)_state;
+        set => _state = (int)value;
+    }
     public string StatusMessage { get; set; } = string.Empty;
-    public List<BisGearsetRef> Sets { get; } = new();
+    public IReadOnlyList<BisGearsetRef> Sets => _sets;
+
+    internal void Publish(IReadOnlyList<BisGearsetRef> sets, string sheetName, string sourceLabel)
+    {
+        SheetName = sheetName;
+        SourceLabel = sourceLabel;
+        StatusMessage = string.Empty;
+        _sets = sets;
+        State = BisLoadState.Loaded;
+    }
 }
 
 public sealed record SlotBisComparison(
@@ -122,9 +138,12 @@ public sealed class BisService : IDisposable
     private readonly Configuration _config;
     private readonly IPluginLog _log;
     private readonly HttpClient _http;
+    private readonly CancellationTokenSource _cts = new();
+    private volatile bool _disposed;
 
     private readonly ExcelSheet<Item>? _items;
     private readonly Dictionary<uint, string> _materiaShortStatByItemId = new();
+    private readonly Dictionary<uint, string> _englishAbbrByJob = new();
     private readonly ConcurrentDictionary<string, JobBisSheet> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     public BisService(IDataManager dataManager, Configuration config, IPluginLog log)
@@ -139,6 +158,16 @@ public sealed class BisService : IDisposable
 
         _items = _dataManager.GetExcelSheet<Item>();
         BuildMateriaLookup();
+        BuildEnglishJobLookup();
+    }
+
+    private void BuildEnglishJobLookup()
+    {
+        var sheet = _dataManager.GetExcelSheet<ClassJob>(Dalamud.Game.ClientLanguage.English);
+        if (sheet == null) return;
+        foreach (var row in sheet)
+            if (row.Abbreviation.ExtractText() is { Length: > 0 } a)
+                _englishAbbrByJob[row.RowId] = a.ToUpperInvariant();
     }
 
     private void BuildMateriaLookup()
@@ -176,30 +205,27 @@ public sealed class BisService : IDisposable
     /// <summary>Jobs the BiS features cover: combat jobs and crafters / gatherers.</summary>
     public bool SupportsBis(string jobKey) => IsCombatJob(jobKey) || IsCrafterOrGatherer(jobKey);
 
-    private Dictionary<uint, string>? _englishAbbrByJob;
-
     /// <summary>
     /// The job's BiS key: its English abbreviation ("PLD", "CRP"), whatever the client language. The gearset's own
     /// abbreviation is in the client language (German/French ones differ), which made BiS lookups miss there.
     /// </summary>
     public string KeyForJob(uint classJobId)
-    {
-        if (_englishAbbrByJob == null)
-        {
-            _englishAbbrByJob = new Dictionary<uint, string>();
-            var sheet = _dataManager.GetExcelSheet<ClassJob>(Dalamud.Game.ClientLanguage.English);
-            if (sheet != null)
-                foreach (var row in sheet)
-                    if (row.Abbreviation.ExtractText() is { Length: > 0 } a) _englishAbbrByJob[row.RowId] = a.ToUpperInvariant();
-        }
-        return _englishAbbrByJob.TryGetValue(classJobId, out var key) ? key : string.Empty;
-    }
+        => _englishAbbrByJob.TryGetValue(classJobId, out var key) ? key : string.Empty;
 
-    public JobBisSheet? GetOrStartFetch(string jobAbbr)
+    public bool RequiresOnlineFetch(string jobKey)
+        => !IsCrafterOrGatherer(jobKey)
+           || (_config.CustomBisUrlByJob.TryGetValue(jobKey, out var u) && !string.IsNullOrWhiteSpace(u));
+
+    public JobBisSheet? GetOrStartFetch(string jobAbbr, bool forceOnline = false)
     {
-        if (string.IsNullOrWhiteSpace(jobAbbr)) return null;
+        if (_disposed || string.IsNullOrWhiteSpace(jobAbbr)) return null;
         var key = jobAbbr.ToUpperInvariant();
         if (!SupportsBis(key)) return null;
+
+        // Respect ShowBisBadges: never perform unsolicited outbound HTTP requests when BiS badges are disabled.
+        // Local DoH/DoL game-data BiS (no custom URL) works 100% offline.
+        if (!forceOnline && !_config.ShowBisBadges && RequiresOnlineFetch(key))
+            return null;
 
         if (_cache.TryGetValue(key, out var existing))
             return existing;
@@ -218,15 +244,15 @@ public sealed class BisService : IDisposable
             _ = FetchForJobAsync(key, sheet);
         }
 
-        return _cache[key];
+        return _cache.TryGetValue(key, out var result) ? result : sheet;
     }
 
-    public void RefreshJob(string jobAbbr)
+    public void RefreshJob(string jobAbbr, bool forceOnline = false)
     {
-        if (string.IsNullOrWhiteSpace(jobAbbr)) return;
+        if (_disposed || string.IsNullOrWhiteSpace(jobAbbr)) return;
         var key = jobAbbr.ToUpperInvariant();
         _cache.TryRemove(key, out _);
-        GetOrStartFetch(key);
+        GetOrStartFetch(key, forceOnline);
     }
 
     public void SetCustomUrlAndReload(string jobAbbr, string url)
@@ -241,7 +267,7 @@ public sealed class BisService : IDisposable
 
         _config.SelectedBisSetIndexByJob.Remove(key);
         _config.Save();
-        RefreshJob(key);
+        RefreshJob(key, forceOnline: !string.IsNullOrWhiteSpace(url));
     }
 
     public BisGearsetRef? GetSelectedSet(JobBisSheet? sheet)
@@ -395,53 +421,58 @@ public sealed class BisService : IDisposable
     {
         try
         {
+            var ct = _cts.Token;
             if (_config.CustomBisUrlByJob.TryGetValue(jobAbbr, out var customUrl) && !string.IsNullOrWhiteSpace(customUrl))
             {
-                await LoadFromCustomUrlAsync(customUrl, target);
+                await LoadFromCustomUrlAsync(customUrl, target, ct).ConfigureAwait(false);
                 return;
             }
 
             if (IsCrafterOrGatherer(jobAbbr))
             {
-                await Task.Run(() => BuildBestFromGameData(jobAbbr, target)); // ~50k items: off the UI thread
+                await Task.Run(() => BuildBestFromGameData(jobAbbr, target), ct).ConfigureAwait(false); // ~50k items: off the UI thread
                 return;
             }
 
             var url = $"{StaticBisBaseUrl}/{jobAbbr.ToLowerInvariant()}/current.json";
-            using var resp = await _http.GetAsync(url);
+            using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
-                var json = await resp.Content.ReadAsStringAsync();
+                var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 ParseXivGearJson(json, target, Loc.T("The Balance / XivGear (Oficial)"));
                 return;
             }
 
-            if (await TryLoadFromTheBalanceAsync(jobAbbr, target))
+            if (await TryLoadFromTheBalanceAsync(jobAbbr, target, ct).ConfigureAwait(false))
                 return;
 
-            target.State = BisLoadState.NotAvailable;
             target.StatusMessage = Loc.T("BiS automático de {0} indisponível no momento (cole um link do XivGear ou Etro abaixo!).", jobAbbr);
+            target.State = BisLoadState.NotAvailable;
+        }
+        catch (OperationCanceledException)
+        {
+            // Plugin shutting down
         }
         catch (Exception ex)
         {
             _log.Warning(ex, $"[Gearlight] Falha ao buscar BiS de {jobAbbr}");
-            target.State = BisLoadState.Error;
             target.StatusMessage = Loc.T("Erro ao consultar BiS: {0}", ex.Message);
+            target.State = BisLoadState.Error;
         }
     }
 
-    private async Task<bool> TryLoadFromTheBalanceAsync(string jobAbbr, JobBisSheet target)
+    private async Task<bool> TryLoadFromTheBalanceAsync(string jobAbbr, JobBisSheet target, CancellationToken ct)
     {
         if (!BalanceJobPaths.TryGetValue(jobAbbr, out var slug))
             return false;
 
         try
         {
-            using var resp = await _http.GetAsync($"{TheBalanceBaseUrl}/{slug}/best-in-slot.md");
+            using var resp = await _http.GetAsync($"{TheBalanceBaseUrl}/{slug}/best-in-slot.md", ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return false;
 
-            var md = await resp.Content.ReadAsStringAsync();
+            var md = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             var patchMatch = Regex.Match(md, @"^patch:\s*[""']?([^""'\r\n]+)", RegexOptions.Multiline);
             var patch = patchMatch.Success ? patchMatch.Groups[1].Value.Trim().Trim('"', '\'') : string.Empty;
 
@@ -453,7 +484,10 @@ public sealed class BisService : IDisposable
                 var linkMatch = Regex.Match(block, @"(?m)^\s+link:\s*(.+)$");
                 if (!linkMatch.Success) continue;
 
-                var rawLink = Uri.UnescapeDataString(linkMatch.Groups[1].Value.Trim().Trim('"', '\''));
+                var rawVal = linkMatch.Groups[1].Value.Trim().Trim('"', '\'');
+                string rawLink;
+                try { rawLink = Uri.UnescapeDataString(rawVal); }
+                catch { rawLink = rawVal; }
                 var slMatch = Regex.Match(rawLink, @"sl\|([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", RegexOptions.IgnoreCase);
                 if (!slMatch.Success) continue;
 
@@ -500,8 +534,12 @@ public sealed class BisService : IDisposable
             {
                 try
                 {
-                    var json = await _http.GetStringAsync($"https://api.xivgear.app/shortlink/{entry.Uuid}");
-                    return ExtractXivGearSets(json, entry.Name);
+                    var json = await _http.GetStringAsync($"https://api.xivgear.app/shortlink/{entry.Uuid}", ct).ConfigureAwait(false);
+                    return ExtractXivGearSets(JObject.Parse(json), entry.Name);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -510,7 +548,7 @@ public sealed class BisService : IDisposable
                 }
             });
 
-            var results = await Task.WhenAll(fetchTasks);
+            var results = await Task.WhenAll(fetchTasks).ConfigureAwait(false);
             var allSets = new List<BisGearsetRef>();
             var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
 
@@ -529,16 +567,16 @@ public sealed class BisService : IDisposable
             if (allSets.Count == 0)
                 return false;
 
-            target.Sets.Clear();
-            target.Sets.AddRange(allSets);
-            target.SheetName = string.IsNullOrWhiteSpace(patch)
+            var sheetName = string.IsNullOrWhiteSpace(patch)
                 ? $"{jobAbbr} BiS"
                 : $"{jobAbbr} BiS (Patch {patch})";
-            target.SourceLabel = Loc.T("The Balance (Oficial)");
-            target.StatusMessage = string.Empty;
-            target.State = BisLoadState.Loaded;
+            target.Publish(allSets, sheetName, Loc.T("The Balance (Oficial)"));
             _log.Information($"[Gearlight] BiS oficial do The Balance carregado para {jobAbbr}: {allSets.Count} sets (Patch {patch})");
             return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -547,9 +585,8 @@ public sealed class BisService : IDisposable
         }
     }
 
-    private List<BisGearsetRef> ExtractXivGearSets(string json, string? fallbackSetName = null)
+    private List<BisGearsetRef> ExtractXivGearSets(JObject root, string? fallbackSetName = null)
     {
-        var root = JObject.Parse(json);
         var setsArr = root["sets"] as JArray;
         var parsedSets = new List<BisGearsetRef>();
 
@@ -581,7 +618,7 @@ public sealed class BisService : IDisposable
         return parsedSets;
     }
 
-    private async Task LoadFromCustomUrlAsync(string input, JobBisSheet target)
+    private async Task LoadFromCustomUrlAsync(string input, JobBisSheet target, CancellationToken ct)
     {
         var trimmed = input.Trim();
 
@@ -590,7 +627,7 @@ public sealed class BisService : IDisposable
         if (etroMatch.Success)
         {
             var id = etroMatch.Groups[1].Value;
-            var json = await _http.GetStringAsync($"https://etro.gg/api/gearsets/{id}/");
+            var json = await _http.GetStringAsync($"https://etro.gg/api/gearsets/{id}/", ct).ConfigureAwait(false);
             ParseEtroJson(json, target, Loc.T("Etro (Link Personalizado)"));
             return;
         }
@@ -599,9 +636,17 @@ public sealed class BisService : IDisposable
         var bisPathMatch = Regex.Match(trimmed, @"bis[|/]+([a-z]{3}[|/][A-Za-z0-9_\-|/.]+)", RegexOptions.IgnoreCase);
         if (bisPathMatch.Success)
         {
-            var relPath = bisPathMatch.Groups[1].Value.Replace('|', '/').TrimEnd('/').Replace("..", string.Empty);
+            var relPath = bisPathMatch.Groups[1].Value.Replace('|', '/').TrimEnd('/');
+            var segments = relPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0 || segments.Any(s => s is "." or ".." || s.Contains("..")))
+            {
+                target.StatusMessage = Loc.T("Link inválido. Cole um link do XivGear (xivgear.app) ou Etro (etro.gg).");
+                target.State = BisLoadState.Error;
+                return;
+            }
+            relPath = string.Join('/', segments);
             if (!relPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) relPath += ".json";
-            var json = await _http.GetStringAsync($"{StaticBisBaseUrl}/{relPath}");
+            var json = await _http.GetStringAsync($"{StaticBisBaseUrl}/{relPath}", ct).ConfigureAwait(false);
             ParseXivGearJson(json, target, Loc.T("XivGear BiS (Link Personalizado)"));
             return;
         }
@@ -611,7 +656,7 @@ public sealed class BisService : IDisposable
         if (slMatch.Success)
         {
             var id = slMatch.Groups[1].Value;
-            var json = await _http.GetStringAsync($"https://api.xivgear.app/shortlink/{id}");
+            var json = await _http.GetStringAsync($"https://api.xivgear.app/shortlink/{id}", ct).ConfigureAwait(false);
             ParseXivGearJson(json, target, Loc.T("XivGear (Link Personalizado)"));
             return;
         }
@@ -619,34 +664,29 @@ public sealed class BisService : IDisposable
         // 4. Direct JSON URL (HTTPS only)
         if (Uri.TryCreate(trimmed, UriKind.Absolute, out var direct) && direct.Scheme == Uri.UriSchemeHttps)
         {
-            var json = await _http.GetStringAsync(trimmed);
+            var json = await _http.GetStringAsync(trimmed, ct).ConfigureAwait(false);
             ParseXivGearJson(json, target, Loc.T("JSON Externo"));
             return;
         }
 
-        target.State = BisLoadState.Error;
         target.StatusMessage = Loc.T("Link inválido. Cole um link do XivGear (xivgear.app) ou Etro (etro.gg).");
+        target.State = BisLoadState.Error;
     }
 
     private void ParseXivGearJson(string json, JobBisSheet target, string sourceLabel)
     {
         var root = JObject.Parse(json);
         var sheetName = root["name"]?.ToString() ?? $"{target.JobAbbr} BiS";
-        var parsedSets = ExtractXivGearSets(json);
+        var parsedSets = ExtractXivGearSets(root);
 
         if (parsedSets.Count == 0)
         {
-            target.State = BisLoadState.NotAvailable;
             target.StatusMessage = Loc.T("Nenhum set de equipamento encontrado neste JSON.");
+            target.State = BisLoadState.NotAvailable;
             return;
         }
 
-        target.Sets.Clear();
-        target.Sets.AddRange(parsedSets);
-        target.SheetName = sheetName;
-        target.SourceLabel = sourceLabel;
-        target.StatusMessage = string.Empty;
-        target.State = BisLoadState.Loaded;
+        target.Publish(parsedSets, sheetName, sourceLabel);
         _log.Information($"[Gearlight] BiS carregado para {target.JobAbbr}: '{sheetName}' ({parsedSets.Count} sets)");
     }
 
@@ -755,20 +795,15 @@ public sealed class BisService : IDisposable
 
         if (slots.Count == 0)
         {
-            target.State = BisLoadState.NotAvailable;
             target.StatusMessage = Loc.T("Gearset do Etro vazio ou formato não reconhecido.");
+            target.State = BisLoadState.NotAvailable;
             return;
         }
 
         var foodId = root["food"]?.Value<uint>() ?? 0u;
         var (foodName, foodIcon) = ResolveFood(foodId);
 
-        target.Sets.Clear();
-        target.Sets.Add(new BisGearsetRef(setName, string.Empty, foodId, foodName, foodIcon, slots));
-        target.SheetName = setName;
-        target.SourceLabel = sourceLabel;
-        target.StatusMessage = string.Empty;
-        target.State = BisLoadState.Loaded;
+        target.Publish([new BisGearsetRef(setName, string.Empty, foodId, foodName, foodIcon, slots)], setName, sourceLabel);
     }
 
     /// <summary>
@@ -777,12 +812,12 @@ public sealed class BisService : IDisposable
     /// </summary>
     private void BuildBestFromGameData(string jobKey, JobBisSheet target)
     {
-        var jobId = _englishAbbrByJob?.FirstOrDefault(kv => kv.Value == jobKey).Key ?? 0;
+        var jobId = _englishAbbrByJob.FirstOrDefault(kv => kv.Value == jobKey).Key;
         var categories = _dataManager.GetExcelSheet<ClassJobCategory>();
         if (jobId == 0 || _items == null || categories == null)
         {
-            target.State = BisLoadState.NotAvailable;
             target.StatusMessage = Loc.T("BiS automático de {0} indisponível no momento (cole um link do XivGear ou Etro abaixo!).", jobKey);
+            target.State = BisLoadState.NotAvailable;
             return;
         }
 
@@ -832,26 +867,25 @@ public sealed class BisService : IDisposable
 
         if (slots.Count == 0)
         {
-            target.State = BisLoadState.NotAvailable;
             target.StatusMessage = Loc.T("BiS automático de {0} indisponível no momento (cole um link do XivGear ou Etro abaixo!).", jobKey);
+            target.State = BisLoadState.NotAvailable;
             return;
         }
 
         var name = Loc.T("Melhor equipamento do jogo (ILV {0})", topIlvl);
-        target.Sets.Clear();
-        target.Sets.Add(new BisGearsetRef(name,
-            Loc.T("A peça de maior nível de cada slot para este job, pelos dados do jogo (sem matérias). Cole um link do Etro abaixo para usar o seu próprio set."),
-            0, null, 0, slots));
-        target.SheetName = name;
-        target.SourceLabel = Loc.T("Dados do jogo");
-        target.StatusMessage = string.Empty;
-        target.State = BisLoadState.Loaded;
+        target.Publish(
+            [new BisGearsetRef(name,
+                Loc.T("A peça de maior nível de cada slot para este job, pelos dados do jogo (sem matérias). Cole um link do Etro abaixo para usar o seu próprio set."),
+                0, null, 0, slots)],
+            name,
+            Loc.T("Dados do jogo"));
         _log.Information($"[Gearlight] BiS de {jobKey} montado pelos dados do jogo: {slots.Count} peças, ILV máx. {topIlvl}.");
     }
 
     private BisSlotRef BuildBisSlotRef(int slotIdx, uint itemId, List<BisMateriaRef> materias)
     {
-        var item = _items?.GetRowOrDefault(itemId);
+        Item? item = null;
+        if (!_disposed) { try { item = _items?.GetRowOrDefault(itemId); } catch { } }
         var name = item?.Name.ExtractText() ?? $"Item #{itemId}";
         var iconId = (uint)(item?.Icon ?? 0);
         var ilvl = item?.LevelItem.RowId ?? 0;
@@ -865,7 +899,8 @@ public sealed class BisService : IDisposable
 
     private BisMateriaRef ResolveMateriaRef(uint matItemId)
     {
-        var item = _items?.GetRowOrDefault(matItemId);
+        Item? item = null;
+        if (!_disposed) { try { item = _items?.GetRowOrDefault(matItemId); } catch { } }
         var name = item?.Name.ExtractText() ?? $"Materia #{matItemId}";
         var iconId = (uint)(item?.Icon ?? 0);
         var shortStat = _materiaShortStatByItemId.TryGetValue(matItemId, out var s) ? s : name;
@@ -874,8 +909,9 @@ public sealed class BisService : IDisposable
 
     private (string? Name, uint IconId) ResolveFood(uint foodId)
     {
-        if (foodId == 0) return (null, 0);
-        var item = _items?.GetRowOrDefault(foodId);
+        if (foodId == 0 || _disposed) return (null, 0);
+        Item? item = null;
+        try { item = _items?.GetRowOrDefault(foodId); } catch { }
         if (!item.HasValue) return (null, 0);
         return (item.Value.Name.ExtractText(), item.Value.Icon);
     }
@@ -894,6 +930,10 @@ public sealed class BisService : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        try { _cts.Cancel(); } catch { }
         _http.Dispose();
+        _cts.Dispose();
     }
 }

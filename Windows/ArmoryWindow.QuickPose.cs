@@ -19,7 +19,7 @@ public sealed partial class ArmoryWindow
 
     private void DrawQuickPosePicker(List<PoseOption> poses, PoseOption? activePose, EmoteTimelineOption? activeEmote, float width, float height, float uiScale)
     {
-        var label = activeEmote?.Name ?? activePose?.Name ?? "Battle Stance";
+        var label = activeEmote?.Name ?? activePose?.Name ?? Loc.T("Postura de Batalha");
         var iconId = activeEmote?.IconId ?? activePose?.IconId ?? 0u;
 
         // Trigger: looks like the old combo, with the current icon on the left.

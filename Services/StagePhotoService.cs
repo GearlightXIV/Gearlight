@@ -21,7 +21,9 @@ public sealed class StagePhotoService
     private readonly ITextureReadbackProvider _readback;
     private readonly IPluginLog _log;
 
-    public bool Busy { get; private set; }
+    private int _busy;
+
+    public bool Busy => Volatile.Read(ref _busy) != 0;
 
     public StagePhotoService(ITextureProvider textureProvider, ITextureReadbackProvider readback, IPluginLog log)
     {
@@ -36,25 +38,38 @@ public sealed class StagePhotoService
     /// <summary>Starts saving the texture; <paramref name="done"/> gets the file path (or null on failure) on a worker thread.</summary>
     public void Capture(ImTextureID handle, Vector2 size, string label, Action<string?> done)
     {
-        if (Busy || handle.IsNull || size.X < 8 || size.Y < 8)
+        if (handle.IsNull || size.X < 8 || size.Y < 8 || Interlocked.Exchange(ref _busy, 1) != 0)
         {
             done(null);
             return;
         }
 
-        Busy = true;
         var source = new BorrowedTextureWrap(handle, (int)size.X, (int)size.Y);
         var safeLabel = string.Concat(label.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == ' ' ? '_' : c));
         var path = Path.Combine(PhotoFolder, $"Gearlight_{safeLabel}_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+
+        Task<IDalamudTextureWrap> copyTask;
+        try
+        {
+            // Kick off the GPU copy synchronously on the main/UI thread while the borrowed SRV handle is live.
+            copyTask = _textureProvider.CreateFromExistingTextureAsync(
+                source, new TextureModificationArgs { MakeOpaque = true }, leaveWrapOpen: true, debugName: "Gearlight_Photo");
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _busy, 0);
+            _log.Warning(ex, "[Gearlight] Falha ao iniciar a captura da foto do palco.");
+            done(null);
+            return;
+        }
 
         _ = Task.Run(async () =>
         {
             try
             {
                 Directory.CreateDirectory(PhotoFolder);
-                var copy = await _textureProvider.CreateFromExistingTextureAsync(
-                    source, new TextureModificationArgs { MakeOpaque = true }, leaveWrapOpen: true, debugName: "Gearlight_Photo");
-                await _readback.SaveToFileAsync(copy, PngContainer, path, leaveWrapOpen: false);
+                using var copy = await copyTask.ConfigureAwait(false);
+                await _readback.SaveToFileAsync(copy, PngContainer, path, leaveWrapOpen: true).ConfigureAwait(false);
                 _log.Information($"[Gearlight] Foto do palco salva: {path} ({copy.Width}x{copy.Height})");
                 done(path);
             }
@@ -65,7 +80,7 @@ public sealed class StagePhotoService
             }
             finally
             {
-                Busy = false;
+                Volatile.Write(ref _busy, 0);
             }
         });
     }

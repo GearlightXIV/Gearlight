@@ -128,19 +128,20 @@ public sealed partial class ArmoryWindow
         // the standing pose isn't saved anywhere, so the scene would look unchanged: restore it explicitly
         var forceRestore = _tryOnStandingPose;
         _tryOnStandingPose = false;
+        var current = _stageRenderer.CaptureScene("tryon", persist: false);
         _stageRenderer.SetTryOnStanding(false); // before the restore below (a rebuild must load the job's own pose)
-        // Only the pose / framing differ (our standing pose, or one picked in Try On): put them back live. A stage
-        // rebuild lost emote hand props (e.g. Drink Tea's cup). Paused frames and .pose files still need the rebuild.
-        if (stash != null && forceRestore && !stash.State.Paused && string.IsNullOrEmpty(stash.CustomPosePath)
-            && (stash.EmoteTimelineId > 0 || stash.PoseId > 0)
-            && _stageRenderer.CaptureScene("tryon") is { } current && UndoKeyBesidesPose(current) == UndoKeyBesidesPose(stash))
+        // Only the pose / pause / framing differ (our standing pose, or one picked in Try On): put them back live!
+        // Instant with zero rebuild delay, and keeps emote hand props (e.g. Drink Tea's cup) intact.
+        if (stash != null && forceRestore
+            && (!string.IsNullOrWhiteSpace(stash.CustomPosePath) || stash.EmoteTimelineId > 0 || stash.PoseId > 0)
+            && current != null && UndoKeyBesidesPose(current) == UndoKeyBesidesPose(stash))
         {
             _stageRenderer.RestorePoseAndCamera(stash);
             if (_stageRenderer.TryOnCount > 0) _stageRenderer.RevertAllTryOn();
             _undoQuietUntil = DateTime.UtcNow.AddSeconds(2);
             return;
         }
-        if (stash != null && _stageRenderer.CaptureScene("tryon") is { } now && (forceRestore || UndoKey(now) != UndoKey(stash))
+        if (stash != null && current != null && (forceRestore || UndoKey(current) != UndoKey(stash))
             && _stageRenderer.PrepareScene(stash))
         {
             var gs = _gearsets.FirstOrDefault(g => g.Id == _selectedGearsetId);
@@ -370,76 +371,89 @@ public sealed partial class ArmoryWindow
             return;
         }
 
-        // header: slot name
-        var dl0 = ImGui.GetWindowDrawList();
-        var hp = ImGui.GetCursorScreenPos();
-        using (_fonts.MiedingerSmall.Push())
+        try
         {
-            var th = ImGui.GetTextLineHeight();
-            StageBackdropRenderer.DrawDiamondFilled(dl0, new Vector2(hp.X + 3.5f * s, hp.Y + th * 0.5f), 2.8f * s, ImGui.ColorConvertFloat4ToU32(ColGold));
-            dl0.AddText(new Vector2(MathF.Round(hp.X + 11f * s), MathF.Round(hp.Y)), ImGui.ColorConvertFloat4ToU32(ColGold), WardrobeSlotName(slot).ToUpperInvariant());
-            ImGui.Dummy(new Vector2(1f, th + 6f * s));
-        }
-
-        // the game's Axis font: Dalamud's default font looked soft/low-res at this size next to the game fonts
-        var axis = _fonts.AxisSmall.Push();
-        var index = _gameData.GetWardrobeIndex();
-        if (index == null)
-        {
-            ImGui.TextColored(ColTextDim, Loc.T("Carregando a lista de itens..."));
-        }
-        else
-        {
-            _wardrobeById ??= index.ToDictionary(x => x.Id);
-            if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
-            ImGui.SetNextItemWidth(-1);
-            ImGui.InputTextWithHint("##WardrobeSearch", Loc.T("Buscar item..."), ref _wardrobePickerSearch, 64);
-
-            DrawWardrobeFilters(s);
-
-            var sex = _gameData.GetLocalSex();
-            var owned = _filterOwned ? _gameData.GetOwnedItemIds() : null;
-            var key = $"{_wardrobePickerSearch}|{slot}|{jobId}|{sex}|{index.Count}|{_filterOwned}|{_filterDyeable}|{_filterMyJob}|{_wardrobeSort}|{owned?.Count}";
-            if (key != _wardrobeResultsKey)
+            // header: slot name
+            var dl0 = ImGui.GetWindowDrawList();
+            var hp = ImGui.GetCursorScreenPos();
+            using (_fonts.MiedingerSmall.Push())
             {
-                _wardrobeResultsKey = key;
-                var q = _wardrobePickerSearch.Trim().ToLowerInvariant();
-                IEnumerable<WardrobeItem> query = index.Where(it =>
-                        (slot is 11 or 12 ? it.Slot is 11 or 12 : it.Slot == slot)
-                        && (q.Length == 0 || it.NameLower.Contains(q))
-                        && GameDataService.FitsSex(it.EquipRestriction, sex)
-                        // weapons of another job don't fit the stage character's skeleton/pose
-                        && (it.Slot > 1 || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
-                        && (!_filterDyeable || it.DyeCount > 0)
-                        && (!_filterMyJob || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
-                        && (owned == null || owned.Contains(it.Id)));
-                query = _wardrobeSort switch
-                {
-                    1 => query.OrderByDescending(it => it.ItemLevel).ThenByDescending(it => it.Id),
-                    2 => query.OrderBy(it => it.Name, StringComparer.CurrentCultureIgnoreCase),
-                    _ => query, // the index is newest first
-                };
-                _wardrobeResults = query.ToList();
+                var th = ImGui.GetTextLineHeight();
+                StageBackdropRenderer.DrawDiamondFilled(dl0, new Vector2(hp.X + 3.5f * s, hp.Y + th * 0.5f), 2.8f * s, ImGui.ColorConvertFloat4ToU32(ColGold));
+                dl0.AddText(new Vector2(MathF.Round(hp.X + 11f * s), MathF.Round(hp.Y)), ImGui.ColorConvertFloat4ToU32(ColGold), WardrobeSlotName(slot).ToUpperInvariant());
+                ImGui.Dummy(new Vector2(1f, th + 6f * s));
             }
-            var results = _wardrobeResults!;
-            ImGui.TextColored(ColTextDim, Loc.T("{0} itens", results.Count));
 
-            ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
-            if (ImGui.BeginChild("##WardrobeList", new Vector2(0f, 0f), false))
-                DrawWardrobeList(results, slot, MathF.Round(34f * s), s);
-            ImGui.EndChild();
-            ImGui.PopStyleColor();
+            // the game's Axis font: Dalamud's default font looked soft/low-res at this size next to the game fonts
+            using (_fonts.AxisSmall.Push())
+            {
+                var index = _gameData.GetWardrobeIndex();
+                if (index == null)
+                {
+                    ImGui.TextColored(ColTextDim, Loc.T("Carregando a lista de itens..."));
+                }
+                else
+                {
+                    _wardrobeById ??= index.ToDictionary(x => x.Id);
+                    if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+                    ImGui.SetNextItemWidth(-1);
+                    ImGui.InputTextWithHint("##WardrobeSearch", Loc.T("Buscar item..."), ref _wardrobePickerSearch, 64);
+
+                    DrawWardrobeFilters(s);
+
+                    var sex = _gameData.GetLocalSex();
+                    var owned = _filterOwned ? _gameData.GetOwnedItemIds() : null;
+                    var key = $"{_wardrobePickerSearch}|{slot}|{jobId}|{sex}|{index.Count}|{_filterOwned}|{_filterDyeable}|{_filterMyJob}|{_wardrobeSort}|{owned?.Count}";
+                    if (key != _wardrobeResultsKey)
+                    {
+                        _wardrobeResultsKey = key;
+                        var q = _wardrobePickerSearch.Trim().ToLowerInvariant();
+                        IEnumerable<WardrobeItem> query = index.Where(it =>
+                                (slot is 11 or 12 ? it.Slot is 11 or 12 : it.Slot == slot)
+                                && (q.Length == 0 || it.NameLower.Contains(q))
+                                && GameDataService.FitsSex(it.EquipRestriction, sex)
+                                // weapons of another job don't fit the stage character's skeleton/pose
+                                && (it.Slot > 1 || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
+                                && (!_filterDyeable || it.DyeCount > 0)
+                                && (!_filterMyJob || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
+                                && (owned == null || owned.Contains(it.Id)));
+                        query = _wardrobeSort switch
+                        {
+                            1 => query.OrderByDescending(it => it.ItemLevel).ThenByDescending(it => it.Id),
+                            2 => query.OrderBy(it => it.Name, StringComparer.CurrentCultureIgnoreCase),
+                            _ => query, // the index is newest first
+                        };
+                        _wardrobeResults = query.ToList();
+                    }
+                    var results = _wardrobeResults!;
+                    ImGui.TextColored(ColTextDim, Loc.T("{0} itens", results.Count));
+
+                    ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
+                    try
+                    {
+                        if (ImGui.BeginChild("##WardrobeList", new Vector2(0f, 0f), false))
+                            DrawWardrobeList(results, slot, MathF.Round(34f * s), s);
+                    }
+                    finally
+                    {
+                        ImGui.EndChild();
+                        ImGui.PopStyleColor();
+                    }
+                }
+            }
+            if (_closeWardrobePicker)
+            {
+                _closeWardrobePicker = false;
+                _wardrobePickerSlot = -1;
+                ImGui.CloseCurrentPopup();
+            }
         }
-        axis.Dispose();
-        if (_closeWardrobePicker)
+        finally
         {
-            _closeWardrobePicker = false;
-            _wardrobePickerSlot = -1;
-            ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar(2);
         }
-        ImGui.EndPopup();
-        ImGui.PopStyleColor(2);
-        ImGui.PopStyleVar(2);
     }
 
     // list filters (kept for the session)
@@ -670,12 +684,18 @@ public sealed partial class ArmoryWindow
     private bool _openDyeNextFrame;
     private int _wardrobeDyeSlot = -1;
 
-    /// <summary>The dye palette of a slot as a popup beside it, on the side away from the character.</summary>
+    /// <summary>The dye palette of a slot as a popup beside it, clamped inside the window bounds.</summary>
     private void DrawWardrobeDyePopup(GearSlotInfo slot, Vector2 capMin, Vector2 capMax, bool isLeftSide)
     {
-        var midY = (capMin.Y + capMax.Y) * 0.5f;
-        ImGui.SetNextWindowPos(isLeftSide ? new Vector2(capMin.X - 10f, midY) : new Vector2(capMax.X + 10f, midY),
-            ImGuiCond.Always, isLeftSide ? new Vector2(1f, 0.5f) : new Vector2(0f, 0.5f));
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        var margin = 10f;
+        var estW = MathF.Round(340f * ImGuiHelpers.GlobalScale);
+        var estH = MathF.Round(290f * ImGuiHelpers.GlobalScale);
+        var midY = Math.Clamp((capMin.Y + capMax.Y) * 0.5f, winMin.Y + estH * 0.5f + margin, MathF.Max(winMin.Y + estH * 0.5f + margin, winMax.Y - estH * 0.5f - margin));
+        var desiredX = isLeftSide ? capMin.X - 10f - estW : capMax.X + 10f;
+        var clampedX = Math.Clamp(desiredX, winMin.X + margin, MathF.Max(winMin.X + margin, winMax.X - estW - margin));
+        ImGui.SetNextWindowPos(new Vector2(clampedX, midY), ImGuiCond.Always, new Vector2(0f, 0.5f));
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
         ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
         ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
@@ -686,12 +706,18 @@ public sealed partial class ArmoryWindow
             if (!_openDyeNextFrame && _wardrobeDyeSlot == slot.SlotIndex) _wardrobeDyeSlot = -1;
             return;
         }
-        ImGui.TextColored(ColGoldMuted, slot.ItemName);
-        ImGui.Separator();
-        DrawWardrobeDyeContents(slot.SlotIndex, slot.ItemId, slot.Stain0Id, slot.Stain1Id);
-        ImGui.EndPopup();
-        ImGui.PopStyleColor(2);
-        ImGui.PopStyleVar();
+        try
+        {
+            ImGui.TextColored(ColGoldMuted, slot.ItemName);
+            ImGui.Separator();
+            DrawWardrobeDyeContents(slot.SlotIndex, slot.ItemId, slot.Stain0Id, slot.Stain1Id);
+        }
+        finally
+        {
+            ImGui.EndPopup();
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar();
+        }
     }
 
     // hover preview of a dye: the piece's dyes before the palette opened, what the stage shows now, last frame drawn

@@ -66,32 +66,36 @@ public sealed class FfFonts : IDisposable
     private const float PtToPx = 4f / 3f;
 
     /// <summary>Axis font whose native pixel size is closest to <paramref name="pixelSize"/> (drawn 1:1 when close).</summary>
-    public IFontHandle PickAxis(float pixelSize) => Nearest(pixelSize,
-        (AxisSmall, 12f), (AxisBody, 14f), (AxisMedium, 18f), (AxisLarge, 36f));
+    public IFontHandle PickAxis(float pixelSize)
+    {
+        // Native pixel sizes: AxisSmall=16, AxisBody=18.67, AxisMedium=24, AxisLarge=48
+        if (pixelSize < 17.33f) return AxisSmall;
+        if (pixelSize < 21.33f) return AxisBody;
+        if (pixelSize < 36.0f) return AxisMedium;
+        return AxisLarge;
+    }
 
     /// <summary>The menu (Jupiter) font whose native pixel size is closest to <paramref name="pixelSize"/>.</summary>
     public IFontHandle PickJupiterMenu(float pixelSize)
     {
-        if (LatinOnlyFontsUnusable) return AxisMedium;
-        (IFontHandle Font, float Px)[] fonts = [(_jupiterMenu, 23f * PtToPx), (_jupiterMenu36, 36f), (_jupiterMenu42, 42f)];
-        var best = fonts[0];
-        foreach (var f in fonts)
-            if (MathF.Abs(f.Px - pixelSize) < MathF.Abs(best.Px - pixelSize)) best = f;
-        return best.Font;
+        if (LatinOnlyFontsUnusable) return PickAxis(pixelSize);
+        // Native pixel sizes: _jupiterMenu=30.67, _jupiterMenu36=36, _jupiterMenu42=42
+        if (pixelSize < 33.33f) return _jupiterMenu;
+        if (pixelSize < 39.0f) return _jupiterMenu36;
+        return _jupiterMenu42;
     }
 
     /// <summary>Miedinger font whose native pixel size is closest to <paramref name="pixelSize"/>.</summary>
-    public IFontHandle PickMiedinger(float pixelSize) => Nearest(pixelSize,
-        (MiedingerSmall, 12f), (MiedingerMedium, 14f), (MiedingerHeader, 18f), (Miedinger30, 30f / PtToPx), (Miedinger36, 36f / PtToPx),
-        (MiedingerLarge, 36f));
-
-    private static IFontHandle Nearest(float pixelSize, params (IFontHandle Font, float Pt)[] fonts)
+    public IFontHandle PickMiedinger(float pixelSize)
     {
-        var best = fonts[0];
-        foreach (var f in fonts)
-            if (MathF.Abs(f.Pt * PtToPx - pixelSize) < MathF.Abs(best.Pt * PtToPx - pixelSize))
-                best = f;
-        return best.Font;
+        if (LatinOnlyFontsUnusable) return PickAxis(pixelSize);
+        // Native pixel sizes: Small=16, Medium=18.67, Header=24, M30=30, M36=36, Large=48
+        if (pixelSize < 17.33f) return MiedingerSmall;
+        if (pixelSize < 21.33f) return MiedingerMedium;
+        if (pixelSize < 27.0f) return MiedingerHeader;
+        if (pixelSize < 33.0f) return Miedinger30;
+        if (pixelSize < 42.0f) return Miedinger36;
+        return MiedingerLarge;
     }
 
     public void Dispose()

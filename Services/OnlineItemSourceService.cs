@@ -18,6 +18,8 @@ public sealed class OnlineItemSourceService : IDisposable
     private readonly HttpClient _http;
     private readonly ConcurrentDictionary<uint, (State State, List<string> Lines)> _cache = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly CancellationTokenSource _cts = new();
+    private volatile bool _disposed;
 
     public OnlineItemSourceService()
     {
@@ -32,6 +34,7 @@ public sealed class OnlineItemSourceService : IDisposable
     /// <summary>Drop sources for an item; starts the request the first time it is asked for.</summary>
     public (State State, List<string> Lines) Get(uint itemId)
     {
+        if (_disposed) return (State.Failed, new List<string>());
         itemId %= 1_000_000;
         if (Interlocked.Exchange(ref _mogStationRequested, 1) == 0) _ = FetchMogStationAsync();
         if (_cache.TryGetValue(itemId, out var hit))
@@ -50,7 +53,7 @@ public sealed class OnlineItemSourceService : IDisposable
         try
         {
             const string url = "https://raw.githubusercontent.com/ffxiv-teamcraft/ffxiv-teamcraft/staging/libs/data/src/lib/json/mogstation-sources.json";
-            using var doc = JsonDocument.Parse(await _http.GetStringAsync(url).ConfigureAwait(false));
+            using var doc = JsonDocument.Parse(await _http.GetStringAsync(url, _cts.Token).ConfigureAwait(false));
             var set = new HashSet<uint>();
             foreach (var p in doc.RootElement.EnumerateObject())
                 if (uint.TryParse(p.Name, out var id)) set.Add(id);
@@ -58,7 +61,7 @@ public sealed class OnlineItemSourceService : IDisposable
         }
         catch
         {
-            _mogStationRequested = 0; // try again on a later hover
+            if (!_disposed) Interlocked.Exchange(ref _mogStationRequested, 0); // try again on a later hover
         }
     }
 
@@ -72,11 +75,14 @@ public sealed class OnlineItemSourceService : IDisposable
 
     private async Task FetchAsync(uint itemId)
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
+        var acquired = false;
         try
         {
+            await _gate.WaitAsync(_cts.Token).ConfigureAwait(false);
+            acquired = true;
+
             var url = $"https://www.garlandtools.org/db/doc/item/{GarlandLanguage()}/3/{itemId}.json";
-            using var doc = JsonDocument.Parse(await _http.GetStringAsync(url).ConfigureAwait(false));
+            using var doc = JsonDocument.Parse(await _http.GetStringAsync(url, _cts.Token).ConfigureAwait(false));
             var root = doc.RootElement;
             var item = root.GetProperty("item");
 
@@ -110,13 +116,19 @@ public sealed class OnlineItemSourceService : IDisposable
         }
         finally
         {
-            _gate.Release();
+            if (acquired)
+            {
+                try { _gate.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        try { _cts.Cancel(); } catch { }
         _http.Dispose();
-        _gate.Dispose();
+        _cts.Dispose();
     }
 }

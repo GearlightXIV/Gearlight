@@ -78,10 +78,12 @@ public sealed class ShowcaseService : IDisposable
 
     public enum State { Loading, Found, None, Failed }
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 64 * 1024 };
+    private readonly CancellationTokenSource _cts = new();
     private readonly IPluginLog _log;
     private readonly ConcurrentDictionary<string, (State State, ShowcaseDoc? Doc, DateTime At)> _cache = new();
     private int _uploading;
+    private volatile bool _disposed;
 
     public ShowcaseService(IPluginLog log)
     {
@@ -100,7 +102,7 @@ public sealed class ShowcaseService : IDisposable
     /// <summary>The examined character's showcase: cached briefly, fetched in the background.</summary>
     public (State State, ShowcaseDoc? Doc) Get(string name, string world)
     {
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return (State.None, null);
+        if (_disposed || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(world)) return (State.None, null);
         var key = Key(name, world);
         if (_cache.TryGetValue(key, out var hit))
         {
@@ -108,9 +110,18 @@ public sealed class ShowcaseService : IDisposable
             if (hit.State == State.Loading || DateTime.UtcNow - hit.At < ttl)
                 return (hit.State, hit.Doc);
         }
+        if (_cache.Count > 64) PruneCache();
         _cache[key] = (State.Loading, null, DateTime.UtcNow);
         _ = FetchAsync(key);
         return (State.Loading, null);
+    }
+
+    private void PruneCache()
+    {
+        var cutoff = DateTime.UtcNow - TimeSpan.FromMinutes(3);
+        foreach (var kv in _cache)
+            if (kv.Value.State != State.Loading && kv.Value.At < cutoff)
+                _cache.TryRemove(kv.Key, out _);
     }
 
     public bool IsUploading => Volatile.Read(ref _uploading) == 1;
@@ -126,11 +137,15 @@ public sealed class ShowcaseService : IDisposable
     {
         try
         {
-            using var resp = await _http.GetAsync($"{BaseUrl}/v1/scene/{key}").ConfigureAwait(false);
+            using var resp = await _http.GetAsync($"{BaseUrl}/v1/scene/{key}", _cts.Token).ConfigureAwait(false);
             if (resp.StatusCode == HttpStatusCode.NotFound) { _cache[key] = (State.None, null, DateTime.UtcNow); return; }
             resp.EnsureSuccessStatusCode();
-            var doc = JsonConvert.DeserializeObject<ShowcaseDoc>(await resp.Content.ReadAsStringAsync().ConfigureAwait(false));
+            var doc = JsonConvert.DeserializeObject<ShowcaseDoc>(await resp.Content.ReadAsStringAsync(_cts.Token).ConfigureAwait(false));
             _cache[key] = (doc is { Version: 1 } ? State.Found : State.None, doc, DateTime.UtcNow);
+        }
+        catch (OperationCanceledException)
+        {
+            _cache.TryRemove(key, out _);
         }
         catch (Exception ex)
         {
@@ -139,20 +154,22 @@ public sealed class ShowcaseService : IDisposable
         }
     }
 
-    /// <summary>Uploads (replaces) the user's own showcase. One upload at a time; result through <paramref name="done"/>.</summary>
-    public void Upload(string name, string world, string secret, ShowcaseDoc doc, Action<bool> done)
+    /// <summary>Uploads (replaces) the user's own showcase. One upload at a time; returns false if already uploading or disposed.</summary>
+    public bool Upload(string name, string world, string secret, ShowcaseDoc doc, Action<bool, HttpStatusCode?> done)
     {
-        if (Interlocked.Exchange(ref _uploading, 1) == 1) return;
+        if (_disposed || Interlocked.Exchange(ref _uploading, 1) == 1) return false;
         var key = Key(name, world);
         var body = JsonConvert.SerializeObject(doc);
         _ = Task.Run(async () =>
         {
             var ok = false;
+            HttpStatusCode? status = null;
             try
             {
                 using var req = new HttpRequestMessage(HttpMethod.Put, $"{BaseUrl}/v1/scene/{key}") { Content = new StringContent(body, Encoding.UTF8, "application/json") };
                 req.Headers.Add("X-Gearlight-Secret", secret);
-                using var resp = await _http.SendAsync(req).ConfigureAwait(false);
+                using var resp = await _http.SendAsync(req, _cts.Token).ConfigureAwait(false);
+                status = resp.StatusCode;
                 ok = resp.IsSuccessStatusCode;
                 if (!ok) _log.Warning($"[Gearlight] Vitrine: envio recusado ({(int)resp.StatusCode}, {body.Length} bytes, {doc.Jobs.Count} jobs).");
                 else
@@ -161,6 +178,7 @@ public sealed class ShowcaseService : IDisposable
                     _log.Information($"[Gearlight] Vitrine: enviada ({doc.Jobs.Count} jobs, {body.Length} bytes).");
                 }
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 _log.Debug(ex, "[Gearlight] Vitrine: falha ao enviar");
@@ -168,13 +186,15 @@ public sealed class ShowcaseService : IDisposable
             finally
             {
                 Interlocked.Exchange(ref _uploading, 0);
-                done(ok);
+                done(ok, status);
             }
         });
+        return true;
     }
 
     public void Delete(string name, string world, string secret, Action<bool> done)
     {
+        if (_disposed) { done(false); return; }
         var key = Key(name, world);
         _ = Task.Run(async () =>
         {
@@ -183,10 +203,11 @@ public sealed class ShowcaseService : IDisposable
             {
                 using var req = new HttpRequestMessage(HttpMethod.Delete, $"{BaseUrl}/v1/scene/{key}");
                 req.Headers.Add("X-Gearlight-Secret", secret);
-                using var resp = await _http.SendAsync(req).ConfigureAwait(false);
+                using var resp = await _http.SendAsync(req, _cts.Token).ConfigureAwait(false);
                 ok = resp.IsSuccessStatusCode;
                 _cache.TryRemove(key, out _);
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 _log.Debug(ex, "[Gearlight] Vitrine: falha ao apagar");
@@ -195,5 +216,12 @@ public sealed class ShowcaseService : IDisposable
         });
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _cts.Cancel(); } catch { }
+        _http.Dispose();
+        _cts.Dispose();
+    }
 }

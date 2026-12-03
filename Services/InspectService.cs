@@ -61,21 +61,43 @@ public sealed unsafe class InspectService : IDisposable
     /// <summary>Gearlight's Examine ended: put the hidden game window back where it was and close it.</summary>
     public void CloseGameWindow()
     {
-        if (!_keptOpen) return;
+        var wasKeptOpen = _keptOpen;
         _keptOpen = false;
+        if (!wasKeptOpen && _savedPos == null) return;
         try
         {
-            // own position back, still transparent while it closes (no blink of the game's window)
             var ptr = _gameGui.GetAddonByName(AddonName, 1);
-            if (ptr.Address != 0 && _savedPos is { } p) ((AtkUnitBase*)ptr.Address)->SetPosition(p.X, p.Y);
+            if (ptr.Address != 0)
+            {
+                var addon = (AtkUnitBase*)ptr.Address;
+                if (_savedPos is { } p) addon->SetPosition(p.X, p.Y);
+                if (!wasKeptOpen) addon->SetAlpha(255);
+            }
             _savedPos = null;
-            var agent = AgentInspect.Instance();
-            if (agent != null && agent->AgentInterface.IsAgentActive()) agent->AgentInterface.Hide();
+            if (wasKeptOpen)
+            {
+                var agent = AgentInspect.Instance();
+                if (agent != null && agent->AgentInterface.IsAgentActive()) agent->AgentInterface.Hide();
+            }
         }
         catch (Exception ex)
         {
             _log.Debug(ex, "[Gearlight] Inspect: falha ao fechar a janela do jogo");
         }
+    }
+
+    public void OnLogout()
+    {
+        CloseGameWindow();
+        _readyFrames = 0;
+        _handledEntityId = 0;
+        _pendingKey = 0;
+        _pendingSig = 0;
+        _lastSig = 0;
+        _sigAtSetup = 0;
+        _dataRefreshAt = DateTime.MinValue;
+        _windowSetupAt = DateTime.MinValue;
+        _savedPos = null;
     }
 
     /// <summary>Raised on the framework thread with a fresh snapshot.</summary>
@@ -108,22 +130,30 @@ public sealed unsafe class InspectService : IDisposable
 
     private void OnWindowSetup(AddonEvent type, AddonArgs args)
     {
-        _windowSetupAt = DateTime.UtcNow;
-        _dataRefreshAt = DateTime.MinValue;
-
-        // Hide the game's window right as it is created, before its first frame is drawn (hiding it later in
-        // Update let it flash for a frame behind Gearlight).
-        if (_config.UseGearlightInspect && args.Addon.Address != 0)
+        try
         {
-            var addon = (AtkUnitBase*)args.Addon.Address;
-            _savedPos = (addon->X, addon->Y);
-            addon->SetAlpha(0);
-            addon->SetPosition(-4000, -4000);
-        }
+            _windowSetupAt = DateTime.UtcNow;
+            _dataRefreshAt = DateTime.MinValue;
 
-        var c = InventoryManager.Instance()->GetInventoryContainer(InventoryType.Examine);
-        _sigAtSetup = c != null && c->IsLoaded ? Signature(c) : 0;
-        _log.Debug("[Gearlight] Inspect: janela do jogo criada.");
+            // Hide the game's window right as it is created, before its first frame is drawn (hiding it later in
+            // Update let it flash for a frame behind Gearlight).
+            if (_config.UseGearlightInspect && args.Addon.Address != 0)
+            {
+                var addon = (AtkUnitBase*)args.Addon.Address;
+                _savedPos = (addon->X, addon->Y);
+                addon->SetAlpha(0);
+                addon->SetPosition(-4000, -4000);
+            }
+
+            var invMgr = InventoryManager.Instance();
+            var c = invMgr != null ? invMgr->GetInventoryContainer(InventoryType.Examine) : null;
+            _sigAtSetup = c != null && c->IsLoaded ? Signature(c) : 0;
+            _log.Debug("[Gearlight] Inspect: janela do jogo criada.");
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Inspect: falha no PostSetup da janela.");
+        }
     }
 
     private void OnWindowData(AddonEvent type, AddonArgs args)
@@ -137,16 +167,32 @@ public sealed unsafe class InspectService : IDisposable
 
     public void Update()
     {
-        if (!_config.UseGearlightInspect) return;
+        if (!_config.UseGearlightInspect)
+        {
+            if (_keptOpen || _savedPos != null)
+            {
+                try
+                {
+                    var p = _gameGui.GetAddonByName(AddonName, 1);
+                    if (p.Address != 0) RestoreWindow((AtkUnitBase*)p.Address);
+                    else _savedPos = null;
+                }
+                catch { _savedPos = null; }
+                _keptOpen = false;
+            }
+            return;
+        }
+        AtkUnitBase* addon = null;
         try
         {
             var ptr = _gameGui.GetAddonByName(AddonName, 1);
-            var addon = ptr.Address != 0 ? (AtkUnitBase*)ptr.Address : null;
+            addon = ptr.Address != 0 ? (AtkUnitBase*)ptr.Address : null;
             var agent = AgentInspect.Instance();
             if (addon == null || !addon->IsVisible || agent == null)
             {
                 _readyFrames = 0;
                 _handledEntityId = 0;
+                _pendingKey = 0;
                 // keep the position saved by OnWindowSetup while the window is still coming up
                 if (DateTime.UtcNow - _windowSetupAt > TimeSpan.FromSeconds(2)) _savedPos = null;
                 return;
@@ -160,36 +206,51 @@ public sealed unsafe class InspectService : IDisposable
                 addon->SetPosition(-4000, -4000);
             }
 
-            // CurrentEntityId can read 0xE0000000 ("invalid"), so the request id / target are tried too (see FindInspected).
-            var entityId = agent->CurrentEntityId is not (0 or 0xE0000000) ? agent->CurrentEntityId : agent->RequestEntityId;
+            // CurrentEntityId / RequestEntityId can read 0xE0000000 ("invalid") on the first frames before settling;
+            // fall back to the resolved world object's EntityId so settling to the real id never re-triggers Inspect!
+            var obj = FindInspected(agent);
+            var entityId = agent->CurrentEntityId is not (0 or 0xE0000000)
+                ? agent->CurrentEntityId
+                : agent->RequestEntityId is not (0 or 0xE0000000)
+                    ? agent->RequestEntityId
+                    : (obj?.EntityId ?? 0u);
             var key = entityId is not (0 or 0xE0000000) ? entityId : 1u;
             if (key == _handledEntityId) return;
 
+            var invMgr = InventoryManager.Instance();
+            var container = invMgr != null ? invMgr->GetInventoryContainer(InventoryType.Examine) : null;
+            var loaded = container != null && container->IsLoaded && HasAnyItem(container);
+            var sig = loaded ? Signature(container) : 0;
+
             if (key != _pendingKey)
             {
+                var switchedInPlace = _pendingKey != 0;
                 _pendingKey = key;
                 _pendingSince = DateTime.UtcNow;
+                if (switchedInPlace)
+                {
+                    _dataRefreshAt = DateTime.MinValue;
+                    _sigAtSetup = sig;
+                }
                 _readyFrames = 0;
             }
 
             // The Examine container still holds the PREVIOUS player's gear until the new data arrives: wait until its
             // contents differ from the last snapshot and stay the same for a few frames. Two players in identical gear
-            // never "change", so after 1.5 s stable contents are accepted anyway.
-            var container = InventoryManager.Instance()->GetInventoryContainer(InventoryType.Examine);
-            var loaded = container != null && container->IsLoaded && HasAnyItem(container);
-            var sig = loaded ? Signature(container) : 0;
+            // never "change", so after 3 s stable contents are accepted anyway.
             _readyFrames = loaded && sig == _pendingSig ? _readyFrames + 1 : 0;
             _pendingSig = sig;
             if (_readyFrames < 6) return;
 
-            // Main signal: the game refreshed its Examine window after creating it = the server data has arrived
-            // (the same moment the game's own window would show it). Identical gear on two players doesn't matter.
+            // Main signal: the game refreshed its Examine window after this inspect request started = the server data
+            // has arrived (the same moment the game's own window would show it). Identical gear doesn't matter.
             // Fallback when that event never comes: the old heuristics (contents changed, gear matches the actor's
             // worn models), accepted anyway after 3 s.
             var waited = DateTime.UtcNow - _pendingSince;
-            var obj = FindInspected(agent);
-            var match = obj != null ? MatchesWornGear((Character*)obj.Address, container) : -1f;
-            var dataArrived = _dataRefreshAt > _windowSetupAt && _dataRefreshAt >= _pendingSince - TimeSpan.FromSeconds(1);
+            var match = obj is Dalamud.Game.ClientState.Objects.Types.ICharacter && obj.Address != nint.Zero
+                ? MatchesWornGear((Character*)obj.Address, container)
+                : -1f;
+            var dataArrived = _dataRefreshAt > _windowSetupAt && _dataRefreshAt >= _pendingSince - TimeSpan.FromMilliseconds(200);
             if (!dataArrived)
             {
                 if (match >= 0f && match < 0.6f && waited < TimeSpan.FromSeconds(3)) return;
@@ -197,8 +258,8 @@ public sealed unsafe class InspectService : IDisposable
             }
             _lastSig = sig;
 
-            _handledEntityId = key;
             var snapshot = BuildSnapshot(agent);
+            _handledEntityId = snapshot != null && snapshot.EntityId is not (0 or 0xE0000000) ? snapshot.EntityId : key;
             _log.Information($"[Gearlight] Inspect: {snapshot?.Name ?? "?"} (current {agent->CurrentEntityId:X}, request {agent->RequestEntityId:X}, status {agent->FetchCharacterDataStatus}, modelos batendo {match:P0}, espera {waited.TotalSeconds:F1} s, sinal do jogo {(dataArrived ? "sim" : "não")}).");
 
             // No snapshot: give the game's own window back (never leave it invisible).
@@ -216,6 +277,10 @@ public sealed unsafe class InspectService : IDisposable
         catch (Exception ex)
         {
             _log.Warning(ex, "[Gearlight] Inspect: falha ao ler os dados do Examine.");
+            if (addon != null && _savedPos != null)
+            {
+                try { RestoreWindow(addon); } catch { _savedPos = null; }
+            }
             _handledEntityId = uint.MaxValue - 1; // don't retry every frame for this window
         }
     }
@@ -282,7 +347,9 @@ public sealed unsafe class InspectService : IDisposable
     {
         var obj = FindInspected(agent);
         // Appearance: the actor in the world, or the copy the game's own Examine preview built.
-        Character* chara = obj != null ? (Character*)obj.Address : null;
+        Character* chara = obj is Dalamud.Game.ClientState.Objects.Types.ICharacter && obj.Address != nint.Zero
+            ? (Character*)obj.Address
+            : null;
         if (chara == null)
         {
             var viewChara = agent->CharaView.GetCharacter();

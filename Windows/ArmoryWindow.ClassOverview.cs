@@ -119,9 +119,9 @@ public sealed partial class ArmoryWindow
         for (var i = 0; i < combat.Count; i++)
         {
             if ((rightColumns & (1 << i)) == 0)
-                yA = DrawOverviewGroup(dl, combat[i].Label, combat[i].List, leftX, yA, colW, rowH, headH, s);
+                yA = DrawOverviewGroup(dl, Loc.T(combat[i].Label), combat[i].List, leftX, yA, colW, rowH, headH, s);
             else
-                yB = DrawOverviewGroup(dl, combat[i].Label, combat[i].List, leftX + colW + gap, yB, colW, rowH, headH, s);
+                yB = DrawOverviewGroup(dl, Loc.T(combat[i].Label), combat[i].List, leftX + colW + gap, yB, colW, rowH, headH, s);
         }
 
         var y = DrawOverviewGroup(dl, Loc.T("CRAFTERS"), crafters, rightX, top, colW, rowH, headH, s);

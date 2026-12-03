@@ -68,9 +68,14 @@ public sealed class CustomizePlusBridge
             }
 
             var (getErr, json) = _getProfileByUniqueId.InvokeFunc(id);
-            if (getErr != 0 || string.IsNullOrEmpty(json)) return;
+            if (getErr != 0 || string.IsNullOrEmpty(json))
+            {
+                Clear();
+                return;
+            }
 
             if (_appliedObjectIndex == stageObjectIndex && json == _appliedJson) return;
+            if (_appliedObjectIndex >= 0 && _appliedObjectIndex != stageObjectIndex) Clear();
 
             var (setErr, _) = _setTemporaryProfile.InvokeFunc(stageObjectIndex, json);
             if (setErr == 0)

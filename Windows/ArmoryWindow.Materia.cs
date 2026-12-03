@@ -208,17 +208,21 @@ public sealed partial class ArmoryWindow
             }
         }
 
-        // BiS materia guidance if available
+        // BiS materia guidance if available (respects ShowBisBadges for online fetches)
         List<BisMateriaRef>? bisExpectedMelds = null;
-        if (selectedGearset != null && _bisService.SupportsBis(_bisService.KeyForJob(selectedGearset.ClassJobId)))
+        if (selectedGearset != null)
         {
-            var sheet = _bisService.GetOrStartFetch(_bisService.KeyForJob(selectedGearset.ClassJobId));
-            var bisSummary = _bisService.CompareGearset(selectedGearset, sheet);
-            if (bisSummary != null && bisSummary.BySlot.TryGetValue(activeSlot.SlotIndex, out var comp) && comp.ExpectedSlot?.Materias.Count > 0)
+            var jobKey = _bisService.KeyForJob(selectedGearset.ClassJobId);
+            if (_bisService.SupportsBis(jobKey) && (_config.ShowBisBadges || !_bisService.RequiresOnlineFetch(jobKey)))
             {
-                bisExpectedMelds = comp.ExpectedSlot.Materias;
-                var hint = "BiS: " + string.Join("  •  ", bisExpectedMelds.Select(m => m.ShortStat));
-                TextColoredFit(ColGold, hint, availW);
+                var sheet = _bisService.GetOrStartFetch(jobKey);
+                var bisSummary = _bisService.CompareGearset(selectedGearset, sheet);
+                if (bisSummary != null && bisSummary.BySlot.TryGetValue(activeSlot.SlotIndex, out var comp) && comp.ExpectedSlot?.Materias.Count > 0)
+                {
+                    bisExpectedMelds = comp.ExpectedSlot.Materias;
+                    var hint = "BiS: " + string.Join("  •  ", bisExpectedMelds.Select(m => m.ShortStat));
+                    TextColoredFit(ColGold, hint, availW);
+                }
             }
         }
 
@@ -454,7 +458,7 @@ public sealed partial class ArmoryWindow
             .Where(i => i.DarkMatterItemId > 0)
             .GroupBy(i => i.DarkMatterName)
             .Select(g => $"{g.Key}: {g.First().DarkMatterOwned}")
-            .FirstOrDefault() ?? "Dark Matter: —";
+            .FirstOrDefault() ?? Loc.T("Dark Matter: —");
         ImGui.TextColored(ColTextDim, Loc.T("Precisam de reparo: {0}   •   {1}", needRepair, dmSummary));
 
         var allH = MathF.Round(27f * dScale);

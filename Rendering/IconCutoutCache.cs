@@ -26,6 +26,8 @@ public sealed class IconCutoutCache : IDisposable
     private readonly GameDataService _gameData;
     private readonly Dictionary<uint, IDalamudTextureWrap?> _cache = new();
     private readonly Dictionary<(int, int), Task<byte[]?>> _templates = new();
+    private readonly Dictionary<uint, (byte[] Src, int W, int H)> _pendingPixels = new();
+    private readonly CancellationTokenSource _cts = new();
 
     public IconCutoutCache(ITextureProvider textureProvider, GameDataService gameData)
     {
@@ -39,15 +41,22 @@ public sealed class IconCutoutCache : IDisposable
         if (_cache.TryGetValue(iconId, out var wrap)) return wrap;
         try
         {
-            if (_gameData.GetIconPixels(iconId) is not (byte[] src, int w, int h)) return Remember(iconId, null);
-            var template = GetTemplate(w, h);
-            if (!template.IsCompleted) return _textureProvider.TryGetIcon(iconId); // plain icon while the template builds
-            var px = (byte[])src.Clone();
-            if (template.IsCompletedSuccessfully && template.Result is { } tpl) RemoveBackdrop(px, tpl, w, h);
-            wrap = _textureProvider.CreateFromRaw(RawImageSpecification.Bgra32(w, h), px, $"Gearlight_Cutout_{iconId}");
+            if (!_pendingPixels.TryGetValue(iconId, out var raw))
+            {
+                if (_gameData.GetIconPixels(iconId) is not (byte[] src, int w, int h)) return Remember(iconId, null);
+                raw = (src, w, h);
+                _pendingPixels[iconId] = raw;
+            }
+            var template = GetTemplate(raw.W, raw.H);
+            if (!template.IsCompleted) return _textureProvider.TryGetIcon(iconId); // plain icon while the template builds (no re-decompression!)
+            _pendingPixels.Remove(iconId);
+            var px = (byte[])raw.Src.Clone();
+            if (template.IsCompletedSuccessfully && template.Result is { } tpl) RemoveBackdrop(px, tpl, raw.W, raw.H);
+            wrap = _textureProvider.CreateFromRaw(RawImageSpecification.Bgra32(raw.W, raw.H), px, $"Gearlight_Cutout_{iconId}");
         }
         catch
         {
+            _pendingPixels.Remove(iconId);
             wrap = null;
         }
         return Remember(iconId, wrap);
@@ -62,18 +71,21 @@ public sealed class IconCutoutCache : IDisposable
     private Task<byte[]?> GetTemplate(int w, int h)
     {
         if (!_templates.TryGetValue((w, h), out var task))
-            _templates[(w, h)] = task = Task.Run(() => BuildTemplate(w, h));
+            _templates[(w, h)] = task = Task.Run(() => BuildTemplate(w, h, _cts.Token), _cts.Token);
         return task;
     }
 
-    private byte[]? BuildTemplate(int w, int h)
+    private byte[]? BuildTemplate(int w, int h, CancellationToken ct)
     {
         var samples = new List<byte[]>();
         foreach (var (from, to) in TemplateIconRanges)
             for (var id = from; id < to; id++)
+            {
+                if (ct.IsCancellationRequested) return null;
                 if (_gameData.GetIconPixels(id) is (byte[] px, int sw, int sh) && sw == w && sh == h)
                     samples.Add(px);
-        if (samples.Count < 50) return null;
+            }
+        if (samples.Count < 50 || ct.IsCancellationRequested) return null;
 
         var tpl = new byte[w * h * 4];
         var counts = new Dictionary<uint, int>();
@@ -266,6 +278,9 @@ public sealed class IconCutoutCache : IDisposable
 
     public void Dispose()
     {
+        _cts.Cancel();
+        _cts.Dispose();
+        _pendingPixels.Clear();
         foreach (var w in _cache.Values) w?.Dispose();
         _cache.Clear();
     }

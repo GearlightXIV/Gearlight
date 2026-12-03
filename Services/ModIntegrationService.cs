@@ -149,7 +149,8 @@ public sealed unsafe class ModIntegrationService : IDisposable
             if (ec != 0 || state?["Customize"] is not JObject cust) return 0;
             var h = new HashCode();
             foreach (var prop in cust.Properties())
-                h.Add($"{prop.Name}={prop.Value["Value"]}");
+                if (prop.Value is JObject o)
+                    h.Add($"{prop.Name}={o["Value"]}");
             return h.ToHashCode() | 1; // never 0
         }
         catch
@@ -362,15 +363,21 @@ public sealed unsafe class ModIntegrationService : IDisposable
     /// <summary>Leaving Inspect: hand the stage actor back to the user's own collection.</summary>
     public void ClearInspectCollection(int stageObjectIndex)
     {
-        if (!_inspectCollectionActive) return;
+        if (!_inspectCollectionActive && _inspectEmptyCollection == Guid.Empty) return;
         _inspectCollectionActive = false;
         try
         {
-            // take the slot over with our empty collection (releases a synced player's collection), then delete it
-            if (_inspectEmptyCollection != Guid.Empty)
+            // take the slot over with an empty temp collection (releases any synced player's collection), then delete it
+            var emptyId = _inspectEmptyCollection;
+            if (emptyId == Guid.Empty)
             {
-                _penumbraAssignTemp.InvokeFunc(_inspectEmptyCollection, stageObjectIndex, true);
-                _penumbraDeleteTemp.InvokeFunc(_inspectEmptyCollection);
+                var (ec, id) = _penumbraCreateTemp.InvokeFunc("Gearlight", "Gearlight Inspect Reset");
+                if (ec is 0 or 1 && id != Guid.Empty) emptyId = id;
+            }
+            if (emptyId != Guid.Empty)
+            {
+                _penumbraAssignTemp.InvokeFunc(emptyId, stageObjectIndex, true);
+                _penumbraDeleteTemp.InvokeFunc(emptyId);
                 _inspectEmptyCollection = Guid.Empty;
             }
         }
@@ -425,7 +432,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
         bool useHeadgearOverride,
         bool hideHeadgearOverride,
         bool closeVisorOverride,
-        bool weaponDrawn,
+        bool weaponHidden,
         bool appearanceOnly = false,
         bool liveAppearance = false)
     {
@@ -491,6 +498,11 @@ public sealed unsafe class ModIntegrationService : IDisposable
 
             if (appearanceOnly)
             {
+                if (liveAppearance && GetLiveGlamourerState() is { } liveApp)
+                {
+                    ApplyDesignJsonToCharacterData(data, liveApp, 2, useHeadgearOverride, closeVisorOverride);
+                    appliedNames.Add("estado atual");
+                }
                 AppliedDesignCount = appliedNames.Count;
                 GlamourerApplied = appliedNames.Count > 0;
                 _log.Information($"[Gearlight] Glamourer Pre-Setup Patch (só aparência, Job={classJobId}, GS={gearsetId}): [{string.Join(", ", appliedNames)}]");
@@ -501,7 +513,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 data->HeadgearHidden = hideHeadgearOverride;
             if (closeVisorOverride)
                 data->VisorClosed = true;
-            data->WeaponHidden = !weaponDrawn;
+            data->WeaponHidden = weaponHidden;
 
             // The character as it is now: Glamourer's live state carries face / hair changed by hand (not saved in any
             // automation). Only its Customizations are used; the gear keeps the automation / gearset logic above.
@@ -545,12 +557,13 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 if (slotIdx < 0 || slotIdx >= itemIds.Length) continue;
                 if (eq[key] is not JObject slotObj) continue;
 
-                var applyItem = slotObj["Apply"]?.Value<bool>() ?? false;
-                var applyStain = slotObj["ApplyStain"]?.Value<bool>() ?? false;
+                var applyItem = ReadBool(slotObj["Apply"]);
+                var applyStain = ReadBool(slotObj["ApplyStain"]);
+                var allowStain = true;
 
                 if (applyItem)
                 {
-                    var itemId = slotObj["ItemId"]?.Value<ulong>() ?? 0UL;
+                    var itemId = ReadUlong(slotObj["ItemId"]);
                     // For weapons, ONLY override if it's a valid real weapon item ID (skip 0 / Glamourer sentinel 4294966911 so gearset weapon stays as fallback!)
                     if (slotIdx is 0 or 1)
                     {
@@ -561,36 +574,42 @@ public sealed unsafe class ModIntegrationService : IDisposable
                         if (slotIdx == 0) mainSkipped = !fits;
                         if (fits && !(slotIdx == 1 && mainSkipped))
                             itemIds[slotIdx] = (uint)itemId;
+                        else
+                            allowStain = false;
                     }
                     else
                     {
                         itemIds[slotIdx] = itemId < 1_000_000 ? (uint)itemId : 0u;
                     }
                 }
-
-                if (applyStain)
+                else if (slotIdx == 1 && mainSkipped)
                 {
-                    stain0[slotIdx] = slotObj["Stain"]?.Value<byte>() ?? 0;
-                    stain1[slotIdx] = slotObj["Stain2"]?.Value<byte>() ?? 0;
+                    allowStain = false;
+                }
+
+                if (applyStain && allowStain)
+                {
+                    stain0[slotIdx] = ReadByte(slotObj["Stain"], 0);
+                    stain1[slotIdx] = ReadByte(slotObj["Stain2"], 0);
                 }
             }
 
             if ((typeFlags & 16) != 0)
             {
-                if (!useHeadgearOverride && eq["Hat"] is JObject hatObj && (hatObj["Apply"]?.Value<bool>() ?? false))
-                    data->HeadgearHidden = !(hatObj["Show"]?.Value<bool>() ?? true);
+                if (!useHeadgearOverride && eq["Hat"] is JObject hatObj && ReadBool(hatObj["Apply"]))
+                    data->HeadgearHidden = !ReadBool(hatObj["Show"], true);
 
-                if (!closeVisorOverride && eq["Visor"] is JObject visorObj && (visorObj["Apply"]?.Value<bool>() ?? false))
-                    data->VisorClosed = visorObj["IsToggled"]?.Value<bool>() ?? false;
+                if (!closeVisorOverride && eq["Visor"] is JObject visorObj && ReadBool(visorObj["Apply"]))
+                    data->VisorClosed = ReadBool(visorObj["IsToggled"]);
             }
         }
 
         // Glasses / Facewear (Bonus)
         if ((typeFlags & 1) != 0 && design["Bonus"] is JObject bonus && bonus["Glasses"] is JObject glObj)
         {
-            if (glObj["Apply"]?.Value<bool>() ?? false)
+            if (ReadBool(glObj["Apply"]))
             {
-                var bonusId = glObj["BonusId"]?.Value<ulong>() ?? 0UL;
+                var bonusId = ReadUlong(glObj["BonusId"]);
                 if (data->GlassesIds.Length > 0 && bonusId < 65535)
                     data->GlassesIds[0] = (ushort)bonusId;
             }
@@ -603,15 +622,15 @@ public sealed unsafe class ModIntegrationService : IDisposable
 
             static void ApplyByte(JObject root, string key, byte* target)
             {
-                if (root[key] is JObject o && (o["Apply"]?.Value<bool>() ?? false))
-                    *target = o["Value"]?.Value<byte>() ?? *target;
+                if (root[key] is JObject o && ReadBool(o["Apply"]))
+                    *target = ReadByte(o["Value"], *target);
             }
 
             static void ApplyBit(JObject root, string key, byte* target, byte mask)
             {
-                if (root[key] is JObject o && (o["Apply"]?.Value<bool>() ?? false))
+                if (root[key] is JObject o && ReadBool(o["Apply"]))
                 {
-                    var v = o["Value"]?.Value<int>() ?? 0;
+                    var v = ReadInt(o["Value"]);
                     if (v != 0) *target |= mask;
                     else *target &= (byte)~mask;
                 }
@@ -619,9 +638,9 @@ public sealed unsafe class ModIntegrationService : IDisposable
 
             static void ApplyLow7(JObject root, string key, byte* target)
             {
-                if (root[key] is JObject o && (o["Apply"]?.Value<bool>() ?? false))
+                if (root[key] is JObject o && ReadBool(o["Apply"]))
                 {
-                    var v = (byte)((o["Value"]?.Value<byte>() ?? 0) & 0x7F);
+                    var v = (byte)(ReadByte(o["Value"], 0) & 0x7F);
                     *target = (byte)((*target & 0x80) | v);
                 }
             }
@@ -663,6 +682,31 @@ public sealed unsafe class ModIntegrationService : IDisposable
             ApplyBit(cust, "FacePaintReversed", &c[24], 0x80);
             ApplyByte(cust, "FacePaintColor", &c[25]);
         }
+    }
+
+    private static bool ReadBool(JToken? tok, bool fallback = false)
+    {
+        if (tok == null || tok.Type is JTokenType.Null or JTokenType.Undefined) return fallback;
+        try { return tok.Value<bool>(); } catch { return fallback; }
+    }
+
+    private static byte ReadByte(JToken? tok, byte fallback)
+    {
+        if (tok == null || tok.Type is JTokenType.Null or JTokenType.Undefined) return fallback;
+        try { var v = tok.Value<long>(); return (byte)Math.Clamp(v, 0L, 255L); } catch { return fallback; }
+    }
+
+    private static int ReadInt(JToken? tok, int fallback = 0)
+    {
+        if (tok == null || tok.Type is JTokenType.Null or JTokenType.Undefined) return fallback;
+        try { return tok.Value<int>(); } catch { return fallback; }
+    }
+
+    private static ulong ReadUlong(JToken? tok, ulong fallback = 0UL)
+    {
+        if (tok == null || tok.Type is JTokenType.Null or JTokenType.Undefined) return fallback;
+        try { var v = tok.Value<long>(); return v >= 0 ? (ulong)v : fallback; }
+        catch { try { return tok.Value<ulong>(); } catch { return fallback; } }
     }
 
     private JObject? LoadDesignJson(Guid designId)

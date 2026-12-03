@@ -181,10 +181,28 @@ public sealed class StageBackdropRenderer : IDisposable
         ImDrawListPtr dl, Vector2 a, Vector2 b, uint cTL, uint cTR, uint cBR, uint cBL, Vector2 winMin, Vector2 winMax)
     {
         var r = WindowCornerRadius;
-        float[] xs = [a.X, winMin.X + r, winMax.X - r, b.X];
-        float[] ys = [a.Y, winMin.Y + r, winMax.Y - r, b.Y];
-        var xCuts = xs.Where(x => x >= a.X && x <= b.X).Distinct().OrderBy(x => x).ToArray();
-        var yCuts = ys.Where(y => y >= a.Y && y <= b.Y).Distinct().OrderBy(y => y).ToArray();
+        Span<float> xCuts = stackalloc float[4];
+        Span<float> yCuts = stackalloc float[4];
+        static int BuildCuts(Span<float> dst, float lo, float c1, float c2, float hi)
+        {
+            static void Add(Span<float> d, ref int count, float minV, float maxV, float v)
+            {
+                if (v < minV || v > maxV) return;
+                for (var i = 0; i < count; i++)
+                    if (MathF.Abs(d[i] - v) < 0.001f) return;
+                var pos = count++;
+                while (pos > 0 && d[pos - 1] > v) { d[pos] = d[pos - 1]; pos--; }
+                d[pos] = v;
+            }
+            var n = 0;
+            Add(dst, ref n, lo, hi, lo);
+            Add(dst, ref n, lo, hi, c1);
+            Add(dst, ref n, lo, hi, c2);
+            Add(dst, ref n, lo, hi, hi);
+            return n;
+        }
+        var xLen = BuildCuts(xCuts, a.X, winMin.X + r, winMax.X - r, b.X);
+        var yLen = BuildCuts(yCuts, a.Y, winMin.Y + r, winMax.Y - r, b.Y);
 
         Vector4 tl = ImGui.ColorConvertU32ToFloat4(cTL), tr = ImGui.ColorConvertU32ToFloat4(cTR);
         Vector4 br = ImGui.ColorConvertU32ToFloat4(cBR), bl = ImGui.ColorConvertU32ToFloat4(cBL);
@@ -197,9 +215,9 @@ public sealed class StageBackdropRenderer : IDisposable
             return ImGui.ColorConvertFloat4ToU32(Vector4.Lerp(top, bottom, v));
         }
 
-        for (var yi = 0; yi < yCuts.Length - 1; yi++)
+        for (var yi = 0; yi < yLen - 1; yi++)
         {
-            for (var xi = 0; xi < xCuts.Length - 1; xi++)
+            for (var xi = 0; xi < xLen - 1; xi++)
             {
                 float x0 = xCuts[xi], x1 = xCuts[xi + 1], y0 = yCuts[yi], y1 = yCuts[yi + 1];
                 if (x1 - x0 < 0.01f || y1 - y0 < 0.01f) continue;
@@ -705,6 +723,7 @@ public sealed class StageBackdropRenderer : IDisposable
 
     private IDalamudTextureWrap? _hazeStage, _hazeThumb;
     private Vector2 _hazeStageSize;
+    private bool _hazeStageFailed, _hazeThumbFailed;
 
     /// <summary>
     /// The embers' warm haze as a texture with the dither baked in: as a plain ImGui gradient it was only ~15 colour
@@ -714,13 +733,21 @@ public sealed class StageBackdropRenderer : IDisposable
     private IDalamudTextureWrap? GetHeatHaze(Vector2 size, bool stage)
     {
         if (!stage)
-            return _hazeThumb ??= BuildHeatHaze(256, 72);
+        {
+            if (_hazeThumb == null && !_hazeThumbFailed)
+            {
+                _hazeThumb = BuildHeatHaze(256, 72);
+                if (_hazeThumb == null) _hazeThumbFailed = true;
+            }
+            return _hazeThumb;
+        }
         var w = Math.Clamp((int)MathF.Round(size.X), 16, 4096);
         var h = Math.Clamp((int)MathF.Round(size.Y), 16, 2048);
-        if (_hazeStage == null || MathF.Abs(_hazeStageSize.X - w) > 24f || MathF.Abs(_hazeStageSize.Y - h) > 12f)
+        if ((_hazeStage == null && !_hazeStageFailed) || MathF.Abs(_hazeStageSize.X - w) > 24f || MathF.Abs(_hazeStageSize.Y - h) > 12f)
         {
             _hazeStage?.Dispose();
             _hazeStage = BuildHeatHaze(w, h);
+            _hazeStageFailed = _hazeStage == null;
             _hazeStageSize = new Vector2(w, h);
         }
         return _hazeStage;
@@ -894,11 +921,13 @@ public sealed class StageBackdropRenderer : IDisposable
             dl.AddLine(pos, pos + Squash(dir * len), c, thick);
             if (len < 4f) continue; // branches only where they're visible
             var b = dir * (len * 0.55f);
-            foreach (var side in new[] { -1f, 1f })
-            {
-                var (bs, bc) = MathF.SinCos(spin + a * MathF.PI / 3f + side * MathF.PI / 3f);
-                dl.AddLine(pos + Squash(b), pos + Squash(b + new Vector2(bc, bs) * (len * 0.32f)), c, Math.Max(1f, thick * 0.8f));
-            }
+            var branchLen = len * 0.32f;
+            var branchThick = Math.Max(1f, thick * 0.8f);
+            var baseAngle = spin + a * MathF.PI / 3f;
+            var (bsL, bcL) = MathF.SinCos(baseAngle - MathF.PI / 3f);
+            dl.AddLine(pos + Squash(b), pos + Squash(b + new Vector2(bcL, bsL) * branchLen), c, branchThick);
+            var (bsR, bcR) = MathF.SinCos(baseAngle + MathF.PI / 3f);
+            dl.AddLine(pos + Squash(b), pos + Squash(b + new Vector2(bcR, bsR) * branchLen), c, branchThick);
         }
         dl.AddCircleFilled(pos, thick * 0.9f, PCol(Vector3.One, alpha), 8);
     }

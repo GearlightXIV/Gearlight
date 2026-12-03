@@ -125,21 +125,26 @@ public sealed partial class ArmoryWindow
 
     private void DrawCameraCards(float dScale)
     {
+        var locked = StageLocked;
+        if (locked)
+            ImGui.TextColored(ColTextDim, Loc.T("Cena travada: destrave no cadeado da barra de baixo para mudar a câmera."));
         var customCamera = _stageRenderer.HasUserCamera;
         if (customCamera)
             ImGui.TextColored(ColTextDim, Loc.T("Câmera ajustada manualmente. Escolha um enquadramento para voltar a um preset."));
 
+        if (locked) ImGui.BeginDisabled();
         BeginGrid();
         foreach (var (preset, name) in CameraCards)
         {
             if (DrawGalleryCard($"##cam_{preset}", Loc.T(name), !customCamera && _config.CameraPreset == preset, 16f / 10f,
-                    (dl, a, b) => DrawCameraPreview(dl, a, b, preset), dScale) && !StageLocked)
+                    (dl, a, b) => DrawCameraPreview(dl, a, b, preset), dScale) && !locked)
             {
                 _stageRenderer.ApplyCameraPreset(preset);
                 _config.Save();
             }
         }
         EndGrid();
+        if (locked) ImGui.EndDisabled();
     }
 
     /// <summary>Framing silhouette + viewfinder corners for each camera preset.</summary>

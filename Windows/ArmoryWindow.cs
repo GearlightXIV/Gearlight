@@ -352,14 +352,18 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             else if (currentGsId != _lastEquippedGearsetId || currentJob != _lastClassJobId)
             {
                 // Job/gearset changed through the game's own UI: follow it (select the new gearset, drop any
-                // gearset/plate preview and reload the stage with the live character).
+                // Try On / Examine / gearset / plate preview and reload the stage with the live character).
                 _lastEquippedGearsetId = currentGsId;
                 _lastClassJobId = currentJob;
                 _previewingPlateNumber = 0;
                 _platesFocus = 0;
-                _inspect = null;
-                RefreshData(selectEquipped: true);
-                _stageRenderer.LoadLocalPlayer();
+                if (_tryOnMode) ExitTryOnMode();
+                if (_inspect != null) ExitInspect();
+                else
+                {
+                    RefreshData(selectEquipped: true);
+                    _stageRenderer.LoadLocalPlayer();
+                }
             }
 
             // Worn gear vs. the saved gearset: drives the "save gearset" mini button, and refreshes the slots when
@@ -416,8 +420,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         // Try On weapon rebuild: copy the last frame aside when it starts, cross-fade it away when the new one is up
         var holding = _stageRenderer.IsHoldingTryOnFrame;
-        if (holding && !_wasHoldingFrame) _heldFrame = _fxaa.SnapshotOutput();
-        else if (!holding && _wasHoldingFrame) _heldFade = _heldFrame.IsNull ? 0f : HeldFadeSeconds;
+        if (holding && !_wasHoldingFrame) _fxaa.SnapshotOutput();
+        var heldTex = _fxaa.HeldOutput;
+        if (!holding && _wasHoldingFrame) _heldFade = heldTex.IsNull ? 0f : HeldFadeSeconds;
         else if (!holding && _heldFade > 0f) _heldFade = MathF.Max(0f, _heldFade - ImGui.GetIO().DeltaTime);
         _wasHoldingFrame = holding;
 
@@ -449,16 +454,16 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 else
                     dl.AddImage(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, appear);
                 _stageLayers.Add((texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
-                if (_heldFade > 0f && !_heldFrame.IsNull)
-                    DrawHeldStageFrame(dl, heroMin, heroMax, heroW >= size.X - 1f, _heldFade / HeldFadeSeconds);
+                if (_heldFade > 0f && !heldTex.IsNull)
+                    DrawHeldStageFrame(dl, heldTex, heroMin, heroMax, heroW >= size.X - 1f, _heldFade / HeldFadeSeconds);
             }
-            else if (_stageRenderer.IsHoldingTryOnFrame && !_heldFrame.IsNull)
+            else if (_stageRenderer.IsHoldingTryOnFrame && !heldTex.IsNull)
             {
                 // stage rebuild: keep the last frame up instead of blinking (fades out over the new render); also while
                 // a job's own background is still being built (no hero slice yet)
                 var heroW = MathF.Min(size.X, size.Y * _stageRenderer.LayoutHeroAspect);
                 var heroMin = new Vector2(min.X + (size.X - heroW) * 0.5f, min.Y);
-                DrawHeldStageFrame(dl, heroMin, new Vector2(heroMin.X + heroW, max.Y), heroW >= size.X - 1f, 1f);
+                DrawHeldStageFrame(dl, heldTex, heroMin, new Vector2(heroMin.X + heroW, max.Y), heroW >= size.X - 1f, 1f);
             }
             else
             {
@@ -480,12 +485,12 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             dl.AddImageRounded(texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, StageAppearColor(),
                 StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
             _stageLayers.Add((texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
-            if (_heldFade > 0f && !_heldFrame.IsNull)
-                DrawHeldStageFrame(dl, min, max, true, _heldFade / HeldFadeSeconds);
+            if (_heldFade > 0f && !heldTex.IsNull)
+                DrawHeldStageFrame(dl, heldTex, min, max, true, _heldFade / HeldFadeSeconds);
         }
-        else if (_stageRenderer.IsHoldingTryOnFrame && !_heldFrame.IsNull)
+        else if (_stageRenderer.IsHoldingTryOnFrame && !heldTex.IsNull)
         {
-            DrawHeldStageFrame(dl, min, max, true, 1f);
+            DrawHeldStageFrame(dl, heldTex, min, max, true, 1f);
         }
         else
         {
@@ -1116,21 +1121,20 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         return ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, a * a * (3f - 2f * a)));
     }
 
-    private ImTextureID _heldFrame = ImTextureID.Null;
     private bool _wasHoldingFrame;
     private float _heldFade;
     private const float HeldFadeSeconds = 0.22f;
 
     /// <summary>The frame copied before a Try On weapon rebuild, over the stage at <paramref name="alpha"/>.</summary>
-    private void DrawHeldStageFrame(ImDrawListPtr dl, Vector2 a, Vector2 b, bool rounded, float alpha)
+    private void DrawHeldStageFrame(ImDrawListPtr dl, ImTextureID heldTex, Vector2 a, Vector2 b, bool rounded, float alpha)
     {
         var col = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, Math.Clamp(alpha, 0f, 1f)));
         var uv = _stageRenderer.DisplayUv;
         if (rounded)
-            dl.AddImageRounded(_heldFrame, a, b, uv.Uv0, uv.Uv1, col, StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+            dl.AddImageRounded(heldTex, a, b, uv.Uv0, uv.Uv1, col, StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
         else
-            dl.AddImage(_heldFrame, a, b, uv.Uv0, uv.Uv1, col);
-        if (alpha >= 0.999f) _stageLayers.Add((_heldFrame, a, b, uv.Uv0, uv.Uv1));
+            dl.AddImage(heldTex, a, b, uv.Uv0, uv.Uv1, col);
+        if (alpha >= 0.999f) _stageLayers.Add((heldTex, a, b, uv.Uv0, uv.Uv1));
     }
 
     private void DrawFf80RadialGearArcs(
@@ -1685,15 +1689,16 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         // Size every piece from its text in the (wide) Miedinger font, so nothing gets cut.
         var pauseLabel = Loc.T("Pausar").ToUpperInvariant();
+        var playLabel = Loc.T("Reproduzir").ToUpperInvariant();
         var camLabel = Loc.T("Câmera").ToUpperInvariant();
         var photoLabel = Loc.T("Foto").ToUpperInvariant();
         var gazeLabel = Loc.T("Olhar").ToUpperInvariant();
-        var poseLabel = (activeEmote?.Name ?? activePose?.Name ?? "Battle Stance").ToUpperInvariant();
+        var poseLabel = (activeEmote?.Name ?? activePose?.Name ?? Loc.T("Postura de Batalha")).ToUpperInvariant();
         float pauseW, camW, photoW, comboW, gazeW;
         using (_fonts.MiedingerSmall.Push())
         {
             var btnPad = 2f * MathF.Round(12f * pScale);
-            pauseW = MathF.Round(MathF.Max(ImGui.CalcTextSize(pauseLabel).X, ImGui.CalcTextSize("PLAY").X) + btnPad);
+            pauseW = MathF.Round(MathF.Max(ImGui.CalcTextSize(pauseLabel).X, ImGui.CalcTextSize(playLabel).X) + btnPad);
             camW = MathF.Round(ImGui.CalcTextSize(camLabel).X + btnPad);
             photoW = MathF.Round(ImGui.CalcTextSize(photoLabel).X + btnPad);
             gazeW = MathF.Round(ImGui.CalcTextSize(gazeLabel).X + btnPad);
@@ -1756,45 +1761,52 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.24f, 0.20f, 0.12f, 0.62f));
             ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.36f, 0.28f, 0.13f, 0.78f));
 
-            ImGui.SetCursorScreenPos(sMin + new Vector2(padX, padY));
-
-            // locked: pose, pause, gaze and camera are disabled (the photo still works)
-            if (locked) ImGui.BeginDisabled();
-            DrawQuickPosePicker(poses, activePose, activeEmote, comboW, btnH, pScale);
-
-            using (_fonts.MiedingerSmall.Push()) // match the slot labels / HUD typography
+            var disabledPushed = false;
+            try
             {
-                ImGui.SameLine(0, gap);
-                var paused = _stageRenderer.IsPaused;
-                if (ImGui.Button((paused ? "PLAY" : pauseLabel) + "##stripPause", new Vector2(pauseW, btnH)))
-                    _stageRenderer.SetPaused(!paused);
+                ImGui.SetCursorScreenPos(sMin + new Vector2(padX, padY));
 
-                ImGui.SameLine(0, gap);
-                var gazeOn = _stageRenderer.GazeMode != 0;
-                if (gazeOn) ImGui.PushStyleColor(ImGuiCol.Text, ColGold);
-                if (ImGui.Button(gazeLabel + "##stripGaze", new Vector2(gazeW, btnH)))
-                    ImGui.OpenPopup("##GazePopup");
-                if (gazeOn) ImGui.PopStyleColor();
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Para onde o personagem olha (cabeça e olhos)."));
-                var gazeBtnMin = ImGui.GetItemRectMin();
-                var gazeBtnMax = ImGui.GetItemRectMax();
-                DrawGazePopup(pScale, gazeBtnMin, gazeBtnMax);
+                // locked: pose, pause, gaze and camera are disabled (the photo still works)
+                if (locked) { ImGui.BeginDisabled(); disabledPushed = true; }
+                DrawQuickPosePicker(poses, activePose, activeEmote, comboW, btnH, pScale);
 
-                ImGui.SameLine(0, gap);
-                if (ImGui.Button(camLabel + "##stripCam", new Vector2(camW, btnH)))
-                    _stageRenderer.ResetCamera();
-                if (locked) ImGui.EndDisabled();
+                using (_fonts.MiedingerSmall.Push()) // match the slot labels / HUD typography
+                {
+                    ImGui.SameLine(0, gap);
+                    var paused = _stageRenderer.IsPaused;
+                    if (ImGui.Button((paused ? playLabel : pauseLabel) + "##stripPause", new Vector2(pauseW, btnH)))
+                        _stageRenderer.SetPaused(!paused);
 
-                ImGui.SameLine(0, gap);
-                if (ImGui.Button((_photo.Busy ? "..." : photoLabel) + "##stripPhoto", new Vector2(photoW, btnH)))
-                    TakeStagePhoto(selectedGearset);
-                if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) OpenPhotoFolder();
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip(Loc.T("Salva uma foto do personagem em alta resolução, sem a interface.\nPasta: Imagens/Gearlight  ·  Clique direito: abrir a pasta"));
+                    ImGui.SameLine(0, gap);
+                    var gazeOn = _stageRenderer.GazeMode != 0;
+                    if (gazeOn) ImGui.PushStyleColor(ImGuiCol.Text, ColGold);
+                    if (ImGui.Button(gazeLabel + "##stripGaze", new Vector2(gazeW, btnH)))
+                        ImGui.OpenPopup("##GazePopup");
+                    if (gazeOn) ImGui.PopStyleColor();
+                    if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Para onde o personagem olha (cabeça e olhos)."));
+                    var gazeBtnMin = ImGui.GetItemRectMin();
+                    var gazeBtnMax = ImGui.GetItemRectMax();
+                    DrawGazePopup(pScale, gazeBtnMin, gazeBtnMax);
+
+                    ImGui.SameLine(0, gap);
+                    if (ImGui.Button(camLabel + "##stripCam", new Vector2(camW, btnH)))
+                        _stageRenderer.ResetCamera();
+                    if (disabledPushed) { ImGui.EndDisabled(); disabledPushed = false; }
+
+                    ImGui.SameLine(0, gap);
+                    if (ImGui.Button((_photo.Busy ? "..." : photoLabel) + "##stripPhoto", new Vector2(photoW, btnH)))
+                        TakeStagePhoto(selectedGearset);
+                    if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) OpenPhotoFolder();
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip(Loc.T("Salva uma foto do personagem em alta resolução, sem a interface.\nPasta: Imagens/Gearlight  ·  Clique direito: abrir a pasta"));
+                }
             }
-
-            ImGui.PopStyleColor(6);
-            ImGui.PopStyleVar(3);
+            finally
+            {
+                if (disabledPushed) ImGui.EndDisabled();
+                ImGui.PopStyleColor(6);
+                ImGui.PopStyleVar(3);
+            }
         }
     }
 
@@ -2018,51 +2030,57 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             ImGui.PushStyleColor(ImGuiCol.ScrollbarGrabActive, new Vector4(0.98f, 0.86f, 0.48f, 0.86f));
             ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.042f, 0.050f, 0.072f, 0.95f));
 
-            if (ImGui.BeginChild(drawer == OverlayDrawer.Jobs ? "##FloatingOverlayDrawerJobs" : "##FloatingOverlayDrawer", dSize, false, ImGuiWindowFlags.AlwaysUseWindowPadding))
+            try
             {
-                switch (drawer)
+                if (ImGui.BeginChild(drawer == OverlayDrawer.Jobs ? "##FloatingOverlayDrawerJobs" : "##FloatingOverlayDrawer", dSize, false, ImGuiWindowFlags.AlwaysUseWindowPadding))
                 {
-                    case OverlayDrawer.Jobs:
-                        DrawGearsetSidebar(selectedGearset, dScale);
-                        break;
-                    case OverlayDrawer.Stats:
-                        DrawStatsTab(dScale);
-                        break;
-                    case OverlayDrawer.Bis:
-                        DrawBisTab(selectedGearset, dScale);
-                        break;
-                    case OverlayDrawer.Studio:
-                        DrawStudioTab(selectedGearset, dScale);
-                        break;
-                    case OverlayDrawer.Meld:
-                        DrawMeldDrawer(selectedGearset, dScale);
-                        break;
-                    case OverlayDrawer.Extract:
-                        DrawExtractDrawer(dScale);
-                        break;
-                    case OverlayDrawer.Repair:
-                        DrawRepairDrawer(dScale);
-                        break;
-                    case OverlayDrawer.Plates:
-                        DrawPlatesDrawer(selectedGearset, dScale);
-                        break;
-                    case OverlayDrawer.Profile:
-                        DrawProfileDrawer(dScale);
-                        break;
-                    case OverlayDrawer.Cleanup:
-                        DrawCleanupDrawer(dScale);
-                        break;
-                    case OverlayDrawer.Backgrounds:
-                        DrawBackgroundGallery(dScale);
-                        break;
-                    case OverlayDrawer.Lighting:
-                        DrawLightingCameraGallery(dScale);
-                        break;
+                    switch (drawer)
+                    {
+                        case OverlayDrawer.Jobs:
+                            DrawGearsetSidebar(selectedGearset, dScale);
+                            break;
+                        case OverlayDrawer.Stats:
+                            DrawStatsTab(dScale);
+                            break;
+                        case OverlayDrawer.Bis:
+                            DrawBisTab(selectedGearset, dScale);
+                            break;
+                        case OverlayDrawer.Studio:
+                            DrawStudioTab(selectedGearset, dScale);
+                            break;
+                        case OverlayDrawer.Meld:
+                            DrawMeldDrawer(selectedGearset, dScale);
+                            break;
+                        case OverlayDrawer.Extract:
+                            DrawExtractDrawer(dScale);
+                            break;
+                        case OverlayDrawer.Repair:
+                            DrawRepairDrawer(dScale);
+                            break;
+                        case OverlayDrawer.Plates:
+                            DrawPlatesDrawer(selectedGearset, dScale);
+                            break;
+                        case OverlayDrawer.Profile:
+                            DrawProfileDrawer(dScale);
+                            break;
+                        case OverlayDrawer.Cleanup:
+                            DrawCleanupDrawer(dScale);
+                            break;
+                        case OverlayDrawer.Backgrounds:
+                            DrawBackgroundGallery(dScale);
+                            break;
+                        case OverlayDrawer.Lighting:
+                            DrawLightingCameraGallery(dScale);
+                            break;
+                    }
                 }
             }
-            ImGui.EndChild();
-            ImGui.PopStyleColor(16);
-            ImGui.PopStyleVar(8);
+            finally
+            {
+                ImGui.EndChild();
+                ImGui.PopStyleColor(16);
+                ImGui.PopStyleVar(8);
+            }
         }
     }
 
@@ -2763,24 +2781,96 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         StageBackdropRenderer.AddScaledTextShadow(dl, min + (size - ts) * 0.5f, 15f, ImGui.ColorConvertFloat4ToU32(ColGold), text);
     }
 
+    public void OnLogout()
+    {
+        ReleasePadButtons();
+        SetPadBlocking(false);
+        _padMode = false;
+
+        if (_tryOnMode)
+        {
+            if (_tryOnSceneStash is { } stash)
+            {
+                _stageRenderer.SetTryOnStanding(false);
+                _stageRenderer.PrepareScene(stash);
+            }
+            _tryOnMode = false;
+            _tryOnSceneStash = null;
+            _tryOnReturnInspect = null;
+            _pendingTryOnLook = null;
+            _wardrobePickerSlot = -1;
+            _wardrobeDyeSlot = -1;
+        }
+        if (_inspect != null)
+        {
+            _inspect = null;
+            _showcasePreviewingSelf = false;
+            _stageRenderer.ClearInspectShowcase();
+            _stageRenderer.RestoreGameInspectBackground();
+            CloseGameInspectWindow?.Invoke();
+        }
+
+        _activeDrawer = OverlayDrawer.None;
+        _jobsOpen = false;
+        _classOverviewOpen = false;
+        _previewingPlateNumber = 0;
+        _platesFocus = 0;
+        _autoPlateLoadTried = false;
+        _reopenAfterGamePrompt = false;
+        _tourStep = -1;
+        _tourSpot = null;
+
+        _gearsets.Clear();
+        _shownGearset = null;
+        _selectedGearsetId = -1;
+        _lastClassJobId = 0;
+        _lastEquippedGearsetId = -1;
+        _lastLiveGearSignature = 0;
+        _unsavedGearsetSlots = 0;
+        _currentStats = null;
+        _currentProfile = null;
+        _tribeReputations.Clear();
+        _facewearList = null;
+        _cleanup = null;
+        _jobsOverview = null;
+        _careSlots = null;
+        _gearUpgrades = null;
+        _gearUpgradesSource = null;
+        _unequippedSoul = null;
+        _undoStack.Clear();
+        _undoCurrent = null;
+        _undoCurrentKey = null;
+        _showcaseAppliedFor = null;
+        _showcaseLastUploadUtc = null;
+        _showcaseStatus = null;
+        _wasHoldingFrame = false;
+        _heldFade = 0f;
+    }
+
     public void Dispose()
     {
-        Showcase?.Dispose();
-        if (_padBlocking && Gamepad != null) Gamepad.EnableGamepadNav = false; // give the controller back to the game
-        _gearActions.OnActionCompleted -= OnGearActionCompleted;
-        _onlineSources.Dispose();
-        _fxaa.Dispose();
-        _iconCutouts.Dispose();
+        static void TryDispose(Action action) { try { action(); } catch { /* best effort on unload */ } }
+
+        TryDispose(() => Showcase?.Dispose());
+        TryDispose(ReleasePadButtons);
+        TryDispose(() => SetPadBlocking(false));
+        TryDispose(() => _gearActions.OnActionCompleted -= OnGearActionCompleted);
+        TryDispose(_onlineSources.Dispose);
+        TryDispose(_fxaa.Dispose);
+        TryDispose(_iconCutouts.Dispose);
         // Unloaded (plugin reload / game exit) while in Try On: its standing pose, framing and anything picked there
         // are temporary. Put the job's scene captured on entering back into the config first; otherwise the stage
         // saves the Try On scene over it when it shuts down.
-        if (_tryOnMode && _tryOnSceneStash is { } stash)
+        TryDispose(() =>
         {
-            _stageRenderer.SetTryOnStanding(false);
-            _stageRenderer.PrepareScene(stash);
-            _stageRenderer.SkipShutdownSave();
-        }
-        _stageRenderer.Dispose();
-        _backdropRenderer.Dispose();
+            if (_tryOnMode && _tryOnSceneStash is { } stash)
+            {
+                _stageRenderer.SetTryOnStanding(false);
+                _stageRenderer.PrepareScene(stash);
+                _stageRenderer.SkipShutdownSave();
+            }
+        });
+        TryDispose(_stageRenderer.Dispose);
+        TryDispose(_backdropRenderer.Dispose);
     }
 }

@@ -24,11 +24,11 @@ public sealed partial class ArmoryWindow
 
     private DateTime _showcaseNextCheckUtc;
     private volatile string? _showcaseUploadedOk;   // "key|hash" set by the upload callback (thread pool)
-    private volatile bool _showcaseUploadFailed;
+    private volatile int _showcaseUploadFailCode;   // 0 = none, -1 = transient/network, >0 = HTTP status code
     private DateTime? _showcaseLastUploadUtc;
     private object? _showcaseAppliedFor;            // the InspectSnapshot whose showcase was handled
     private bool _showcasePreviewingSelf;
-    private string? _showcaseStatus;
+    private volatile string? _showcaseStatus;
 
     /// <summary>
     /// Framework tick: uploads the user's showcase when it changed — at most every 10 minutes, and when the window
@@ -45,13 +45,26 @@ public sealed partial class ArmoryWindow
             _showcaseLastUploadUtc = DateTime.Now;
             _showcaseStatus = null;
         }
-        if (_showcaseUploadFailed)
+        var failCode = Interlocked.Exchange(ref _showcaseUploadFailCode, 0);
+        if (failCode != 0)
         {
-            _showcaseUploadFailed = false;
-            _showcaseStatus = Loc.T("Não foi possível enviar a vitrine agora; tento de novo em instantes.");
+            if (failCode == 403)
+            {
+                _showcaseStatus = Loc.T("Vitrine recusada pelo servidor (chave diferente de um envio anterior).");
+                _showcaseNextCheckUtc = DateTime.UtcNow.AddMinutes(60);
+            }
+            else if (failCode == 413)
+            {
+                _showcaseStatus = Loc.T("Vitrine grande demais para o servidor.");
+                _showcaseNextCheckUtc = DateTime.UtcNow.AddMinutes(60);
+            }
+            else
+            {
+                _showcaseStatus = Loc.T("Não foi possível enviar a vitrine agora; tento de novo em instantes.");
+            }
         }
 
-        if (!_config.ShowcaseShare || Showcase == null || _inspect != null || DateTime.UtcNow < _showcaseNextCheckUtc) return;
+        if (!_config.ShowcaseShare || Showcase == null || _inspect != null || _tryOnMode || DateTime.UtcNow < _showcaseNextCheckUtc) return;
         _showcaseNextCheckUtc = DateTime.UtcNow.AddMinutes(10);
         TryUploadShowcase(force: false);
     }
@@ -59,7 +72,7 @@ public sealed partial class ArmoryWindow
     /// <summary>Builds and uploads the user's showcase if it changed (or always when <paramref name="force"/> is true).</summary>
     private void TryUploadShowcase(bool force)
     {
-        if (Showcase == null || _inspect != null || _gameData.LocalIdentity() is not { } me) return;
+        if (Showcase == null || _inspect != null || _tryOnMode || _gameData.LocalIdentity() is not { } me) return;
 
         var key = ShowcaseService.Key(me.Name, me.World);
         var doc = BuildShowcaseDoc();
@@ -79,12 +92,12 @@ public sealed partial class ArmoryWindow
             _config.ShowcaseSecrets[key] = secret;
             _config.Save();
         }
-        if (force) _showcaseStatus = Loc.T("Enviando vitrine...");
-        Showcase.Upload(me.Name, me.World, secret, doc, ok =>
+        var started = Showcase.Upload(me.Name, me.World, secret, doc, (ok, status) =>
         {
             if (ok) _showcaseUploadedOk = $"{key}|{hash}";
-            else _showcaseUploadFailed = true;
+            else _showcaseUploadFailCode = status.HasValue ? (int)status.Value : -1;
         });
+        if (started && force) _showcaseStatus = Loc.T("Enviando vitrine...");
     }
 
     /// <summary>The window closed: the user is done with the stage, send the showcase now if it changed.</summary>
@@ -263,7 +276,7 @@ public sealed partial class ArmoryWindow
         else if (_config.ShowcaseShare && _showcaseLastUploadUtc is { } at)
             ImGui.TextColored(ColTextDim, Loc.T("Vitrine atualizada às {0}.", at.ToString("HH:mm")));
 
-        if (_config.ShowcaseShare && Showcase != null && _inspect == null)
+        if (_config.ShowcaseShare && Showcase != null && _inspect == null && !_tryOnMode)
         {
             if (DrawFf80ActionButton("##ShowcaseUploadNow", Loc.T("Atualizar vitrine agora"), new Vector2(-1f, ImGui.GetFrameHeight()), primaryGold: true, dScale))
             {

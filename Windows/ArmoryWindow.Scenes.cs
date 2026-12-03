@@ -26,6 +26,13 @@ public sealed partial class ArmoryWindow
 
         var gap = MathF.Round(5f * dScale);
         var btnW = MathF.Round(96f * dScale);
+        var blocked = StageLocked || _tryOnMode;
+        if (_tryOnMode)
+            ImGui.TextColored(ColTextDim, Loc.T("Saia do Provador (Try On) para salvar ou aplicar cenas."));
+        else if (StageLocked)
+            ImGui.TextColored(ColTextDim, Loc.T("Cena travada: destrave no cadeado da barra de baixo para aplicar uma cena."));
+
+        if (_tryOnMode) ImGui.BeginDisabled();
         ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - btnW - gap);
         var enter = ImGui.InputTextWithHint("##SceneName", Loc.T("Nome da cena..."), ref _sceneNameDraft, 40, ImGuiInputTextFlags.EnterReturnsTrue);
         ImGui.SameLine(0, gap);
@@ -42,6 +49,7 @@ public sealed partial class ArmoryWindow
                 _sceneNameDraft = string.Empty;
             }
         }
+        if (_tryOnMode) ImGui.EndDisabled();
 
         var scenes = _config.SavedScenes.Where(s => s.ClassJobId == job).OrderByDescending(s => s.CreatedUtc).ToList();
         if (scenes.Count == 0)
@@ -56,6 +64,7 @@ public sealed partial class ArmoryWindow
         foreach (var scene in scenes)
         {
             ImGui.PushID(scene.CreatedUtc.Ticks.ToString());
+            if (blocked) ImGui.BeginDisabled();
             if (DrawFf80ActionButton("##applyScene", scene.Name, new Vector2(ImGui.GetContentRegionAvail().X - delW - gap, rowH), primaryGold: false, dScale))
             {
                 if (_stageRenderer.PrepareScene(scene))
@@ -64,7 +73,8 @@ public sealed partial class ArmoryWindow
                     else _stageRenderer.LoadLocalPlayer();
                 }
             }
-            if (ImGui.IsItemHovered())
+            if (blocked) ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 ImGui.SetTooltip(Loc.T("Aplicar: pose, quadro pausado, expressão, câmera, iluminação e fundo.\nSalva em {0:g}", scene.CreatedUtc.ToLocalTime()));
             ImGui.SameLine(0, gap);
             if (DrawFf80ActionButton("##delScene", "✕", new Vector2(delW, rowH), primaryGold: false, dScale)) toDelete = scene;

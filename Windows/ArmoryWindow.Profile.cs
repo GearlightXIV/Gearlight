@@ -103,7 +103,7 @@ public sealed partial class ArmoryWindow
             var gcVal = string.IsNullOrWhiteSpace(p.GrandCompanyRankName)
                 ? p.GrandCompanyName
                 : $"{p.GrandCompanyName} • {p.GrandCompanyRankName}";
-            DrawProfileKeyValueCard("Grand Company", gcVal, p.GrandCompanyRankIconId, ColGold, dScale);
+            DrawProfileKeyValueCard(Loc.T("Grand Company"), gcVal, p.GrandCompanyRankIconId, ColGold, dScale);
             DrawProfileKeyValueCard(Loc.T("Comendações"), $"{p.PlayerCommendations:N0}", 0, new Vector4(0.45f, 0.94f, 0.62f, 1f), dScale);
 
             ImGui.EndChild();

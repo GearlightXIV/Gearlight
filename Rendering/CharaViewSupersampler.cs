@@ -206,8 +206,8 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
         {
             var budget = (double)BaseWidth * s * BaseHeight * s;
             var h = (int)Math.Min(BaseHeight * s, Math.Sqrt(budget / a));
-            size[1] = Math.Min(MaxDimension, h);
-            size[0] = Math.Min(MaxDimension, (int)MathF.Round(size[1] * a));
+            size[1] = Math.Max(8, Math.Min(MaxDimension, h) & ~7);
+            size[0] = Math.Max(8, Math.Min(MaxDimension, (int)MathF.Round(size[1] * a)) & ~7);
             if (TryCreateSet(dev, size)) { created = true; break; }
         }
         if (!created)
@@ -306,6 +306,7 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
             {
                 var slot = (Texture**)(basePtr + Slots[i].Offset);
                 if (*slot == _replacements[i]) *slot = _originals[i];
+                else _replacements[i] = null; // game already replaced/freed this slot: never double-DecRef it
             }
         }
 
@@ -344,19 +345,61 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
         }
     }
 
+    private static readonly nint MainModuleStart;
+    private static readonly nint MainModuleEnd;
+
+    static CharaViewSupersampler()
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetCurrentProcess();
+            var module = proc.MainModule;
+            if (module != null)
+            {
+                MainModuleStart = module.BaseAddress;
+                MainModuleEnd = module.BaseAddress + module.ModuleMemorySize;
+            }
+        }
+        catch { /* best effort */ }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MemoryBasicInformation
+    {
+        public nint BaseAddress;
+        public nint AllocationBase;
+        public uint AllocationProtect;
+        public ushort PartitionId;
+        public nuint RegionSize;
+        public uint State;
+        public uint Protect;
+        public uint Type;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern nuint VirtualQuery(nint lpAddress, out MemoryBasicInformation lpBuffer, nuint dwLength);
+
+    private static bool IsReadablePointer(nint addr)
+    {
+        if (addr <= 0x10000) return false;
+        if (VirtualQuery(addr, out var mbi, (nuint)sizeof(MemoryBasicInformation)) == 0) return false;
+        const uint MemCommit = 0x1000;
+        const uint PageNoAccess = 0x01;
+        const uint PageGuard = 0x100;
+        return mbi.State == MemCommit && (mbi.Protect & (PageNoAccess | PageGuard)) == 0;
+    }
+
     /// <summary>
-    /// Sanity check before releasing a texture handed over by a previous plugin instance: its vtable must point into
-    /// the game module (a texture the game already freed reads as zeros / garbage).
+    /// Sanity check before releasing a texture handed over by a previous plugin instance: verify the page is mapped
+    /// and its vtable points into the game module (a texture the game already freed reads as zeros / unmapped).
     /// </summary>
     private static bool LooksAlive(Texture* t)
     {
-        if (t == null) return false;
+        if (t == null || !IsReadablePointer((nint)t)) return false;
         var vtbl = *(nint*)t;
         if (vtbl == 0) return false;
-        var module = System.Diagnostics.Process.GetCurrentProcess().MainModule;
-        if (module == null) return true;
-        var start = module.BaseAddress;
-        return vtbl >= start && vtbl < start + module.ModuleMemorySize;
+        if (MainModuleStart == 0) return true;
+        return vtbl >= MainModuleStart && vtbl < MainModuleEnd;
     }
 
     private void DisableForSession(string reason)
@@ -371,25 +414,24 @@ public sealed unsafe class CharaViewSupersampler : IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        var wasActive = _active;
         Deactivate();
 
-        if (wasActive)
+        // Any fresh pending textures (FramesLeft >= 6 — whether Deactivate ran right now or 1-2 frames ago when the
+        // window closed) may still be referenced by the GPU render thread: hand them to the next plugin instance.
+        var handOff = new List<string>();
+        foreach (var p in _pending)
         {
-            // The render thread can still hold last frame's command list referencing our textures, and we cannot wait
-            // frames during unload: hand the fresh ones to the next plugin instance (it releases them a few frames in).
-            var handOff = new List<string>();
-            foreach (var p in _pending)
-            {
-                if (p.FramesLeft < 6) continue;
-                foreach (var t in p.Textures)
-                    if (t != null) handOff.Add(((nint)t).ToString("X"));
-            }
+            if (p.FramesLeft < 6) continue;
+            foreach (var t in p.Textures)
+                if (t != null) handOff.Add(((nint)t).ToString("X"));
+        }
+        if (handOff.Count > 0)
+        {
             _pending.RemoveAll(p => p.FramesLeft >= 6);
             var previous = Environment.GetEnvironmentVariable(LeakEnvVar);
             if (!string.IsNullOrEmpty(previous)) handOff.Insert(0, previous);
             Environment.SetEnvironmentVariable(LeakEnvVar, string.Join(",", handOff));
-            _log.Information("[Gearlight] Supersampling: plugin descarregado com o palco aberto; a próxima instância libera os render targets.");
+            _log.Information("[Gearlight] Supersampling: plugin descarregado com render targets recentes; a próxima instância libera.");
         }
 
         // never let a stale pointer break unloading: a failed Dispose leaves the plugin unloadable until the game

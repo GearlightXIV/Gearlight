@@ -45,6 +45,8 @@ public sealed unsafe class HotkeyService
 
     private readonly Func<bool>? _escapeCloses;
     private bool _escLatched;
+    private DateTime _escCooldownUntilUtc = DateTime.MinValue;
+    private DateTime _hotkeyCooldownUntilUtc = DateTime.MinValue;
 
     /// <summary>
     /// ESC steps back through Gearlight (drawers first, then the window) even when its ImGui window isn't focused (the full-bleed window easily loses focus to the
@@ -57,10 +59,11 @@ public sealed unsafe class HotkeyService
             _escLatched = false;
             return;
         }
-        if (_escLatched) return;
+        if (_escLatched || DateTime.UtcNow < _escCooldownUntilUtc) return;
         _escLatched = true;
         if (_escapeCloses == null || IsTyping() || !_escapeCloses()) return;
         _keyState[VirtualKey.ESCAPE] = false; // handled: the game doesn't also open its system menu
+        _escCooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(140);
     }
 
     public void Update()
@@ -74,7 +77,7 @@ public sealed unsafe class HotkeyService
             return;
         }
 
-        if (_latched || !_config.EnableOpenHotkey) return;
+        if (_latched || !_config.EnableOpenHotkey || DateTime.UtcNow < _hotkeyCooldownUntilUtc) return;
 
         var wanted = Modifiers[Math.Clamp(_config.HotkeyModifier, 0, Modifiers.Length - 1)].Key;
         foreach (var (_, mod) in Modifiers)
@@ -83,6 +86,7 @@ public sealed unsafe class HotkeyService
 
         _latched = true;
         _keyState[key] = false; // consume so the game's own keybind for that key doesn't also react
+        _hotkeyCooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(180);
         _toggle();
     }
 

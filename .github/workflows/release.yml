@@ -16,7 +16,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          fetch-depth: 0
+
+      - name: Verify version matches tag
+        shell: pwsh
+        run: |
+          $tagVersion = "${{ github.ref_name }}".TrimStart('v')
+          $csproj = Get-Content Gearlight.csproj -Raw
+          $m = [regex]::Match($csproj, '<Version>([^<]+)</Version>')
+          if (-not $m.Success) { throw "Missing <Version> in Gearlight.csproj" }
+          $projVersion = $m.Groups[1].Value.Trim()
+          if ($projVersion -ne $tagVersion -and $projVersion -ne "$tagVersion.0") {
+            throw "Tag version ($tagVersion) does not match Gearlight.csproj <Version> ($projVersion)"
+          }
+
+      - name: Check localization completeness
+        shell: pwsh
+        run: python tools/check_localization.py
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -27,8 +43,9 @@ jobs:
         run: |
           $dir = "$env:APPDATA\XIVLauncher\addon\Hooks\dev"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Invoke-WebRequest https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
-          Expand-Archive dalamud.zip -DestinationPath $dir -Force
+          $zip = Join-Path $env:TEMP "dalamud.zip"
+          Invoke-WebRequest https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile $zip
+          Expand-Archive $zip -DestinationPath $dir -Force
 
       - name: Build
         run: dotnet build Gearlight.csproj -c Release
@@ -40,28 +57,34 @@ jobs:
           $text = Get-Content CHANGELOG.md -Raw
           $m = [regex]::Match($text, "(?ms)^## $([regex]::Escape($version))\s*\r?\n(.*?)(?=^## |\z)")
           $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "Gearlight $version" }
-          Set-Content -Path notes.md -Value $notes -Encoding utf8
+          Set-Content -Path (Join-Path $env:RUNNER_TEMP "notes.md") -Value $notes -Encoding utf8
 
       - name: Publish release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: bin/Release/Gearlight/latest.zip
-          body_path: notes.md
+          body_path: ${{ runner.temp }}\notes.md
 
       - name: Update repo.json
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
+          $manifest = Get-Content Gearlight.json -Raw | ConvertFrom-Json
+          $notes = (Get-Content (Join-Path $env:RUNNER_TEMP "notes.md") -Raw).Trim()
+          git fetch origin main
+          git checkout -B main origin/main
           $repo = Get-Content repo.json -Raw | ConvertFrom-Json
           $entry = @($repo)[0]
           $entry.AssemblyVersion = "$version.0"
-          # the installer text always follows the plugin manifest, so it never goes stale
-          $manifest = Get-Content Gearlight.json -Raw | ConvertFrom-Json
+          # the installer text and API level always follow the plugin manifest, so they never go stale
           $entry.Punchline = $manifest.Punchline
           $entry.Description = $manifest.Description
           $entry.Tags = $manifest.Tags
+          if ($manifest.ApplicableVersion) { $entry.ApplicableVersion = $manifest.ApplicableVersion }
+          if ($manifest.DalamudApiLevel) { $entry.DalamudApiLevel = $manifest.DalamudApiLevel }
+          if ($manifest.IconUrl) { $entry | Add-Member -Force NoteProperty IconUrl $manifest.IconUrl }
           $entry | Add-Member -Force NoteProperty LastUpdate ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-          $entry | Add-Member -Force NoteProperty Changelog ((Get-Content notes.md -Raw).Trim())
+          $entry | Add-Member -Force NoteProperty Changelog $notes
           ConvertTo-Json @($entry) -Depth 5 | Set-Content repo.json -Encoding utf8
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

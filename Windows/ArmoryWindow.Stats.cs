@@ -67,7 +67,7 @@ public sealed partial class ArmoryWindow
 
             if (s.Craftsmanship > 0 || s.Gathering > 0)
             {
-                DrawStatSection("Crafting & Gathering", [
+                DrawStatSection(Loc.T("Crafting & Gathering"), [
                     new("Craftsmanship", s.Craftsmanship), new("Control", s.Control),
                     new("Gathering", s.Gathering), new("Perception", s.Perception),
                 ], dScale);

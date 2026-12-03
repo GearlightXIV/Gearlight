@@ -279,27 +279,30 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnLogout(int type, int code)
     {
-        _stageRenderer.ReleaseView();
+        SafeDispose(_armoryWindow.OnLogout, "janela (logout)");
+        SafeDispose(_inspect.OnLogout, "inspect (logout)");
+        SafeDispose(_gearActions.OnLogout, "ações de equipamento (logout)");
+        SafeDispose(() => _stageRenderer.ReleaseView(), "palco 3D (logout)");
     }
 
     public void Dispose()
     {
-        _framework.Update -= OnFrameworkUpdate;
-        _inspect.Dispose();
-        _clientState.Logout -= OnLogout;
-        PluginInterface.UiBuilder.Draw -= _windowSystem.Draw;
-        PluginInterface.UiBuilder.Draw -= _armoryWindow.DrawFileDialogs;
-        PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
-        PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi;
+        SafeDispose(() => _framework.Update -= OnFrameworkUpdate, "evento Update");
+        SafeDispose(() => _clientState.Logout -= OnLogout, "evento Logout");
+        SafeDispose(() => PluginInterface.UiBuilder.Draw -= _windowSystem.Draw, "evento Draw");
+        SafeDispose(() => PluginInterface.UiBuilder.Draw -= _armoryWindow.DrawFileDialogs, "evento DrawFileDialogs");
+        SafeDispose(() => PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi, "evento OpenMainUi");
+        SafeDispose(() => PluginInterface.UiBuilder.OpenConfigUi -= ToggleMainUi, "evento OpenConfigUi");
 
-        _commandManager.RemoveHandler(CommandPrimary);
-        _commandManager.RemoveHandler(CommandAlias);
+        SafeDispose(() => _commandManager.RemoveHandler(CommandPrimary), "comando /gearlight");
+        SafeDispose(() => _commandManager.RemoveHandler(CommandAlias), "comando /armory");
+        SafeDispose(_windowSystem.RemoveAllWindows, "WindowSystem");
 
-        _windowSystem.RemoveAllWindows();
         // each part on its own: one failure must not skip the rest (a skipped hook dispose leaks the hook and the
-        // plugin can't be loaded again until the game restarts)
-        SafeDispose(_armoryWindow.Dispose, "janela");
+        // plugin can't be loaded again until the game restarts). Dispose hooks before the stage/window frees actors.
+        SafeDispose(_inspect.Dispose, "inspect");
         SafeDispose(_customPoseService.Dispose, "poses custom");
+        SafeDispose(_armoryWindow.Dispose, "janela");
         SafeDispose(_gearActions.Dispose, "ações de equipamento");
         SafeDispose(_bisService.Dispose, "BiS");
         SafeDispose(_fonts.Dispose, "fontes");

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.33
+
+- Try On:
+  - Leaving Try On now restores your saved pose, battle stance, emote, paused frame and camera immediately with no lag — and hand props on paused emotes (such as Drink Tea's cup) stay visible without having to hit Play.
+  - "Copy glamour" from Examine now opens directly in Standing 1 with no brief job-emote flash, and exiting Try On (including via JOBS) reliably removes every copied piece even when some original slots are hidden or modded.
+- Examine:
+  - Fixed an issue where examining an unsynced player could cause their character to briefly vanish and reload while orbiting the camera.
+  - Improved full-body framing for shorter races (Lalafell, female Au Ra) in both Examine and Try On so feet no longer sit right against the bottom bar while keeping taller races well-centered.
+- Showcase & reliability:
+  - Migrated the Showcase backend to Cloudflare D1 with stricter payload validation and rate limiting, and fixed stale request races when switching examined players quickly.
+  - Added a BiS toggle in Settings for external BiS data (The Balance / XivGear / Etro), plus stability and memory-safety improvements across D3D11 textures, offscreen backgrounds, thread-safe caches, font/icon lifecycles, and CI release checks.
+
 ## 0.1.32
 
 - Scene lock: a padlock left of the bottom bar keeps a composition you like from being changed by accident — camera, pose / emote, pause, expression and gaze are locked (the photo still works). Remembered per job.

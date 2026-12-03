@@ -52,7 +52,7 @@ public sealed partial class ArmoryWindow
             if (ImGui.MenuItem(Loc.T("Reparar ({0}%)", condPct)))
                 _activeDrawer = OverlayDrawer.Repair;
 
-            if (selectedGearset != null && ImGui.MenuItem("Glamour Plates"))
+            if (selectedGearset != null && ImGui.MenuItem(Loc.T("Glamour Plates")))
                 _activeDrawer = OverlayDrawer.Plates;
 
             ImGui.Separator();
@@ -585,7 +585,7 @@ public sealed partial class ArmoryWindow
                 foreach (var (mat, hasIt) in bisComp.MeldChecklist)
                 {
                     var col = hasIt ? new Vector4(0.42f, 0.92f, 0.58f, 1f) : new Vector4(0.95f, 0.76f, 0.38f, 1f);
-                    ImGui.TextColored(col, $"  {(hasIt ? "[OK]" : "[MELD]")} {mat.ShortStat} ({mat.Name})");
+                    ImGui.TextColored(col, $"  {(hasIt ? "[OK]" : Loc.T("[MELD]"))} {mat.ShortStat} ({mat.Name})");
                 }
             }
         }

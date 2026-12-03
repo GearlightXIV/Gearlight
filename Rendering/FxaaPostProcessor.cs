@@ -473,7 +473,7 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
 
     private bool _initAttempted;
     private bool _initSucceeded;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     private volatile bool _shadersCompiled;
     private volatile bool _shadersCompileFailed;
@@ -484,6 +484,7 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
     private byte[]? _psResolveBytecode;
 
     public bool IsActive => _initSucceeded && _outSrv != null;
+    public ImTextureID HeldOutput => _heldSrv != null ? new ImTextureID(_heldSrv) : ImTextureID.Null;
     // Copy of the last output, shown while a Try On weapon rebuilds the stage and faded out over the new render
     // (the output target itself is overwritten as soon as the new character renders, so it can't be cross-faded).
     private ID3D11Texture2D* _heldTex;
@@ -622,7 +623,7 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
             outH = Math.Clamp((int)MathF.Round(natH * scale), Math.Min(2048, Math.Max(512, natH * 2)), 2048);
         }
 
-        if (!EnsureOutputTargets(device, natW, natH, outW, outH))
+        if (!EnsureOutputTargets(device, natW, natH, outW, outH, isSupersampled))
             return inputSrvId;
 
         ID3D11RenderTargetView* prevRtv = null;
@@ -1016,18 +1017,30 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
         }
     }
 
-    private bool EnsureOutputTargets(ID3D11Device* device, int natW, int natH, int outW, int outH)
+    private bool EnsureOutputTargets(ID3D11Device* device, int natW, int natH, int outW, int outH, bool isSupersampled)
     {
-        if (_natTexA != null && _natTexB != null
+        var needNat = !isSupersampled;
+        if ((!needNat || (_natTexA != null && _natTexB != null && _natW == natW && _natH == natH))
             && _upTex != null && _outTex != null
-            && _natW == natW && _natH == natH
             && _outWidth == outW && _outHeight == outH)
+        {
+            if (isSupersampled)
+            {
+                _natW = natW;
+                _natH = natH;
+                if (_natTexA != null || _natTexB != null)
+                {
+                    SafeRelease(ref _natSrvA); SafeRelease(ref _natRtvA); SafeRelease(ref _natTexA);
+                    SafeRelease(ref _natSrvB); SafeRelease(ref _natRtvB); SafeRelease(ref _natTexB);
+                }
+            }
             return true;
+        }
 
         ReleaseOutputTargets();
 
-        if (!CreateTarget(device, natW, natH, DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, out _natTexA, out _natRtvA, out _natSrvA)
-            || !CreateTarget(device, natW, natH, DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, out _natTexB, out _natRtvB, out _natSrvB)
+        if ((needNat && (!CreateTarget(device, natW, natH, DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, out _natTexA, out _natRtvA, out _natSrvA)
+                         || !CreateTarget(device, natW, natH, DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, out _natTexB, out _natRtvB, out _natSrvB)))
             || !CreateTarget(device, outW, outH, DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, out _upTex, out _upRtv, out _upSrv)
             || !CreateTarget(device, outW, outH, DXGI_FORMAT.DXGI_FORMAT_R8G8B8A8_UNORM, out _outTex, out _outRtv, out _outSrv))
         {
@@ -1084,7 +1097,7 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
 
     private void ReleaseOutputTargets()
     {
-        ReleaseHeld();
+        // Never release _heldSrv here: ArmoryWindow may still draw a fading cross-fade snapshot in the same frame!
         SafeRelease(ref _natSrvA);
         SafeRelease(ref _natRtvA);
         SafeRelease(ref _natTexA);
@@ -1117,6 +1130,7 @@ public sealed unsafe class FxaaPostProcessor : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        ReleaseHeld();
         ReleaseOutputTargets();
         SafeRelease(ref _vs);
         SafeRelease(ref _psContour);

@@ -65,6 +65,7 @@ public sealed class GearActionService : IDisposable
     private readonly Queue<int> _extractQueue = new();
     private int _extractTargetSlot = -1;
     private float _extractOpenAskedAt = -1f;
+    private int _extractCatPhase;
     private float _meldOpenAskedAt = -1f;
     private float _extractItemTime;      // time spent on the current piece (never reset by retries)
     private int _extractConfirmRetries;  // re-clicks while waiting for the game's confirm dialog
@@ -143,7 +144,11 @@ public sealed class GearActionService : IDisposable
             var a = GetAddon("SelectYesno");
             if (a == null || !a->IsVisible || !a->IsReady)
             {
-                if (_promptRootHidden && a == null) _promptRootHidden = false;
+                if (_promptRootHidden && (a == null || !a->IsVisible))
+                {
+                    if (a != null && a->RootNode != null) a->RootNode->ToggleVisibility(true);
+                    _promptRootHidden = false;
+                }
                 return null;
             }
             var y = (AddonSelectYesno*)a;
@@ -576,6 +581,8 @@ public sealed class GearActionService : IDisposable
         _meldInitialMateriaCount = EquippedMateriaCount(equippedSlot);
         _meldInitialBagQty = InventoryItemCount(materiaItemId);
         _meldOpenAskedAt = -1f;
+        _meldReadyTimer = 0f;
+        _meldSawPrompt = false;
         _stepTimer = 0f;
         _waitAfterAnim = 0f;
         BusyStatusText = Loc.T("Engastando matéria...");
@@ -746,6 +753,7 @@ public sealed class GearActionService : IDisposable
         _activeTask = TaskKind.ExtractMateria;
         _extractStep = ExtractStep.OpenMenu;
         _extractOpenAskedAt = -1f;
+        _extractCatPhase = 0;
         _extractItemTime = 0f;
         _extractConfirmRetries = 0;
         _log.Information($"[Gearlight] Extração: começando o slot {_extractTargetSlot} ({_extractQueue.Count} na fila).");
@@ -788,7 +796,10 @@ public sealed class GearActionService : IDisposable
                         _extractOpenAskedAt = _stepTimer;
                         var am = ActionManager.Instance();
                         if (am != null && !am->UseAction(ActionType.GeneralAction, 14))
-                            AgentMaterialize.Instance()->Show();
+                        {
+                            var matAgent = AgentMaterialize.Instance();
+                            if (matAgent != null) matAgent->Show();
+                        }
                     }
                     return;
                 }
@@ -796,6 +807,7 @@ public sealed class GearActionService : IDisposable
 
                 if (!menuAddon->IsReady) return;
                 _extractStep = ExtractStep.SelectCategory;
+                _extractCatPhase = 0;
                 _stepTimer = 0f;
                 break;
 
@@ -805,11 +817,20 @@ public sealed class GearActionService : IDisposable
                 if (agent == null || menuAddon == null || !menuAddon->IsReady) return;
                 if (agent->Category != 0)
                 {
-                    if (_stepTimer < 0.06f)
+                    if (_extractCatPhase == 0)
+                    {
+                        _extractCatPhase = 1;
                         FireIntPair(menuAddon, 1, 0, false);
+                    }
+                    else if (_extractCatPhase == 1 && _stepTimer > 0.4f)
+                    {
+                        _extractCatPhase = 2;
+                        FireIntPair(menuAddon, 1, 0, false);
+                    }
                     return;
                 }
                 _extractStep = ExtractStep.SelectItem;
+                _extractCatPhase = 0;
                 _stepTimer = 0f;
                 break;
             }
@@ -1145,6 +1166,7 @@ public sealed class GearActionService : IDisposable
                     {
                         _log.Information($"[Gearlight] Meld: confirmado fora da Gearlight (slot {_meldTargetSlot}), acompanhando.");
                         _meldStep = MeldStep.WaitFinish;
+                        _meldSawPrompt = false;
                         _stepTimer = 0f;
                         _waitAfterAnim = 0f;
                         return;
@@ -1284,7 +1306,8 @@ public sealed class GearActionService : IDisposable
         var dlgAddon = GetAddon("MateriaRetrieveDialog");
         if (dlgAddon != null) HideAddonOffscreen(dlgAddon, ref _savedRetrieveDlgPos);
 
-        if (_stepTimer > 4.0f)
+        var timeout = _retrieveStep == RetrieveStep.WaitFinish ? 9.0f : 4.5f;
+        if (_stepTimer > timeout)
         {
             AbortTask(Loc.T("Tempo limite atingido ao remover matéria."));
             return;
@@ -1332,7 +1355,13 @@ public sealed class GearActionService : IDisposable
         }
 
         var module = RecommendEquipModule.Instance();
-        if (module == null || !module->SetupForClassJob(classJobId))
+        if (module == null || module->IsUpdating)
+        {
+            OnActionCompleted?.Invoke(Loc.T("Não foi possível calcular o equipamento recomendado agora."), false);
+            return;
+        }
+        _scanRunning = false;
+        if (!module->SetupForClassJob(classJobId))
         {
             OnActionCompleted?.Invoke(Loc.T("Não foi possível calcular o equipamento recomendado agora."), false);
             return;
@@ -1659,19 +1688,56 @@ public sealed class GearActionService : IDisposable
         addon->FireCallback(2, values, close);
     }
 
-    public void Dispose()
+    private unsafe void FlushAlphaRestoreImmediate()
     {
-        _lifecycle.UnregisterListener(AddonEvent.PostSetup, PlateWindow, OnPlateWindowSetup);
-        _toastGui.ErrorToast -= OnErrorToast;
+        foreach (var name in _alphaRestore.Keys.ToList())
+        {
+            var addon = GetAddon(name);
+            if (addon != null)
+            {
+                addon->SetAlpha(255);
+                if (addon->RootNode != null) addon->RootNode->ToggleVisibility(true);
+            }
+        }
+        _alphaRestore.Clear();
+    }
+
+    private unsafe void CleanupAllPendingUi()
+    {
         RestoreGamePrompt();
+        if (_suppressPlateWindow || _plateWindowPos != null)
+            SuppressPlateWindow = false;
+
         if (_activeTask != TaskKind.None)
         {
             RestoreAndCloseAddon("MaterializeDialog", ref _savedMaterializeDlgPos);
             RestoreAndCloseAddon("Materialize", ref _savedMaterializePos);
+            HideMaterializeAgent();
             RestoreAndCloseAddon("MateriaAttachDialog", ref _savedMeldDlgPos);
             RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
+            HideMateriaAttachAgent();
             RestoreAndCloseAddon("MateriaRetrieveDialog", ref _savedRetrieveDlgPos);
             _activeTask = TaskKind.None;
+            BusyStatusText = string.Empty;
         }
+        FlushAlphaRestoreImmediate();
+        _extractQueue.Clear();
+        _scanRunning = false;
+        _pendingRefreshTimer = -1f;
+        _pendingToastMessage = null;
+        _dyeMenuWait = 0f;
+    }
+
+    public void OnLogout()
+    {
+        CleanupAllPendingUi();
+        ClearUpgradeScan();
+    }
+
+    public void Dispose()
+    {
+        _lifecycle.UnregisterListener(AddonEvent.PostSetup, PlateWindow, OnPlateWindowSetup);
+        _toastGui.ErrorToast -= OnErrorToast;
+        CleanupAllPendingUi();
     }
 }

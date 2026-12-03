@@ -28,6 +28,7 @@ public sealed partial class ArmoryWindow
 
     private bool _padMode;
     private bool _padBlocking;
+    private bool _padHadImGuiNav;
     private GamepadButtons _padPrev;
     private bool _padLeftDown, _padRightDown;
     private bool _padMovedCursor;
@@ -50,8 +51,9 @@ public sealed partial class ArmoryWindow
     {
         var pad = Gamepad;
         if (pad == null) return;
-        if (!_config.EnableGamepad)
+        if (!_config.EnableGamepad || !_clientState.IsLoggedIn)
         {
+            ReleasePadButtons();
             SetPadBlocking(false);
             _padMode = false;
             return;
@@ -63,6 +65,7 @@ public sealed partial class ArmoryWindow
         }
         if (!IsOpen)
         {
+            ReleasePadButtons();
             _padMode = false;
             SetPadBlocking(false);
         }
@@ -80,11 +83,17 @@ public sealed partial class ArmoryWindow
         if (Gamepad == null || _padBlocking == on) return;
         Gamepad.EnableGamepadNav = on;
         _padBlocking = on;
+        var io = ImGui.GetIO();
         if (on)
         {
             // keep the game from reacting, but not ImGui's own gamepad navigation (it would act on top of ours)
-            var io = ImGui.GetIO();
+            _padHadImGuiNav = (io.ConfigFlags & ImGuiConfigFlags.NavEnableGamepad) != 0;
             io.ConfigFlags &= ~ImGuiConfigFlags.NavEnableGamepad;
+        }
+        else if (_padHadImGuiNav)
+        {
+            io.ConfigFlags |= ImGuiConfigFlags.NavEnableGamepad;
+            _padHadImGuiNav = false;
         }
     }
 
@@ -179,6 +188,7 @@ public sealed partial class ArmoryWindow
 
         // right stick: camera, or scrolling over a drawer / popup; L2 / R2 zoom; R3 resets; Y pauses
         var overPanel = _popupOpenLastFrame
+                        || _classOverviewOpen
                         || (_jobsDrawerRect is { } jr && Inside(cursor, jr))
                         || (_activeDrawerRect is { } ar && Inside(cursor, ar));
         if (right != Vector2.Zero && _tourStep < 0)
@@ -188,16 +198,19 @@ public sealed partial class ArmoryWindow
         }
         var zoom = pad.Raw(GamepadButtons.L2) - pad.Raw(GamepadButtons.R2);
         if (MathF.Abs(zoom) > 0.01f && !overPanel && _tourStep < 0 && !StageLocked) _stageRenderer.Zoom(zoom * 1.4f * dt);
-        if ((pressed & GamepadButtons.R3) != 0 && _tourStep < 0 && !StageLocked) _stageRenderer.ResetCamera();
-        if ((pressed & GamepadButtons.North) != 0 && _tourStep < 0 && _inspect == null && !StageLocked) _stageRenderer.SetPaused(!_stageRenderer.IsPaused);
+        if ((pressed & GamepadButtons.R3) != 0 && !overPanel && _tourStep < 0 && !StageLocked) _stageRenderer.ResetCamera();
+        if ((pressed & GamepadButtons.North) != 0 && !_classOverviewOpen && _tourStep < 0 && _inspect == null && !StageLocked) _stageRenderer.SetPaused(!_stageRenderer.IsPaused);
 
         // L1 / R1: previous / next job (preview, like clicking it in the Jobs list)
-        if ((pressed & (GamepadButtons.L1 | GamepadButtons.R1)) != 0 && _tourStep < 0 && _inspect == null && !_tryOnMode && _gearsets.Count > 1)
+        if ((pressed & (GamepadButtons.L1 | GamepadButtons.R1)) != 0 && !_classOverviewOpen && _tourStep < 0 && _inspect == null && !_tryOnMode && _gearsets.Count > 1)
         {
             var list = _gearsets.Where(g => g.Id != GameDataService.NoGearsetId).ToList();
-            var idx = Math.Max(0, list.FindIndex(g => g.Id == (selectedGearset?.Id ?? -1)));
-            idx = (idx + ((pressed & GamepadButtons.R1) != 0 ? 1 : -1) + list.Count) % list.Count;
-            SelectGearset(list[idx]);
+            if (list.Count > 1)
+            {
+                var idx = Math.Max(0, list.FindIndex(g => g.Id == (selectedGearset?.Id ?? -1)));
+                idx = (idx + ((pressed & GamepadButtons.R1) != 0 ? 1 : -1) + list.Count) % list.Count;
+                SelectGearset(list[idx]);
+            }
         }
     }
 

@@ -33,6 +33,9 @@ public sealed partial class ArmoryWindow
             return false;
         }
 
+        if (_inspect != null) ExitInspect();
+        if (_tryOnMode) ExitTryOnMode();
+        _classOverviewOpen = false;
         _selectedGearsetId = gs.Id;
         if (gs.IsEquipped) _stageRenderer.LoadLocalPlayer();
         else _stageRenderer.LoadGearsetPreview(gs);
@@ -364,10 +367,10 @@ public sealed partial class ArmoryWindow
                     _gearActions.AnswerGamePrompt(prompt, false);
                 if (ImGui.IsItemHovered()) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
             }
-            ImGui.EndChild();
         }
         finally
         {
+            ImGui.EndChild();
             ImGui.PopStyleVar(3);
             ImGui.PopStyleColor(2);
         }
@@ -514,7 +517,7 @@ public sealed partial class ArmoryWindow
     /// </summary>
     private void TickStageUndo(GearsetInfo? selectedGearset)
     {
-        if (_inspect != null) return;
+        if (_inspect != null || _tryOnMode) return;
         var io = ImGui.GetIO();
         if (io.KeyCtrl && !io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.Z, false) && !StageLocked
             && ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
@@ -566,14 +569,13 @@ public sealed partial class ArmoryWindow
 
     /// <summary>What counts as a change: everything in the scene except timestamps, playback time while playing
     /// and (with the auto turntable on) the camera.</summary>
-    /// <summary><see cref="UndoKey"/> without pose / emote and camera: what else of the scene changed.</summary>
+    /// <summary><see cref="UndoKey"/> without pose / emote / pause and camera: what else of the scene changed.</summary>
     private string UndoKeyBesidesPose(SavedStageScene s)
     {
         var st = s.State;
         return JsonSerializer.Serialize(new
         {
-            s.CustomPosePath,
-            st.ExpressionId, st.FacialEmoteTimelineId, st.Paused,
+            st.ExpressionId, st.FacialEmoteTimelineId,
             st.WeaponDrawn, st.WeaponHidden, st.Lighting, st.UseHeadgearOverride, st.HideHeadgearOverride, st.CloseVisorOverride,
             Bg = s.Background.Key.ToString(),
         });

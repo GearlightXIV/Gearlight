@@ -43,7 +43,7 @@ public sealed partial class ArmoryWindow
             "Image{.png,.jpg,.jpeg,.bmp,.webp}",
             (ok, files) =>
             {
-                if (!ok || files.Count == 0) return;
+                if (!ok || files.Count == 0 || _inspect != null) return;
                 // add to the list (a new image never replaces the others) and use it
                 _config.CustomBackgroundPaths.RemoveAll(x => string.Equals(x, files[0], StringComparison.OrdinalIgnoreCase));
                 _config.CustomBackgroundPaths.Insert(0, files[0]);

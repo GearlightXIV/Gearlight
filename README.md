@@ -15,8 +15,8 @@ full-screen stage inspired by modern RPG showcases.
 - **3D stage**: your character in a portrait pose, emote or custom `.pose`, with drag-to-orbit camera, lighting
   presets, region artwork backdrops and native supersampling (no jagged edges). Live HP/MP bars on top.
 - **Photo**: one click saves a high-resolution PNG of the character without the UI (`Pictures/Gearlight`).
-- **Saved scenes & undo**: save pose, paused frame, expression, camera, light and background per job; Ctrl+Z undoes
-  stage changes.
+- **Saved scenes, scene lock & undo**: save pose, paused frame, expression, camera, light and background per job; lock a
+  job's composition with the bottom-bar padlock so camera/pose/gaze can't change by accident; Ctrl+Z undoes stage changes.
 - **Gearsets & jobs**: preview any gearset in 3D, equip it, save it when your gear changes (the button glows), or
   create one for a job that has none. A stored soul crystal can be equipped in one click.
 - **Swap gear from the stage**: click a worn piece to see every piece for that slot in your inventory and Armoury
@@ -27,21 +27,23 @@ full-screen stage inspired by modern RPG showcases.
 - **Glamour Plates**: browse all plates and preview them on your character.
 - **Dyes**: preview any dye on a piece live on the stage; "Dye for real" opens the game's own dye window on that piece.
 - **Try On**: the gear slots turn blank; click one to browse every item of the game for that slot, see it on your
-  character just by hovering, dye it, and save whole looks. Shows where each item comes from (craft, vendors,
-  exchange shops, Grand Company, quests, achievements) and whether you already own it.
+  character just by hovering, live-preview dyes, and save whole looks. Send tried-on pieces directly into an open
+  Glamour Plate editor (at a Glamour Dresser) or apply them visually via Glamourer. Shows where each item comes from
+  (craft, vendors, exchange shops, Grand Company, quests, achievements) and whether you already own it.
 - **Cleanup**: how full each Armoury Chest page is, and the pieces no gearset uses (outdated, for jobs without a
   gearset, or better than a gearset), with Armoire / materia / duplicate marks and the game's own Discard.
 - **CLASSES**: every job of the account on one screen, combat jobs and crafters/gatherers, with level and EXP; click a
   job to switch to it.
 - **Status**: crit chance and damage, direct hit, determination, GCD, tenacity and mitigation, with tier hints
   (points wasted and needed for the next tier) and a short explanation of every attribute.
-- **BiS**: The Balance / XivGear / Etro sets, base-stat comparison with what you wear and where you already own each
-  piece (inventory, Armoury Chest, saddlebag, retainer, Glamour Dresser, Armoire).
+- **BiS**: The Balance / XivGear / Etro sets for combat jobs (toggleable in Settings) and local game-data best gear for
+  crafters and gatherers (DoH/DoL), with base-stat comparison and where you already own each piece (inventory, Armoury
+  Chest, saddlebag, retainer, Glamour Dresser, Armoire).
 - **Examine in 3D**: examining someone opens them in Gearlight with their gear and their own mods (synced
   collections), never yours; zoom and rotate (can be turned off).
-- **Showcase (beta, off by default)**: share your stage scene (pose or emote, expression, paused frame, weapon, game
-  background and particles, per job) with other Gearlight users who examine you, and see theirs — with their own
-  mods. Turn it on in Studio 3D → Settings → Showcase.
+- **Showcase (beta, off by default)**: share your stage scene per job (pose or emote with hand props, expression,
+  paused frame, gaze, camera, weapon, lighting, game background and particles) with other Gearlight users who examine
+  you, preview how others see you, and see theirs — with their own mods. Turn it on in Studio 3D → Settings → Showcase.
 - **Particles**: stardust, snow, embers, petals, fireflies, rain, aether crystals or autumn leaves over the stage.
 - **Controller (experimental)**: Select + R1 opens Gearlight; the left stick moves a pointer, the right stick turns the
   camera.
@@ -70,19 +72,20 @@ until the plugin is updated.
 - Actions that touch the game (equip, apply plates, extract materia, repair, open the dye window) only happen when
   you click them. Dyeing itself is always confirmed in the game's own window.
 - Supersampling uses about 160 / 290 / 650 MB of VRAM at 1.5× / 2× / 3× while the window is open.
-- Online requests: BiS sets come from The Balance / XivGear / Etro. "Find where to get it (online)" (on request, or
-  always if you turn it on) asks Garland Tools where an item drops (only the item's number is sent) and reads
-  Teamcraft's public Mog Station list from GitHub.
+- Online requests: combat BiS sets come from The Balance / XivGear / Etro and can be turned off in Settings
+  (crafter/gatherer BiS uses local game data only). "Find where to get it (online)" (on request, or always if you turn
+  it on) asks Garland Tools where an item drops (only the item's number is sent) and reads Teamcraft's public Mog
+  Station list from GitHub.
 - Showcase (only when you turn it on): sharing sends your per-job stage scene to the Gearlight server (a Cloudflare
-  Worker run by this project) under a SHA-256 code made from your character's name and world — the name itself is
-  not sent. Your own background images and .pose files stay on your PC. Viewing sends that same kind of code for the
-  player you examine. Scenes expire after 90 days without updates, and "Delete my showcase from the server" in
+  Worker + D1 database run by this project) under a SHA-256 code made from your character's name and world — the name
+  itself is not sent. Your own background images and .pose files stay on your PC. Viewing sends that same kind of code
+  for the player you examine. Scenes expire after 90 days without updates, and "Delete my showcase from the server" in
   Settings removes yours at once.
 
 ## Translations
 
 The UI ships in English, Japanese, German, French and Brazilian Portuguese, and starts in your game client's
-language. Corrections and new languages are welcome: see `Localization/README.md`.
+language. Corrections and new languages are welcome: see [Localization/README.md](Localization/README.md).
 
 ## License
 

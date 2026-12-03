@@ -42,6 +42,19 @@ public sealed partial class ArmoryWindow
             return;
         }
 
+        if (!_config.ShowBisBadges && _bisService.RequiresOnlineFetch(jobAbbr))
+        {
+            ImGui.TextWrapped(Loc.T("A consulta online de BiS (The Balance / XivGear) está desligada nas configurações."));
+            ImGui.Spacing();
+            if (DrawFf80ActionButton("##EnableOnlineBis", Loc.T("Ativar BiS online (The Balance / XivGear)"), new Vector2(-1f, MathF.Round(28f * dScale)), primaryGold: true, dScale))
+            {
+                _config.ShowBisBadges = true;
+                _config.Save();
+                _bisService.GetOrStartFetch(jobAbbr);
+            }
+            return;
+        }
+
         var sheet = _bisService.GetOrStartFetch(jobAbbr);
         if (sheet == null) return;
 
@@ -137,7 +150,7 @@ public sealed partial class ArmoryWindow
             {
                 ImGui.TextWrapped(Loc.T("Cole um link do XivGear (xivgear.app) ou Etro (etro.gg) para usar um BiS personalizado para este Job:"));
                 ImGui.SetNextItemWidth(-1);
-                ImGui.InputTextWithHint("##CustomBisUrl", "https://xivgear.app/?page=sl|... ou https://etro.gg/gearset/...", ref _customBisUrlInput, 256);
+                ImGui.InputTextWithHint("##CustomBisUrl", Loc.T("https://xivgear.app/?page=sl|... ou https://etro.gg/gearset/..."), ref _customBisUrlInput, 256);
 
                 var availW = ImGui.GetContentRegionAvail().X;
                 var gap = MathF.Round(6f * dScale);

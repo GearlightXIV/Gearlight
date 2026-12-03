@@ -57,7 +57,18 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
     private BgBuildKey? _inFlightKey;
     private PendingBgPixels? _readyPixels;
     private BgBuildKey? _cachedKey;
-    private bool _disposed;
+    private volatile bool _disposed;
+
+    // Replaced GPU background textures wait ~8 frames before DecRef/Dispose so the GPU render thread never reads freed VRAM.
+    private sealed class DeferredBgRelease
+    {
+        public Texture* HeroKernel;
+        public Texture* CurrentKernel;
+        public IDalamudTextureWrap? HeroWrap;
+        public IDalamudTextureWrap? CurrentWrap;
+        public int FramesLeft = 8;
+    }
+    private readonly List<DeferredBgRelease> _deferredReleases = new();
 
     public Texture* KernelTexture => _currentKernelTex;
     public IDalamudTextureWrap? PreviewWrap => _currentWrap;
@@ -99,6 +110,20 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
     public Texture* EnsureForConfig(Configuration config, float stageAspect, float heroAspect, uint currentTerritoryId)
     {
         if (_disposed) return null;
+        TickDeferredReleases();
+
+        if (config.Theme != StageTheme.CustomImage)
+        {
+            lock (_asyncLock)
+            {
+                if (_customPixels != null)
+                {
+                    _customPixels = null;
+                    _customPixelsPath = null;
+                    _customW = _customH = 0;
+                }
+            }
+        }
 
         // Resolve effective aspect ratio (when WidescreenStage is off, CharaView shows native 576/960 = 0.60)
         var effStageAspect = config.WidescreenStage
@@ -238,13 +263,20 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                     }
                 }
             }
-            else if (config.Theme == StageTheme.CustomImage && _customPixels != null
-                     && string.Equals(_customPixelsPath, config.CustomBackgroundPath, StringComparison.OrdinalIgnoreCase))
+            else if (config.Theme == StageTheme.CustomImage)
             {
-                srcPixels = _customPixels;
-                srcW = _customW;
-                srcH = _customH;
-                debugName = "Gearlight_Custom";
+                lock (_asyncLock)
+                {
+                    if (_customPixels != null
+                        && _customW >= 2 && _customH >= 2
+                        && string.Equals(_customPixelsPath, config.CustomBackgroundPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        srcPixels = _customPixels;
+                        srcW = _customW;
+                        srcH = _customH;
+                        debugName = "Gearlight_Custom";
+                    }
+                }
             }
             else if (config.Theme is StageTheme.FfxivCharaCard or StageTheme.InGameBannerBg)
             {
@@ -362,7 +394,7 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                 }
                 lock (_asyncLock)
                 {
-                    if (string.Equals(_customReadbackPath, path, StringComparison.OrdinalIgnoreCase))
+                    if (!_disposed && string.Equals(_customReadbackPath, path, StringComparison.OrdinalIgnoreCase))
                     {
                         _customPixels = pixels;
                         _customPixelsPath = path;
@@ -377,7 +409,8 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                 _log.Error(ex, "Falha ao ler a imagem de fundo personalizada");
                 lock (_asyncLock)
                 {
-                    _customReadbackPath = null;
+                    if (string.Equals(_customReadbackPath, path, StringComparison.OrdinalIgnoreCase))
+                        _customReadbackPath = null;
                     _customFailedPath = path;
                 }
             }
@@ -443,7 +476,7 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
         for (var y = 0; y < OutHeight; y++)
         {
             var v = y / (float)(OutHeight - 1);
-            var sy = Math.Clamp(startY + v * (cropH - 1f), 0f, srcH - 1.001f);
+            var sy = Math.Clamp(startY + v * (cropH - 1f), 0f, MathF.Max(0f, srcH - 1.001f));
             var y0 = (int)sy;
             var y1 = Math.Min(y0 + 1, srcH - 1);
             var fy = sy - y0;
@@ -456,7 +489,7 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
             for (var x = 0; x < OutWidth; x++)
             {
                 var u = x / (float)(OutWidth - 1);
-                var sx = Math.Clamp(startX + u * (cropW - 1f), 0f, srcW - 1.001f);
+                var sx = Math.Clamp(startX + u * (cropW - 1f), 0f, MathF.Max(0f, srcW - 1.001f));
                 var x0 = (int)sx;
                 var x1 = Math.Min(x0 + 1, srcW - 1);
                 var fx = sx - x0;
@@ -771,46 +804,60 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
         return sum * 1.14f;
     }
 
-    private void ReleaseTexturesOnly()
+    private void ReleaseTexturesOnly(bool immediate = false)
     {
-        if (_heroSliceKernelTex != null)
+        if (!immediate && (_heroSliceKernelTex != null || _currentKernelTex != null || _heroSliceWrap != null || _currentWrap != null))
         {
-            try
+            _deferredReleases.Add(new DeferredBgRelease
             {
-                _heroSliceKernelTex->DecRef();
-            }
-            catch (Exception ex)
-            {
-                _log.Warning(ex, "Aviso ao liberar KernelTexture do recorte central");
-            }
-            finally
-            {
-                _heroSliceKernelTex = null;
-            }
+                HeroKernel = _heroSliceKernelTex,
+                CurrentKernel = _currentKernelTex,
+                HeroWrap = _heroSliceWrap,
+                CurrentWrap = _currentWrap,
+                FramesLeft = 8,
+            });
+            _heroSliceKernelTex = null;
+            _currentKernelTex = null;
+            _heroSliceWrap = null;
+            _currentWrap = null;
+            _cachedKey = null;
+            return;
         }
 
-        _heroSliceWrap?.Dispose();
+        FreeTexturePair(_heroSliceKernelTex, _heroSliceWrap, _currentKernelTex, _currentWrap);
+        _heroSliceKernelTex = null;
         _heroSliceWrap = null;
-
-        if (_currentKernelTex != null)
-        {
-            try
-            {
-                _currentKernelTex->DecRef();
-            }
-            catch (Exception ex)
-            {
-                _log.Warning(ex, "Aviso ao liberar KernelTexture de fundo");
-            }
-            finally
-            {
-                _currentKernelTex = null;
-            }
-        }
-
-        _currentWrap?.Dispose();
+        _currentKernelTex = null;
         _currentWrap = null;
         _cachedKey = null;
+    }
+
+    private void FreeTexturePair(Texture* heroKernel, IDalamudTextureWrap? heroWrap, Texture* curKernel, IDalamudTextureWrap? curWrap)
+    {
+        if (heroKernel != null)
+        {
+            try { heroKernel->DecRef(); }
+            catch (Exception ex) { _log.Warning(ex, "Aviso ao liberar KernelTexture do recorte central"); }
+        }
+        heroWrap?.Dispose();
+
+        if (curKernel != null)
+        {
+            try { curKernel->DecRef(); }
+            catch (Exception ex) { _log.Warning(ex, "Aviso ao liberar KernelTexture de fundo"); }
+        }
+        curWrap?.Dispose();
+    }
+
+    public void TickDeferredReleases()
+    {
+        for (var i = _deferredReleases.Count - 1; i >= 0; i--)
+        {
+            if (--_deferredReleases[i].FramesLeft > 0) continue;
+            var item = _deferredReleases[i];
+            _deferredReleases.RemoveAt(i);
+            FreeTexturePair(item.HeroKernel, item.HeroWrap, item.CurrentKernel, item.CurrentWrap);
+        }
     }
 
     public void ReleaseCurrent()
@@ -822,12 +869,25 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
             _readyPixels = null;
         }
 
-        ReleaseTexturesOnly();
+        ReleaseTexturesOnly(immediate: false);
     }
 
     public void Dispose()
     {
-        _disposed = true;
-        ReleaseCurrent();
+        lock (_asyncLock)
+        {
+            _disposed = true;
+            _buildGen++;
+            _inFlightKey = null;
+            _readyPixels = null;
+            _customPixels = null;
+            _customPixelsPath = null;
+            _customW = _customH = 0;
+        }
+
+        ReleaseTexturesOnly(immediate: true);
+        foreach (var item in _deferredReleases)
+            FreeTexturePair(item.HeroKernel, item.HeroWrap, item.CurrentKernel, item.CurrentWrap);
+        _deferredReleases.Clear();
     }
 }

@@ -165,8 +165,11 @@ public sealed partial class ArmoryWindow
             {
                 _config.MirrorGlamourerOutfit = mirrorGlam;
                 _config.Save();
-                if (selectedGearset != null) _stageRenderer.LoadGearsetPreview(selectedGearset);
-                else _stageRenderer.LoadLocalPlayer();
+                if (!_tryOnMode)
+                {
+                    if (selectedGearset != null) _stageRenderer.LoadGearsetPreview(selectedGearset);
+                    else _stageRenderer.LoadLocalPlayer();
+                }
             }
 
             var mirrorCplus = _config.MirrorCustomizePlus;
@@ -219,9 +222,22 @@ public sealed partial class ArmoryWindow
             _config.UiLanguage = languages[langIdx].Code;
             Loc.SetLanguage(_config.UiLanguage);
             _config.Save();
+            _cleanup = null;
+            _jobsOverview = null;
+            _facewearList = null;
+            RefreshData(selectEquipped: false);
         }
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Idioma / Language");
+
+        var showBis = _config.ShowBisBadges;
+        if (ImGui.Checkbox(Loc.T("Consultar e mostrar BiS online (The Balance / XivGear)"), ref showBis))
+        {
+            _config.ShowBisBadges = showBis;
+            _config.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Busca automaticamente os conjuntos BiS oficiais de combate (The Balance / XivGear) e mostra indicadores nos slots. Quando desligado, nenhuma consulta online de BiS é feita (DoH/DoL usa apenas dados locais do jogo)."));
 
         DrawOnlineSourcesToggle();
         DrawGamepadSetting();

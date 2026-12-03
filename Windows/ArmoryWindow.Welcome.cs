@@ -52,6 +52,7 @@ public sealed partial class ArmoryWindow
 
     private void StartTour()
     {
+        if (_tryOnMode) ExitTryOnMode();
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
         _classOverviewOpen = false;
