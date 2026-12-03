@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.40
+
+- Examine: fixed players with a race changed by a sync plugin vanishing from the Examine view (0.1.39); their body is now reloaded through the Examine's own loading.
+
 ## 0.1.39
 
 - Examine: players whose race or body is changed by a sync plugin (Lightless, Mare...) now get their model rebuilt with that body, instead of keeping the server's one.
