@@ -28,6 +28,8 @@ public enum StageTheme
     CustomImage = 6,
     FfxivRegion = 7,
     FfxivCharaCard = 8,
+    FfxivDuty = 9,
+    FfxivSightseeing = 10,
 }
 
 public enum LightingPreset
@@ -82,6 +84,8 @@ public class Configuration : IPluginConfiguration
     public bool FollowCurrentZoneBg { get; set; } = true;
     public ushort SelectedRegionBgId { get; set; } = 18; // The Tempest & Amaurot
     public ushort SelectedCharaCardBgId { get; set; } = 54;
+    public uint SelectedDutyBgId { get; set; }
+    public uint SelectedSightseeingBgId { get; set; }
     public float BackgroundPanX { get; set; } = 0.0f;
     public float BackgroundBrightness { get; set; } = 0.88f;
     public int BackgroundBlurRadius { get; set; } = 6;

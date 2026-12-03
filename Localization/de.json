@@ -718,5 +718,11 @@
   "HEALERS": "HEILER",
   "MELEE": "NAHKAMPF",
   "RANGED": "FERNKAMPF",
-  "CASTERS": "MAGIE"
+  "CASTERS": "MAGIE",
+  "Duties": "Inhalte",
+  "Vistas": "Aussichten",
+  "Dungeons": "Dungeons",
+  "Trials": "Prüfungen",
+  "Raids": "Raids",
+  "Outros": "Sonstige"
 }

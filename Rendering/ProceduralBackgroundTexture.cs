@@ -33,7 +33,7 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
 
     private readonly record struct BgBuildKey(
         StageTheme Theme,
-        ushort SubId,
+        uint SubId,
         string CustomPath,
         int AspectBucket,
         int HeroAspectBucket,
@@ -138,7 +138,7 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
         var brightBucket = (int)MathF.Round(config.BackgroundBrightness * 50f);
         var blurRadius = Math.Clamp(config.BackgroundBlurRadius, 0, 18);
 
-        ushort effectiveSubId = 0;
+        uint effectiveSubId = 0;
         if (config.Theme == StageTheme.FfxivRegion)
         {
             var autoId = config.FollowCurrentZoneBg ? _gameData.GetLoadingImageIdForTerritory(currentTerritoryId) : (ushort)0;
@@ -157,6 +157,18 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
             effectiveSubId = config.SelectedCharaCardBgId;
             if (effectiveSubId == 0 && _gameData.CharaCardBackgrounds.Count > 0)
                 effectiveSubId = _gameData.CharaCardBackgrounds[0].RowId;
+        }
+        else if (config.Theme == StageTheme.FfxivDuty)
+        {
+            effectiveSubId = config.SelectedDutyBgId;
+            if (effectiveSubId == 0 && _gameData.DutyBackgrounds.Count > 0)
+                effectiveSubId = _gameData.DutyBackgrounds[0].RowId;
+        }
+        else if (config.Theme == StageTheme.FfxivSightseeing)
+        {
+            effectiveSubId = config.SelectedSightseeingBgId;
+            if (effectiveSubId == 0 && _gameData.SightseeingBackgrounds.Count > 0)
+                effectiveSubId = _gameData.SightseeingBackgrounds[0].RowId;
         }
 
         var key = new BgBuildKey(
@@ -278,13 +290,18 @@ public sealed unsafe class ProceduralBackgroundTexture : IDisposable
                     }
                 }
             }
-            else if (config.Theme is StageTheme.FfxivCharaCard or StageTheme.InGameBannerBg)
+            else if (config.Theme is StageTheme.FfxivCharaCard or StageTheme.InGameBannerBg or StageTheme.FfxivDuty or StageTheme.FfxivSightseeing)
             {
-                // Plate artworks and portrait backdrops are both game icons: build them like the region paintings
-                // (the game's own portrait backdrop is drawn at the portrait's narrow aspect and got stretched).
-                var iconId = config.Theme == StageTheme.InGameBannerBg
-                    ? (_gameData.BannerBackgrounds.FirstOrDefault(b => b.RowId == effectiveSubId) ?? _gameData.BannerBackgrounds.FirstOrDefault())?.ImageIconId ?? 0
-                    : (_gameData.CharaCardBackgrounds.FirstOrDefault(c => c.RowId == effectiveSubId) ?? _gameData.CharaCardBackgrounds.FirstOrDefault())?.ImageIconId ?? 0;
+                // Plate artworks, portrait backdrops, duty banners and sightseeing vistas are all game icons:
+                // decode the _hr1 texture into our cover-cropped full + hero slice pipeline.
+                var iconId = config.Theme switch
+                {
+                    StageTheme.InGameBannerBg => (_gameData.BannerBackgrounds.FirstOrDefault(b => b.RowId == effectiveSubId) ?? _gameData.BannerBackgrounds.FirstOrDefault())?.ImageIconId ?? 0,
+                    StageTheme.FfxivCharaCard => (_gameData.CharaCardBackgrounds.FirstOrDefault(c => c.RowId == effectiveSubId) ?? _gameData.CharaCardBackgrounds.FirstOrDefault())?.ImageIconId ?? 0,
+                    StageTheme.FfxivDuty => (_gameData.DutyBackgrounds.FirstOrDefault(d => d.RowId == effectiveSubId) ?? _gameData.DutyBackgrounds.FirstOrDefault())?.ImageIconId ?? 0,
+                    StageTheme.FfxivSightseeing => (_gameData.SightseeingBackgrounds.FirstOrDefault(s => s.RowId == effectiveSubId) ?? _gameData.SightseeingBackgrounds.FirstOrDefault())?.ImageIconId ?? 0,
+                    _ => 0u,
+                };
                 if (iconId != 0)
                 {
                     var hrPath = $"ui/icon/{iconId / 1000 * 1000:D6}/{iconId:D6}_hr1.tex";

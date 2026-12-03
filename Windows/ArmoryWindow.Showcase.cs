@@ -156,6 +156,8 @@ public sealed partial class ArmoryWindow
                     Region = regionId,
                     CharaCard = bgChoice.CharaCardId,
                     Banner = bgChoice.BannerBgId,
+                    Duty = bgChoice.DutyId,
+                    Sightseeing = bgChoice.SightseeingId,
                     PanX = Round3(bgChoice.PanX),
                     Brightness = Round2(_config.BackgroundBrightness),
                     Blur = _config.BackgroundBlurRadius,

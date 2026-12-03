@@ -103,6 +103,8 @@ public sealed record ExpressionOption(byte RowId, string Name, uint IconId = 0);
 public sealed record BannerBgOption(ushort RowId, string Name, uint ImageIconId);
 public sealed record RegionBgOption(ushort RowId, string Name, string TexPath);
 public sealed record CharaCardBgOption(ushort RowId, string Name, uint ImageIconId);
+public sealed record DutyBgOption(uint RowId, string Name, uint ImageIconId, byte ContentTypeId, byte Level);
+public sealed record SightseeingBgOption(uint RowId, string Name, string ZoneName, uint ImageIconId);
 public sealed record JobExpInfo(int Level, int MaxLevel, bool CanGainExp, int CurrentExp, int ExpToNext, uint RestedExp);
 
 /// <summary>Group of a job in the class overview (left = combat, right = crafters / gatherers).</summary>
@@ -269,6 +271,8 @@ public sealed class GameDataService
     private readonly ExcelSheet<LoadingImage>? _loadingImages;
     private readonly ExcelSheet<TerritoryType>? _territories;
     private readonly ExcelSheet<CharaCardBase>? _charaCardBases;
+    private readonly ExcelSheet<ContentFinderCondition>? _contentFinderConditions;
+    private readonly ExcelSheet<Adventure>? _adventures;
     private readonly ExcelSheet<ParamGrow>? _paramGrow;
     private readonly ExcelSheet<Lumina.Excel.Sheets.Action>? _actions;
     private readonly ExcelSheet<Emote>? _emotes;
@@ -282,6 +286,8 @@ public sealed class GameDataService
     public List<BannerBgOption> BannerBackgrounds { get; } = new();
     public List<RegionBgOption> RegionBackgrounds { get; } = new();
     public List<CharaCardBgOption> CharaCardBackgrounds { get; } = new();
+    public List<DutyBgOption> DutyBackgrounds { get; } = new();
+    public List<SightseeingBgOption> SightseeingBackgrounds { get; } = new();
     public List<EmoteTimelineOption> EmoteTimelines { get; } = new();
     public List<FacialEmoteOption> FacialEmotes { get; } = new();
     private readonly Dictionary<ushort, uint> _emoteIdByTimeline = new();
@@ -335,6 +341,8 @@ public sealed class GameDataService
         _loadingImages = _dataManager.GetExcelSheet<LoadingImage>();
         _territories = _dataManager.GetExcelSheet<TerritoryType>();
         _charaCardBases = _dataManager.GetExcelSheet<CharaCardBase>();
+        _contentFinderConditions = _dataManager.GetExcelSheet<ContentFinderCondition>();
+        _adventures = _dataManager.GetExcelSheet<Adventure>();
         _paramGrow = _dataManager.GetExcelSheet<ParamGrow>();
         _actions = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.Action>();
         _emotes = _dataManager.GetExcelSheet<Emote>();
@@ -468,6 +476,52 @@ public sealed class GameDataService
                 if (string.IsNullOrWhiteSpace(name))
                     name = Loc.T("Placa #{0}", row.RowId);
                 CharaCardBackgrounds.Add(new CharaCardBgOption((ushort)row.RowId, name, (uint)row.Image));
+            }
+        }
+
+        if (_contentFinderConditions != null)
+        {
+            var seenDutyImgs = new HashSet<uint>();
+            foreach (var row in _contentFinderConditions)
+            {
+                if (row.RowId == 0 || row.Image == 0) continue;
+                var name = row.Name.ExtractText().Trim();
+                if (string.IsNullOrWhiteSpace(name) || name.Contains('●')) continue;
+                var ctName = row.ContentType.ValueNullable?.Name.ExtractText() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(ctName) || ctName.Contains('●')) continue;
+                if (!seenDutyImgs.Add(row.Image)) continue;
+
+                // Many ARR/HW duty names start with lowercase "the " in game data; capitalize first letter for cards.
+                if (char.IsLower(name[0]))
+                    name = char.ToUpperInvariant(name[0]) + name[1..];
+
+                DutyBackgrounds.Add(new DutyBgOption(
+                    row.RowId,
+                    name,
+                    row.Image,
+                    (byte)Math.Min(row.ContentType.RowId, 255u),
+                    row.ClassJobLevelRequired));
+            }
+            // Show newest / highest-level expansion duties first
+            DutyBackgrounds.Sort((a, b) =>
+            {
+                var cmp = b.Level.CompareTo(a.Level);
+                return cmp != 0 ? cmp : b.RowId.CompareTo(a.RowId);
+            });
+        }
+
+        if (_adventures != null)
+        {
+            var seenVistaImgs = new HashSet<uint>();
+            foreach (var row in _adventures)
+            {
+                if (row.IconDiscovered <= 0) continue;
+                var iconId = (uint)row.IconDiscovered;
+                var name = row.Name.ExtractText().Trim();
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                if (!seenVistaImgs.Add(iconId)) continue;
+                var zone = row.PlaceName.ValueNullable?.Name.ExtractText().Trim() ?? string.Empty;
+                SightseeingBackgrounds.Add(new SightseeingBgOption(row.RowId, name, zone, iconId));
             }
         }
 

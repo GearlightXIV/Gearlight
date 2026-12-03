@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="images/icon.png" alt="Gearlight" width="72" />
+</p>
+
 # Gearlight
 
 A cinematic 3D character and armory viewer for **FINAL FANTASY XIV** (Dalamud plugin).
@@ -13,7 +17,7 @@ full-screen stage inspired by modern RPG showcases.
 ## Features
 
 - **3D stage**: your character in a portrait pose, emote or custom `.pose`, with drag-to-orbit camera, lighting
-  presets, region artwork backdrops and native supersampling (no jagged edges). Live HP/MP bars on top.
+  presets, region / duty / Sightseeing Log backdrops and native supersampling (no jagged edges). Live HP/MP bars on top.
 - **Photo**: one click saves a high-resolution PNG of the character without the UI (`Pictures/Gearlight`).
 - **Saved scenes, scene lock & undo**: save pose, paused frame, expression, camera, light and background per job; lock a
   job's composition with the bottom-bar padlock so camera/pose/gaze can't change by accident; Ctrl+Z undoes stage changes.

@@ -718,5 +718,11 @@
   "HEALERS": "SOIGNEURS",
   "MELEE": "MÊLÉE",
   "RANGED": "DISTANCE",
-  "CASTERS": "MAGIE"
+  "CASTERS": "MAGIE",
+  "Duties": "Missions",
+  "Vistas": "Vues",
+  "Dungeons": "Donjons",
+  "Trials": "Défis",
+  "Raids": "Raids",
+  "Outros": "Autres"
 }

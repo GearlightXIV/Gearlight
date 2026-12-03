@@ -82,7 +82,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private float _restoreEmoteRemaining;
     private int _customizePlusSyncTicks;
     private uint _backgroundJobId;
-    private (StageTheme, ushort, bool, ushort, ushort, string, int, int)? _backgroundJobKey;
+    private (StageTheme, ushort, bool, ushort, ushort, uint, uint, string, int, int)? _backgroundJobKey;
     private int _backgroundSaveCountdown;
     private uint _stageJobId; // job whose stage state is currently loaded into the fields below     // > 0 while replaying an emote up to its saved paused frame
     private const float HibernateTimeoutSeconds = 15f * 60f;
@@ -3420,6 +3420,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 SelectedRegionBgId = bg.Region,
                 SelectedCharaCardBgId = bg.CharaCard,
                 SelectedBannerBgId = bg.Banner,
+                SelectedDutyBgId = bg.Duty,
+                SelectedSightseeingBgId = bg.Sightseeing,
                 BackgroundPanX = Math.Clamp(bg.PanX, -1f, 1f),
                 BackgroundBrightness = bg.Brightness.HasValue ? Math.Clamp(bg.Brightness.Value, 0.25f, 1.35f) : _config.BackgroundBrightness,
                 BackgroundBlurRadius = bg.Blur.HasValue ? Math.Clamp(bg.Blur.Value, 0, 18) : _config.BackgroundBlurRadius,

@@ -11,6 +11,8 @@ public class JobBackgroundChoice
     public bool FollowCurrentZone { get; set; }
     public ushort CharaCardId { get; set; }
     public ushort BannerBgId { get; set; }
+    public uint DutyId { get; set; }
+    public uint SightseeingId { get; set; }
     public string CustomPath { get; set; } = string.Empty;
     public float PanX { get; set; }
     /// <summary>Stage particles for this job (null = never picked: the classic stardust).</summary>
@@ -24,6 +26,8 @@ public class JobBackgroundChoice
         FollowCurrentZone = c.FollowCurrentZoneBg,
         CharaCardId = c.SelectedCharaCardBgId,
         BannerBgId = c.SelectedBannerBgId,
+        DutyId = c.SelectedDutyBgId,
+        SightseeingId = c.SelectedSightseeingBgId,
         CustomPath = c.CustomBackgroundPath ?? string.Empty,
         PanX = c.BackgroundPanX,
     };
@@ -35,13 +39,15 @@ public class JobBackgroundChoice
         c.FollowCurrentZoneBg = FollowCurrentZone;
         c.SelectedCharaCardBgId = CharaCardId;
         c.SelectedBannerBgId = BannerBgId;
+        c.SelectedDutyBgId = DutyId;
+        c.SelectedSightseeingBgId = SightseeingId;
         c.CustomBackgroundPath = CustomPath;
         c.BackgroundPanX = PanX;
         c.SetParticles(Particles ?? ParticleStyle.Stardust);
     }
 
-    public (StageTheme, ushort, bool, ushort, ushort, string, int, int) Key
-        => (Theme, RegionId, FollowCurrentZone, CharaCardId, BannerBgId, CustomPath, (int)MathF.Round(PanX * 100f), (int)(Particles ?? ParticleStyle.Stardust));
+    public (StageTheme, ushort, bool, ushort, ushort, uint, uint, string, int, int) Key
+        => (Theme, RegionId, FollowCurrentZone, CharaCardId, BannerBgId, DutyId, SightseeingId, CustomPath, (int)MathF.Round(PanX * 100f), (int)(Particles ?? ParticleStyle.Stardust));
 }
 
 /// <summary>

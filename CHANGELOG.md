@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.34
+
+- Backgrounds:
+  - New **Duties** tab in the background gallery with over 500 dungeon, trial, raid, ultimate, deep dungeon and PvP artworks from the game, with search and category filters.
+  - New **Vistas** tab with 340 Sightseeing Log landscapes from across the game (search by vista or zone name).
+  - Horizontal pan slider now works on Duties and Vistas as well as Regions, and both sync with Showcase.
+- Updated plugin icon.
+
 ## 0.1.33
 
 - Try On:

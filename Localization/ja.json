@@ -718,5 +718,11 @@
   "HEALERS": "ヒーラー",
   "MELEE": "メレー",
   "RANGED": "レンジ",
-  "CASTERS": "キャスター"
+  "CASTERS": "キャスター",
+  "Duties": "コンテンツ",
+  "Vistas": "探検手帳",
+  "Dungeons": "ダンジョン",
+  "Trials": "討伐・討滅戦",
+  "Raids": "レイド",
+  "Outros": "その他"
 }

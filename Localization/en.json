@@ -718,5 +718,11 @@
   "HEALERS": "HEALERS",
   "MELEE": "MELEE",
   "RANGED": "RANGED",
-  "CASTERS": "CASTERS"
+  "CASTERS": "CASTERS",
+  "Duties": "Duties",
+  "Vistas": "Vistas",
+  "Dungeons": "Dungeons",
+  "Trials": "Trials",
+  "Raids": "Raids",
+  "Outros": "Other"
 }

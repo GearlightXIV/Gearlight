@@ -55,6 +55,8 @@ public sealed class ShowcaseBackground
     [JsonProperty("region", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort Region { get; set; }
     [JsonProperty("card", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort CharaCard { get; set; }
     [JsonProperty("banner", DefaultValueHandling = DefaultValueHandling.Ignore)] public ushort Banner { get; set; }
+    [JsonProperty("duty", DefaultValueHandling = DefaultValueHandling.Ignore)] public uint Duty { get; set; }
+    [JsonProperty("vista", DefaultValueHandling = DefaultValueHandling.Ignore)] public uint Sightseeing { get; set; }
     [JsonProperty("panX", DefaultValueHandling = DefaultValueHandling.Ignore)] public float PanX { get; set; }
     [JsonProperty("bright", NullValueHandling = NullValueHandling.Ignore)] public float? Brightness { get; set; }
     [JsonProperty("blur", NullValueHandling = NullValueHandling.Ignore)] public int? Blur { get; set; }

@@ -14,9 +14,10 @@ namespace Gearlight.Windows;
 /// </summary>
 public sealed partial class ArmoryWindow
 {
-    private enum BgCategory { Regions, Plates, Portraits, Gradients, Custom, Particles }
+    private enum BgCategory { Regions, Duties, Sightseeing, Plates, Portraits, Gradients, Custom, Particles }
 
     private BgCategory _bgCategory = BgCategory.Regions;
+    private int _dutyBgFilter; // 0 = All, 1 = Dungeons, 2 = Trials, 3 = Raids, 4 = Other
     private bool _bgCategorySynced;
 
     private static readonly (StageTheme Theme, string Name, Vector3 Top, Vector3 Mid, Vector3 Glow)[] GradientThemes =
@@ -31,10 +32,24 @@ public sealed partial class ArmoryWindow
     private static BgCategory CategoryOf(StageTheme t) => t switch
     {
         StageTheme.FfxivRegion => BgCategory.Regions,
+        StageTheme.FfxivDuty => BgCategory.Duties,
+        StageTheme.FfxivSightseeing => BgCategory.Sightseeing,
         StageTheme.FfxivCharaCard => BgCategory.Plates,
         StageTheme.InGameBannerBg => BgCategory.Portraits,
         StageTheme.CustomImage => BgCategory.Custom,
         _ => BgCategory.Gradients,
+    };
+
+    private static bool SupportsHorizontalPan(StageTheme t)
+        => t is StageTheme.FfxivRegion or StageTheme.FfxivDuty or StageTheme.FfxivSightseeing;
+
+    private bool MatchesDutyFilter(Gearlight.Services.DutyBgOption d) => _dutyBgFilter switch
+    {
+        1 => d.ContentTypeId is 2 or 21 or 30,          // Dungeons, Deep Dungeons, V&C Dungeons
+        2 => d.ContentTypeId == 4,                       // Trials
+        3 => d.ContentTypeId is 5 or 28 or 37,           // Raids, Alliance Raids, Ultimates, Chaotic
+        4 => d.ContentTypeId is not (2 or 4 or 5 or 21 or 28 or 30 or 37), // PvP, Gold Saucer, Field Ops, etc.
+        _ => true,
     };
 
     private void DrawBackgroundGallery(float dScale)
@@ -53,7 +68,7 @@ public sealed partial class ArmoryWindow
         var btnH = MathF.Round(ImGui.GetFrameHeight());
         var randW = MathF.Round(78f * dScale);
 
-        if (_bgCategory is BgCategory.Regions or BgCategory.Plates or BgCategory.Portraits)
+        if (_bgCategory is BgCategory.Regions or BgCategory.Duties or BgCategory.Sightseeing or BgCategory.Plates or BgCategory.Portraits)
         {
             ImGui.SetNextItemWidth(-(randW + gap));
             ImGui.InputTextWithHint("##BgGallerySearch", Loc.T("Buscar fundo..."), ref _bgSearch, 48);
@@ -68,10 +83,15 @@ public sealed partial class ArmoryWindow
             if (ImGui.Checkbox(Loc.T("Seguir mapa onde estou agora"), ref followZone))
                 ApplyBackground(() => { _config.Theme = StageTheme.FfxivRegion; _config.FollowCurrentZoneBg = followZone; });
         }
+        else if (_bgCategory == BgCategory.Duties)
+        {
+            string[] dutyFilters = [Loc.T("Todos"), Loc.T("Dungeons"), Loc.T("Trials"), Loc.T("Raids"), Loc.T("Outros")];
+            DrawUnderlineTabs("dutyFilter", dutyFilters, ref _dutyBgFilter, dScale);
+        }
 
         // Sliders + the per-job checkbox live under the grid; reserve their height so only the grid scrolls and the
         // footer always stays in view.
-        var sliderRows = (_bgCategory == BgCategory.Particles ? 1 : _config.Theme == StageTheme.FfxivRegion ? 3 : 2) + 1;
+        var sliderRows = (_bgCategory == BgCategory.Particles ? 1 : SupportsHorizontalPan(_config.Theme) ? 3 : 2) + 1;
         var footerH = sliderRows * (ImGui.GetFrameHeight() + ImGui.GetStyle().ItemSpacing.Y) + MathF.Round(6f * dScale);
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
@@ -80,6 +100,8 @@ public sealed partial class ArmoryWindow
             switch (_bgCategory)
             {
                 case BgCategory.Regions: DrawRegionCards(dScale); break;
+                case BgCategory.Duties: DrawDutyCards(dScale); break;
+                case BgCategory.Sightseeing: DrawSightseeingCards(dScale); break;
                 case BgCategory.Plates: DrawIconCards(_gameData.CharaCardBackgrounds.Select(c => (c.RowId, c.Name, c.ImageIconId)), StageTheme.FfxivCharaCard, dScale); break;
                 case BgCategory.Portraits: DrawIconCards(_gameData.BannerBackgrounds.Select(b => (b.RowId, b.Name, b.ImageIconId)), StageTheme.InGameBannerBg, dScale); break;
                 case BgCategory.Gradients: DrawGradientCards(dScale); break;
@@ -106,11 +128,18 @@ public sealed partial class ArmoryWindow
 
     private void DrawBgCategoryTabs(float dScale)
     {
-        string[] names = [Loc.T("Regiões"), Loc.T("Placas"), Loc.T("Retratos"), Loc.T("Gradientes"), Loc.T("Imagem"), Loc.T("Partículas")];
-        var idx = (int)_bgCategory;
-        if (DrawUnderlineTabs("bgTab", names, ref idx, dScale))
+        string[] row1 = [Loc.T("Regiões"), Loc.T("Duties"), Loc.T("Vistas"), Loc.T("Placas")];
+        string[] row2 = [Loc.T("Retratos"), Loc.T("Gradientes"), Loc.T("Imagem"), Loc.T("Partículas")];
+        var idx1 = (int)_bgCategory < 4 ? (int)_bgCategory : -1;
+        if (DrawUnderlineTabs("bgTab1", row1, ref idx1, dScale) && idx1 >= 0)
         {
-            _bgCategory = (BgCategory)idx;
+            _bgCategory = (BgCategory)idx1;
+            _bgSearch = string.Empty;
+        }
+        var idx2 = (int)_bgCategory >= 4 ? (int)_bgCategory - 4 : -1;
+        if (DrawUnderlineTabs("bgTab2", row2, ref idx2, dScale) && idx2 >= 0)
+        {
+            _bgCategory = (BgCategory)(idx2 + 4);
             _bgSearch = string.Empty;
         }
     }
@@ -169,6 +198,18 @@ public sealed partial class ArmoryWindow
                 var reg = _gameData.RegionBackgrounds[Random.Shared.Next(_gameData.RegionBackgrounds.Count)];
                 ApplyBackground(() => { _config.Theme = StageTheme.FfxivRegion; _config.FollowCurrentZoneBg = false; _config.SelectedRegionBgId = reg.RowId; });
                 break;
+            case BgCategory.Duties:
+                var dutyPool = _gameData.DutyBackgrounds.Where(MatchesDutyFilter).ToList();
+                if (dutyPool.Count > 0)
+                {
+                    var duty = dutyPool[Random.Shared.Next(dutyPool.Count)];
+                    ApplyBackground(() => { _config.Theme = StageTheme.FfxivDuty; _config.SelectedDutyBgId = duty.RowId; });
+                }
+                break;
+            case BgCategory.Sightseeing when _gameData.SightseeingBackgrounds.Count > 0:
+                var vista = _gameData.SightseeingBackgrounds[Random.Shared.Next(_gameData.SightseeingBackgrounds.Count)];
+                ApplyBackground(() => { _config.Theme = StageTheme.FfxivSightseeing; _config.SelectedSightseeingBgId = vista.RowId; });
+                break;
             case BgCategory.Plates when _gameData.CharaCardBackgrounds.Count > 0:
                 var card = _gameData.CharaCardBackgrounds[Random.Shared.Next(_gameData.CharaCardBackgrounds.Count)];
                 ApplyBackground(() => { _config.Theme = StageTheme.FfxivCharaCard; _config.SelectedCharaCardBgId = card.RowId; });
@@ -183,7 +224,7 @@ public sealed partial class ArmoryWindow
     // ---------- grid ----------
 
     /// <summary>Lays out cards in a 2-column grid; returns true when the card was clicked.</summary>
-    private bool DrawGalleryCard(string id, string label, bool selected, float aspect, Action<ImDrawListPtr, Vector2, Vector2> drawThumb, float dScale)
+    private bool DrawGalleryCard(string id, string label, bool selected, float aspect, Action<ImDrawListPtr, Vector2, Vector2> drawThumb, float dScale, string? tooltip = null)
     {
         var gap = MathF.Round(6f * dScale);
         var colW = MathF.Floor((ImGui.GetContentRegionAvail().X - gap) * 0.5f);
@@ -220,7 +261,7 @@ public sealed partial class ArmoryWindow
             }
         }
 
-        if (hov) ImGui.SetTooltip(label);
+        if (hov) ImGui.SetTooltip(tooltip ?? label);
 
         // 2-column flow
         _galleryColumn ^= 1;
@@ -285,6 +326,53 @@ public sealed partial class ArmoryWindow
             {
                 var id = reg.RowId;
                 ApplyBackground(() => { _config.Theme = StageTheme.FfxivRegion; _config.FollowCurrentZoneBg = false; _config.SelectedRegionBgId = id; });
+            }
+        }
+        EndGrid();
+    }
+
+    private void DrawDutyCards(float dScale)
+    {
+        var activeId = _config.Theme == StageTheme.FfxivDuty ? _config.SelectedDutyBgId : 0u;
+
+        BeginGrid();
+        foreach (var duty in _gameData.DutyBackgrounds)
+        {
+            if (!MatchesDutyFilter(duty) || !MatchesBgSearch(duty.Name)) continue;
+            var iconId = duty.ImageIconId;
+            if (DrawGalleryCard($"##bgduty_{duty.RowId}", duty.Name, duty.RowId == activeId, 2.2f, (dl, a, b) =>
+                {
+                    var wrap = _textureProvider.TryGetIcon(iconId, false, true);
+                    if (wrap != null) DrawCoverImage(dl, wrap, a, b, 6f);
+                    else DrawLoadingShimmer(dl, a, b);
+                }, dScale))
+            {
+                var id = duty.RowId;
+                ApplyBackground(() => { _config.Theme = StageTheme.FfxivDuty; _config.SelectedDutyBgId = id; });
+            }
+        }
+        EndGrid();
+    }
+
+    private void DrawSightseeingCards(float dScale)
+    {
+        var activeId = _config.Theme == StageTheme.FfxivSightseeing ? _config.SelectedSightseeingBgId : 0u;
+
+        BeginGrid();
+        foreach (var vista in _gameData.SightseeingBackgrounds)
+        {
+            if (!MatchesBgSearch(vista.Name) && !MatchesBgSearch(vista.ZoneName)) continue;
+            var iconId = vista.ImageIconId;
+            var tip = string.IsNullOrWhiteSpace(vista.ZoneName) ? vista.Name : $"{vista.Name} — {vista.ZoneName}";
+            if (DrawGalleryCard($"##bgvista_{vista.RowId}", vista.Name, vista.RowId == activeId, 16f / 10f, (dl, a, b) =>
+                {
+                    var wrap = _textureProvider.TryGetIcon(iconId, false, true);
+                    if (wrap != null) DrawCoverImage(dl, wrap, a, b, 6f);
+                    else DrawLoadingShimmer(dl, a, b);
+                }, dScale, tip))
+            {
+                var id = vista.RowId;
+                ApplyBackground(() => { _config.Theme = StageTheme.FfxivSightseeing; _config.SelectedSightseeingBgId = id; });
             }
         }
         EndGrid();
@@ -463,7 +551,7 @@ public sealed partial class ArmoryWindow
 
     private void DrawBackgroundSliders()
     {
-        if (_config.Theme == StageTheme.FfxivRegion)
+        if (SupportsHorizontalPan(_config.Theme))
         {
             var panPct = _config.BackgroundPanX * 100f;
             ImGui.SetNextItemWidth(-1);
