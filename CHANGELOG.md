@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.35
+
+- Showcase (Examine):
+  - Switched Showcase framing in Examine to match the owner's perspective camera (FoV, distance, pitch and zoom), so proportions, hats/crowns and held weapons match what the owner sees while restoring Examine's native camera when closing.
+  - Mirrored Gaze (head and eyes) directly onto the examined skeleton, matching whether the pose turns only the eyes or both head and eyes.
+  - Mirrored synced Customize+ bone scales from the nearby world player onto the Examine actor.
+- Try On:
+  - Entering Try On (including via "Copy glamour" from Examine) now resets Gaze to neutral while standing straight, and restores your saved Gaze on exit.
+  - Fixed an issue where using "Copy glamour" from Examine and then switching to another menu could reset your job's saved paused pose or emote frame.
+
 ## 0.1.34
 
 - Backgrounds:

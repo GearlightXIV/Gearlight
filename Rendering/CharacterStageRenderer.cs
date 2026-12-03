@@ -788,7 +788,6 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectOrigPos = null;
         _gameInspectLensLogged = false;
         _gameInspectOrthoBase = 0f;
-        _gameInspectOrthoM22Base = 0f;
         _gameInspectNativeLookY = null;
         _gameInspectRedrawPending = !selfPreview; // each examined player: let Penumbra resolve them again once they show
         _inspectTargetEntityId = inspect.EntityId;
@@ -1272,6 +1271,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _charaView->SetExpression(_expressionId);
             }
 
+            if (!InspectMode && _tryOnStanding && !_holdIsTryOn && _gazeMode != 0)
+            {
+                _gazeMode = 0;
+                _gazeManual = Vector2.Zero;
+                _gazeHead = true;
+                _charaView->ResetEyeDirection();
+                _charaView->ResetHeadDirection();
+            }
+
             _charaView->ToggleAnimationPlayback(!InspectMode && _tryOnStanding ? false : _isPaused);
 
             if (!InspectMode && !_tryOnStanding && _activeClassJobId > 0
@@ -1500,6 +1508,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             SetPose(scene.PoseId, saveAsPreferred: true);
             if (scene.State.Paused)
             {
+                _isPaused = true;
+                _config.PauseAnimation = true;
+                _currentAnimTime = scene.State.PoseTime;
                 if (scene.State.PoseTime > 0.01f) SetPoseTime(scene.State.PoseTime);
                 else SetPaused(true);
             }
@@ -1510,6 +1521,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             ApplyCameraSnapshot(cam);
             _userCamera = cam;
         }
+        SetGaze(scene.State.GazeMode, new Vector2(scene.State.GazeX, scene.State.GazeY), scene.State.GazeHead);
         if (_activeClassJobId != 0) StoreJobStage(_activeClassJobId);
     }
 
@@ -1699,11 +1711,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void Zoom(float deltaDistance)
     {
-        // Examining through the game's window: the wheel zooms the examined character only (our own stage camera,
-        // which may already be at its limit, stays as it was)
-        if (InspectMode && _gameInspectReady)
+        // Examining through the game's window in orthographic mode (no showcase perspective camera):
+        // the wheel zooms Examine's OrthoHeight directly. In Showcase perspective mode, let the wheel drive
+        // _cameraZoom + _orbitDistance natively so Examine matches CharaViewPortrait 1:1.
+        if (InspectMode && _gameInspectReady && !_inspectShowcaseHasCamera)
         {
-            _showcaseSyncOrthoZoomTicks = 0; // user took manual control of zoom
             _gameInspectZoom = Math.Clamp(_gameInspectZoom * MathF.Exp(-deltaDistance * 1.2f), 0.45f, 4.0f);
             return;
         }
@@ -2329,7 +2341,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var job = _activeClassJobId;
         if (job == 0) return null;
         if (persist) StoreJobStage(job);
-        var st = persist && !_tryOnStanding && _config.StageByJob.TryGetValue(job, out var stored)
+        // When persist=true during _tryOnStanding (e.g. Examine -> Copy Glamour sets TryOnStanding before
+        // EnterTryOnMode calls CaptureScene), StoreJobStage above is a no-op so _config.StageByJob still holds the
+        // job's real saved scene (including paused emote/pose time). Always read that instead of the temporary Standing 1 state!
+        var st = persist && _config.StageByJob.TryGetValue(job, out var stored)
             ? stored
             : BuildJobStageState(job);
         var poseId = _config.PreferredPoseByJob.TryGetValue(job, out var prefPose) && prefPose > 0
@@ -3128,7 +3143,6 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private DateTime _inspectLoadedUtc;
     private int _gameInspectLookFrames;
     private float _gameInspectOrthoBase;
-    private float _gameInspectOrthoM22Base;
     private float _gameInspectZoom = 1f;
     /// <summary>Height the game's Examine camera looked at (its own full-body framing) and our target height then.</summary>
     private float? _gameInspectNativeLookY;
@@ -3202,19 +3216,29 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectOrigPos = null;
         _gameInspectLensLogged = false;
         _gameInspectOrthoBase = 0f;
-        _gameInspectOrthoM22Base = 0f;
         _gameInspectNativeLookY = null;
-        if (_showcaseChEmoteTriggered)
+        var agent = AgentInspect.Instance();
+        if (agent != null && agent->AgentInterface.IsAgentActive())
         {
-            var agent = AgentInspect.Instance();
-            if (agent != null && agent->AgentInterface.IsAgentActive())
+            var cv = (CharaView*)&agent->CharaView;
+            var ch = cv->State >= 6 ? cv->GetCharacter() : null;
+            if (ch != null && _showcaseChEmoteTriggered) ch->Timeline.BaseOverride = 0;
+            if (_gameInspectPerspActive && cv->Camera != null && cv->Camera->RenderCamera != null)
             {
-                var cv = (CharaView*)&agent->CharaView;
-                var ch = cv->State >= 6 ? cv->GetCharacter() : null;
-                if (ch != null) ch->Timeline.BaseOverride = 0;
+                var rc = cv->Camera->RenderCamera;
+                rc->IsOrtho = _gameInspectOrigOrtho;
+                if (_gameInspectOrigFov > 0.01f) rc->FoV = _gameInspectOrigFov;
+                if (_gameInspectOrigNear > 0f) rc->NearPlane = _gameInspectOrigNear;
+                if (_gameInspectOrigFar > 0f) rc->FarPlane = _gameInspectOrigFar;
+                if (_gameInspectOrthoBase > 0.01f) rc->OrthoHeight = _gameInspectOrthoBase;
             }
         }
-        _showcaseSyncOrthoZoomTicks = 0;
+        _gameInspectPerspActive = false;
+        _gameInspectPerspLogged = false;
+        _gameInspectOrigSaved = false;
+        _customPose.SetMirrorGaze(false, false, Vector2.Zero);
+        _customPose.SetMirrorScaleSource(null);
+        _showcaseCameraSnap = null;
         _inspectShowcaseHasCamera = false;
         _showcaseLoadedProp = default;
         _showcaseChEmoteTriggered = false;
@@ -3225,8 +3249,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _showcasePaused;
     private float _showcaseTime;
     private int _showcaseSeekTick;
-    private int _showcaseSyncOrthoZoomTicks;   // wait a few frames after SetCameraZoom so ourRc->ProjectionMatrix.M22 settles before matching ortho M22
-    private bool _inspectShowcaseHasCamera;    // showcase provided explicit camera framing: use owner's exact PanY above feet (no nativeLookY offset)
+    private StageSceneSnapshot? _showcaseCameraSnap;
+    private bool _gameInspectOrigSaved;
+    private bool _gameInspectOrigOrtho = true;
+    private float _gameInspectOrigFov;
+    private float _gameInspectOrigNear;
+    private float _gameInspectOrigFar;
+    private bool _gameInspectPerspActive;
+    private bool _gameInspectPerspLogged;
+    private bool _inspectShowcaseHasCamera;    // showcase provided explicit camera framing: use owner's exact perspective camera & PanY above feet
     private WeaponModelId _showcaseLoadedProp; // emote prop (WeaponSlot 2, e.g. /tea cup) loaded onto the game's Examine actor
     private bool _showcaseChEmoteTriggered;    // true once we played the emote/timeline on the Examine actor so it spawns props natively
     private LightingPreset? _showcaseLighting;
@@ -3366,7 +3397,27 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         ApplyWeaponVisibilityToCharacter(ch, drawn: !_inspectWeaponHidden);
         ApplyInspectWeaponAndGear(animateDraw: true); // syncs drawn/sheathed state on the game's Examine CharaView
 
-        // Gaze
+        // Camera & Zoom FIRST (so camera-gaze Mode == 1 below immediately uses the Showcase camera angles!)
+        _showcaseCameraSnap = null;
+        _inspectShowcaseHasCamera = false;
+        _gameInspectPerspLogged = false;
+        if (job.Camera is { } cam && cam.DistRatio > 0.05f)
+        {
+            var snap = new StageSceneSnapshot
+            {
+                OrbitYaw = WrapAngle(cam.Yaw),
+                OrbitPitch = Math.Clamp(cam.Pitch, -0.78f, 0.88f),
+                OrbitDistanceRatio = Math.Clamp(cam.DistRatio, 0.45f, 3.2f),
+                CameraZoom = Math.Clamp(cam.Zoom, 0f, 195f),
+                PanX = Math.Clamp(cam.PanX, -1.2f, 1.2f),
+                PanYRatio = Math.Clamp(cam.PanYRatio, 0.05f, 1.35f),
+            };
+            _showcaseCameraSnap = snap;
+            ApplyCameraSnapshot(snap);
+            _inspectShowcaseHasCamera = true;
+        }
+
+        // Gaze (after Camera so Mode == 1 aims at the Showcase camera immediately)
         if (job.Gaze is { } gz && gz.Mode != 0)
         {
             _gazeMode = Math.Clamp(gz.Mode, 0, 2);
@@ -3386,29 +3437,6 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             ? (LightingPreset)l
             : null;
         ApplyLighting();
-
-        // Camera & Zoom (perspective on _charaView + exact clip-space M22-matched orthographic zoom & pan on Examine CharaView)
-        _showcaseSyncOrthoZoomTicks = 0;
-        _inspectShowcaseHasCamera = false;
-        if (job.Camera is { } cam && cam.DistRatio > 0.05f)
-        {
-            var snap = new StageSceneSnapshot
-            {
-                OrbitYaw = WrapAngle(cam.Yaw),
-                OrbitPitch = Math.Clamp(cam.Pitch, -0.78f, 0.88f),
-                OrbitDistanceRatio = Math.Clamp(cam.DistRatio, 0.45f, 3.2f),
-                CameraZoom = Math.Clamp(cam.Zoom, 0f, 195f),
-                PanX = Math.Clamp(cam.PanX, -1.2f, 1.2f),
-                PanYRatio = Math.Clamp(cam.PanYRatio, 0.05f, 1.35f),
-            };
-            ApplyCameraSnapshot(snap);
-            // Rough initial estimate; UpdateGameInspectView calibrates exact M22_ortho == M22_persp / dist after 4 frames!
-            var distFactor = 1.44f / snap.OrbitDistanceRatio;
-            var fovFactor = MathF.Exp((snap.CameraZoom - 96f) * 0.0052f);
-            _gameInspectZoom = Math.Clamp(distFactor * fovFactor * 1.45f, 0.45f, 4.0f);
-            _showcaseSyncOrthoZoomTicks = 4;
-            _inspectShowcaseHasCamera = true;
-        }
 
         // Background & Particles (FollowCurrentZoneBg MUST be false so viewer's current zone doesn't override owner's region!)
         if (job.Background is { } bg && Enum.IsDefined(typeof(StageTheme), bg.Theme) && (StageTheme)bg.Theme != StageTheme.CustomImage)
@@ -3452,11 +3480,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 if (ch != null) ch->Timeline.BaseOverride = 0;
             }
         }
-        _showcaseSyncOrthoZoomTicks = 0;
+        _showcaseCameraSnap = null;
         _inspectShowcaseHasCamera = false;
+        _gameInspectPerspLogged = false;
         _showcaseLoadedProp = default;
         _showcaseChEmoteTriggered = false;
         _showcaseLighting = null;
+        _customPose.SetMirrorGaze(false, false, Vector2.Zero);
+        _customPose.SetMirrorScaleSource(null);
         _customPose.SetMirror(null, null);
         var hadBg = _showcaseBgConfig != null;
         _showcaseBgConfig = null;
@@ -3570,6 +3601,49 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 AsCharacterBase(ownOhDraw), AsCharacterBase(chOhDraw),
                 AsCharacterBase(ownPropDraw), AsCharacterBase(chPropDraw));
 
+            // Mirror Customize+ bone scales from the live world player (synced via Lightless/Mare) onto the Examine actor.
+            CharacterBase* worldBody = null;
+            if (_inspectTargetEntityId != 0)
+            {
+                var worldObj = _objectTable.SearchByEntityId(_inspectTargetEntityId);
+                if (worldObj != null && worldObj.Address != nint.Zero)
+                    worldBody = AsCharacterBase(((Character*)worldObj.Address)->GameObject.DrawObject);
+            }
+            _customPose.SetMirrorScaleSource(worldBody);
+
+            // Apply Showcase Gaze directly onto ch's Havok bones (j_kubi, j_kao, j_f_eye_l/r) inside CopyLivePose:
+            // AgentInspect's base CharaView never ticks portrait LookAtController/LookAtIkUpdater.
+            // Mirror head turning ONLY when own's CharaViewPortrait actually enabled its head LookAt group ("base"):
+            // on paused poses like Victory, FFXIV itself keeps "base" off and only turns the eyes!
+            if (_gazeMode != 0)
+            {
+                var ownHeadEnabled = false;
+                var ownBodyG = AsCharacterBase(own->GameObject.DrawObject);
+                if (_gazeHead && ownBodyG != null && ownBodyG->Skeleton != null && ownBodyG->Skeleton->LookAtIkModule != null)
+                {
+                    var ownIk = ownBodyG->Skeleton->LookAtIkModule;
+                    for (var g = 0; g < (int)ownIk->GroupCount; g++)
+                    {
+                        var jn = (ownIk->Groups != null && ownIk->Groups[g] != null && ownIk->PartialSkeletonCount > 0)
+                            ? ownIk->Groups[g][0].GroupIdString
+                            : string.Empty;
+                        if ((jn.Equals("base", StringComparison.OrdinalIgnoreCase)
+                             || jn.Contains("head", StringComparison.OrdinalIgnoreCase)
+                             || jn.Contains("neck", StringComparison.OrdinalIgnoreCase))
+                            && ownBodyG->IsLookAtEnabled(g))
+                        {
+                            ownHeadEnabled = true;
+                            break;
+                        }
+                    }
+                }
+                _customPose.SetMirrorGaze(true, _gazeHead && ownHeadEnabled, CurrentGazeDirection());
+            }
+            else
+            {
+                _customPose.SetMirrorGaze(false, false, Vector2.Zero);
+            }
+
             // a paused banner showcase holds its exact frame: seek back whenever the frame drifts
             if (_showcasePaused && _inspectShowcasePose != 0 && _showcaseTime > 0.01f && _charaView != null && ++_showcaseSeekTick % 10 == 0
                 && MathF.Abs(_charaView->GetAnimationTime() - _showcaseTime) > 0.05f)
@@ -3578,7 +3652,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _charaView->ToggleAnimationPlayback(true);
             }
         }
-        else _customPose.SetMirror(null, null);
+        else
+        {
+            _customPose.SetMirrorGaze(false, false, Vector2.Zero);
+            _customPose.SetMirrorScaleSource(null);
+            _customPose.SetMirror(null, null);
+        }
         if (ch == null || own == null || !_cameraCalibrated || cv->Camera == null)
         {
             _gameInspectReady = false;
@@ -3613,8 +3692,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             }
         }
 
-        // neutral and still: let the idle settle a moment, then stop the animation
-        if (++_gameInspectFrames > 20) ch->Timeline.OverallSpeed = 0f;
+        // neutral and still: let the idle settle a moment, then stop the animation (for non-Showcase Examine only;
+        // during Showcase, CopyLivePose already mirrors every bone from own and freezing OverallSpeed stalls LookAt IK)
+        if (++_gameInspectFrames > 20)
+            ch->Timeline.OverallSpeed = _inspectShowcaseActive ? 1f : 0f;
 
         // same camera as our stage, moved/rotated from our actor onto theirs
         var (cam, target) = ComputeCameraVectors();
@@ -3632,42 +3713,56 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var rc = sceneCam->RenderCamera;
         var ourRc = _charaView->Camera != null ? _charaView->Camera->RenderCamera : null;
 
-        // Zoom: this window's camera is ORTHOGRAPHIC (moving the camera or the actor never changed the size, only the
-        // light; copying our perspective lens broke its lighting): zoom = its visible height, OrthoHeight / zoom.
+        // Showcase with explicit camera: switch Examine's RenderCamera to true perspective matching our CharaViewPortrait
+        // 1:1 (same FoV, Near/Far planes, distance, and pitch) so head/crown perspective, pickaxe/weapon foreshortening,
+        // and zoom match the owner's screen identically! Normal Examine (no Showcase camera) keeps native OrthoHeight.
+        var useShowcasePersp = _inspectShowcaseHasCamera && rc != null && ourRc != null && ourRc->FoV > 0.05f;
         if (rc != null)
         {
+            if (!_gameInspectOrigSaved)
+            {
+                _gameInspectOrigSaved = true;
+                _gameInspectOrigOrtho = rc->IsOrtho;
+                _gameInspectOrigFov = rc->FoV;
+                _gameInspectOrigNear = rc->NearPlane;
+                _gameInspectOrigFar = rc->FarPlane;
+            }
             if (!_gameInspectLensLogged)
             {
                 _gameInspectLensLogged = true;
                 _log.Information($"[Gearlight] Inspect: câmera do Examine ortho={rc->IsOrtho}, OrthoHeight={rc->OrthoHeight:F3}, FoV={rc->FoV:F3}, ZoomRatio={cv->ZoomRatio:F3}, chRot={ch->GameObject.Rotation:F2}, ownRot={own->GameObject.Rotation:F2}.");
             }
-            // orthographic: distance never changes the size, the visible height does -> real zoom, full resolution
-            if (rc->IsOrtho && rc->OrthoHeight > 0.01f)
+            if (rc->IsOrtho && rc->OrthoHeight > 0.01f && _gameInspectOrthoBase <= 0f)
+                _gameInspectOrthoBase = rc->OrthoHeight;
+            if (useShowcasePersp)
             {
-                if (_gameInspectOrthoBase <= 0f)
+                _gameInspectPerspActive = true;
+                rc->IsOrtho = false;
+                rc->FoV = ourRc->FoV;
+                rc->FoV_2 = ourRc->FoV_2;
+                rc->NearPlane = ourRc->NearPlane;
+                rc->FarPlane = ourRc->FarPlane;
+                rc->StandardZ = ourRc->StandardZ;
+                rc->FiniteFarPlane = ourRc->FiniteFarPlane;
+                rc->ProjectionMatrix = ourRc->ProjectionMatrix;
+                rc->ProjectionMatrix2 = ourRc->ProjectionMatrix2;
+                if (!_gameInspectPerspLogged && _gameInspectFrames >= 5)
                 {
-                    _gameInspectOrthoBase = rc->OrthoHeight;
-                    var curM22 = MathF.Abs(rc->ProjectionMatrix.M22);
-                    if (curM22 > 0.05f) _gameInspectOrthoM22Base = curM22;
+                    _gameInspectPerspLogged = true;
+                    _log.Information($"[Gearlight] Vitrine perspectiva no Examine: camZoom={_cameraZoom:F1}, FoV={rc->FoV:F3}, ourM22={MathF.Abs(ourRc->ProjectionMatrix.M22):F3}, ourM22_2={MathF.Abs(ourRc->ProjectionMatrix2.M22):F3}, dist={_orbitDistance:F2}(h={_charHeight:F2}), near={rc->NearPlane:F3}, far={rc->FarPlane:F1}.");
                 }
-                // Showcase zoom calibration: after SetCameraZoom settles on _charaView, match actual clip-space vertical
-                // scale directly (|M22_ortho| == |M22_persp| / dist) so character pixel height matches 1:1 with zero assumptions!
-                if (_showcaseSyncOrthoZoomTicks > 0 && --_showcaseSyncOrthoZoomTicks == 0 && ourRc != null && _gameInspectOrthoBase > 0.01f)
-                {
-                    var ourM22 = MathF.Abs(ourRc->ProjectionMatrix.M22);
-                    var orthoM22Base = _gameInspectOrthoM22Base > 0.05f ? _gameInspectOrthoM22Base : (2f / _gameInspectOrthoBase);
-                    if (ourM22 > 0.1f && _orbitDistance > 0.05f)
-                    {
-                        _gameInspectZoom = Math.Clamp(ourM22 / (_orbitDistance * orthoM22Base), 0.45f, 4.5f);
-                        _log.Information($"[Gearlight] Vitrine zoom ortho calibrado: ourM22={ourM22:F3}, dist={_orbitDistance:F2}, ourFoV={ourRc->FoV:F3}, orthoM22Base={orthoM22Base:F3} (OrthoBase={_gameInspectOrthoBase:F3}) -> zoom={_gameInspectZoom:F2}.");
-                    }
-                }
+            }
+            else if (rc->IsOrtho && rc->OrthoHeight > 0.01f)
+            {
                 rc->OrthoHeight = _gameInspectOrthoBase / _gameInspectZoom;
             }
         }
-        var nativeDist = Vector3.Distance(sceneCam->Position, sceneCam->LookAtVector);
-        if (nativeDist < 0.05f || nativeDist > 50f) nativeDist = 5f;
-        cam = target + Vector3.Normalize(cam - target) * nativeDist;
+        if (!useShowcasePersp)
+        {
+            var nativeDist = Vector3.Distance(sceneCam->Position, sceneCam->LookAtVector);
+            if (nativeDist < 0.05f || nativeDist > 50f) nativeDist = 5f;
+            cam = target + Vector3.Normalize(cam - target) * nativeDist;
+        }
         if (_gameInspectOrigPos is { } op && Vector3.DistanceSquared((Vector3)ch->GameObject.Position, op) > 1e-6f)
             ch->SetPosition(op.X, op.Y, op.Z); // undo the actor move of the previous attempt
 
@@ -3775,6 +3870,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 new Span<byte>(data, 0x80).Clear();
                 *(CustomizeData*)data = cust;
                 customizeOk = human->UpdateDrawData((Human.DrawData*)data, true);
+                var updatedH = EstimateCharacterHeight(ch, cust.Race);
+                if (MathF.Abs(updatedH - _charHeight) > 0.005f)
+                {
+                    _charHeight = updatedH;
+                    if (_inspectShowcaseHasCamera && _showcaseCameraSnap != null)
+                        ApplyCameraSnapshot(_showcaseCameraSnap);
+                }
             }
 
             for (var i = 0; i < 10; i++)
@@ -3801,7 +3903,28 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                     weapons++;
                 }
             }
-            _log.Information($"[Gearlight] Inspect: modelo recarregado ({weapons} arma(s) trocada(s), rosto/cabelo={customizeOk}, visual do mundo={(worldChara != null ? (sameBody ? "sim" : "corpo diferente") : "não, jogador longe")}).");
+            var worldScaleInfo = "";
+            if (worldModel != null && worldModel->Skeleton != null && worldModel->Skeleton->PartialSkeletonCount > 0
+                && worldModel->Skeleton->PartialSkeletons != null && worldModel->Skeleton->PartialSkeletons[0].HavokPoses.Length > 0)
+            {
+                var wp = worldModel->Skeleton->PartialSkeletons[0].GetHavokPose(0);
+                var wl = wp != null ? wp->GetSyncedPoseLocalSpace() : null;
+                if (wp != null && wp->Skeleton != null && wl != null && wl->Data != null)
+                {
+                    var parts = new List<string>();
+                    for (var b = 0; b < Math.Min(wp->Skeleton->Bones.Length, wl->Length); b++)
+                    {
+                        var bn = wp->Skeleton->Bones[b].Name.String;
+                        if (bn is "n_root" or "j_kosi" or "j_kao")
+                        {
+                            var sc = wl->Data[b].Scale;
+                            parts.Add($"{bn}=({sc.X:F2},{sc.Y:F2},{sc.Z:F2})");
+                        }
+                    }
+                    if (parts.Count > 0) worldScaleInfo = $", scales=[{string.Join(" ", parts)}]";
+                }
+            }
+            _log.Information($"[Gearlight] Inspect: modelo recarregado ({weapons} arma(s) trocada(s), rosto/cabelo={customizeOk}, custH={cust.Height}->h={_charHeight:F2}{worldScaleInfo}, visual do mundo={(worldChara != null ? (sameBody ? "sim" : "corpo diferente") : "não, jogador longe")}).");
         }
         catch (Exception ex)
         {

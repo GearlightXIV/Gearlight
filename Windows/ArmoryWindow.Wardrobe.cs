@@ -86,9 +86,10 @@ public sealed partial class ArmoryWindow
             _stageRenderer.SetPose(StandingPoseId, saveAsPreferred: false);
         // standing, but alive: a paused job scene would freeze it (the paused frame comes back on exit with the scene)
         if (_stageRenderer.IsPaused) _stageRenderer.SetPaused(false);
-        // and the default full-body framing (the job's zoom / pan / angle come back with its scene on exit)
+        // and the default full-body framing (the job's zoom / pan / angle / gaze come back with its scene on exit)
         _stageRenderer.ApplyCameraPreset(CameraPreset.HeroicFullBody);
         _stageRenderer.FaceFront(); // straight on: the preset's slight "heroic" angle isn't what you want to judge clothes
+        if (_stageRenderer.GazeMode != 0) _stageRenderer.SetGaze(0, Vector2.Zero, true);
     }
 
     private const ushort StandingPoseId = 1; // "Standing 1"
@@ -132,7 +133,7 @@ public sealed partial class ArmoryWindow
         _stageRenderer.SetTryOnStanding(false); // before the restore below (a rebuild must load the job's own pose)
         // Only the pose / pause / framing differ (our standing pose, or one picked in Try On): put them back live!
         // Instant with zero rebuild delay, and keeps emote hand props (e.g. Drink Tea's cup) intact.
-        if (stash != null && forceRestore
+        if (stash != null && forceRestore && _stageRenderer.IsReady
             && (!string.IsNullOrWhiteSpace(stash.CustomPosePath) || stash.EmoteTimelineId > 0 || stash.PoseId > 0)
             && current != null && UndoKeyBesidesPose(current) == UndoKeyBesidesPose(stash))
         {

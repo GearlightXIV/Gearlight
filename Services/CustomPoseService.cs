@@ -5,6 +5,8 @@ using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Render;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using FFXIVClientStructs.Havok.Animation.Rig;
+using FFXIVClientStructs.Havok.Common.Base.Container.Array;
+using FFXIVClientStructs.Havok.Common.Base.Math.QsTransform;
 using FFXIVClientStructs.Havok.Common.Base.Math.Quaternion;
 using FFXIVClientStructs.Havok.Common.Base.Math.Vector;
 using Newtonsoft.Json.Linq;
@@ -214,10 +216,17 @@ public sealed unsafe class CustomPoseService : IDisposable
             _mirrorMhSrc = null; _mirrorMhDst = null;
             _mirrorOhSrc = null; _mirrorOhDst = null;
             _mirrorPropSrc = null; _mirrorPropDst = null;
+            _mirrorScaleSrc = null;
+            _mirrorGazeEnabled = false;
+            _mirrorGazeHead = false;
+            _mirrorGazeDir = Vector2.Zero;
             _mirrorDiag = 0;
+            _mirrorGazeDiag = 0;
             _boneMaps.Clear();
             _centreBones.Clear();
             _mirrorTransBones.Clear();
+            _gazeBoneCache.Clear();
+            _faceEyeBoneCache.Clear();
         }
     }
 
@@ -247,6 +256,34 @@ public sealed unsafe class CustomPoseService : IDisposable
     private CharacterBase* _mirrorMhSrc, _mirrorMhDst;
     private CharacterBase* _mirrorOhSrc, _mirrorOhDst;
     private CharacterBase* _mirrorPropSrc, _mirrorPropDst;
+    private CharacterBase* _mirrorScaleSrc;
+    private bool _mirrorGazeEnabled;
+    private bool _mirrorGazeHead;
+    private Vector2 _mirrorGazeDir;
+    private int _mirrorGazeDiag;
+    private readonly Dictionary<(nint Skel, int Len), (int Kubi, int Kao, Quaternion KaoRefMs)> _gazeBoneCache = new();
+    private readonly Dictionary<(nint Skel, int Len), (int EyeL, int EyeR, string EyeNames)> _faceEyeBoneCache = new();
+
+    public void SetMirrorGaze(bool enabled, bool head, Vector2 gazeDir)
+    {
+        lock (_targetLock)
+        {
+            var changed = _mirrorGazeEnabled != enabled || _mirrorGazeHead != head
+                || Vector2.DistanceSquared(_mirrorGazeDir, gazeDir) > 1e-4f;
+            _mirrorGazeEnabled = enabled;
+            _mirrorGazeHead = head;
+            _mirrorGazeDir = gazeDir;
+            if (changed) _mirrorGazeDiag = 0;
+        }
+    }
+
+    public void SetMirrorScaleSource(CharacterBase* scaleSrc)
+    {
+        lock (_targetLock)
+        {
+            _mirrorScaleSrc = scaleSrc;
+        }
+    }
 
     public void SetMirror(
         CharacterBase* source,
@@ -268,10 +305,12 @@ public sealed unsafe class CustomPoseService : IDisposable
             _mirrorOhSrc = ohSrc; _mirrorOhDst = ohDst;
             _mirrorPropSrc = propSrc; _mirrorPropDst = propDst;
             if (!anyChanged) return;
-            if (bodyChanged) _mirrorDiag = 0;
+            if (bodyChanged) { _mirrorDiag = 0; _mirrorGazeDiag = 0; }
             _boneMaps.Clear();
             _centreBones.Clear();
             _mirrorTransBones.Clear();
+            _gazeBoneCache.Clear();
+            _faceEyeBoneCache.Clear();
         }
     }
 
@@ -346,12 +385,97 @@ public sealed unsafe class CustomPoseService : IDisposable
         return flags;
     }
 
-    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst) => CopyLivePose(src, dst, _liveWeight, mirrorMode: false, copyAllTranslations: false);
+    private (int Kubi, int Kao, Quaternion KaoRefMs) GazeBodyBones(hkaSkeleton* dst)
+    {
+        var key = ((nint)dst, dst->Bones.Length);
+        if (_gazeBoneCache.TryGetValue(key, out var cached)) return cached;
+        var kubi = -1;
+        var kao = -1;
+        for (var i = 0; i < dst->Bones.Length; i++)
+        {
+            var name = dst->Bones[i].Name.String;
+            if (name == "j_kubi") kubi = i;
+            else if (name == "j_kao") kao = i;
+        }
+        var kaoRef = kao >= 0 ? ComputeRefModelRotation(dst, kao) : Quaternion.Identity;
+        cached = (kubi, kao, kaoRef);
+        _gazeBoneCache[key] = cached;
+        return cached;
+    }
 
-    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst, float weight, bool mirrorMode = false, bool copyAllTranslations = false)
+    private (int EyeL, int EyeR, string EyeNames) GazeFaceEyeBones(hkaSkeleton* dst)
+    {
+        var key = ((nint)dst, dst->Bones.Length);
+        if (_faceEyeBoneCache.TryGetValue(key, out var cached)) return cached;
+        var eyeL = -1;
+        var eyeR = -1;
+        var found = new List<string>();
+        for (var i = 0; i < dst->Bones.Length; i++)
+        {
+            var name = dst->Bones[i].Name.String;
+            if (string.IsNullOrEmpty(name)) continue;
+            if (name == "j_f_eye_l") eyeL = i;
+            else if (name == "j_f_eye_r") eyeR = i;
+            if (name.Contains("eye", StringComparison.OrdinalIgnoreCase)) found.Add($"{name}@{i}");
+        }
+        cached = (eyeL, eyeR, string.Join(",", found));
+        _faceEyeBoneCache[key] = cached;
+        return cached;
+    }
+
+    private static Quaternion ComputeRefModelRotation(hkaSkeleton* skel, int boneIdx)
+    {
+        var q = Quaternion.Identity;
+        var cur = boneIdx;
+        var guard = 0;
+        while (cur >= 0 && cur < skel->ReferencePose.Length && cur < skel->ParentIndices.Length && ++guard < 64)
+        {
+            var r = skel->ReferencePose[cur].Rotation;
+            var qr = new Quaternion(r.X, r.Y, r.Z, r.W);
+            q = Quaternion.Multiply(qr, q);
+            cur = skel->ParentIndices[cur];
+        }
+        return q.LengthSquared() > 1e-6f ? Quaternion.Normalize(q) : Quaternion.Identity;
+    }
+
+    private static Quaternion FromToRotation(Vector3 from, Vector3 to, float maxAngleRad)
+    {
+        if (from.LengthSquared() < 1e-6f || to.LengthSquared() < 1e-6f) return Quaternion.Identity;
+        from = Vector3.Normalize(from);
+        to = Vector3.Normalize(to);
+        var dot = Math.Clamp(Vector3.Dot(from, to), -1f, 1f);
+        if (dot > 0.9999f) return Quaternion.Identity;
+        var axis = Vector3.Cross(from, to);
+        axis = axis.LengthSquared() < 1e-6f ? Vector3.UnitY : Vector3.Normalize(axis);
+        var angle = MathF.Min(MathF.Acos(dot), maxAngleRad);
+        return Quaternion.CreateFromAxisAngle(axis, angle);
+    }
+
+    private static void RotateBoneModelSpace(hkaPose* pose, int boneIdx, Quaternion qDelta, hkaPose.PropagateOrNot propagate)
+    {
+        var ms = pose->AccessBoneModelSpace(boneIdx, propagate);
+        if (ms == null) return;
+        var cur = new Quaternion(ms->Rotation.X, ms->Rotation.Y, ms->Rotation.Z, ms->Rotation.W);
+        var next = Quaternion.Normalize(Quaternion.Multiply(qDelta, cur));
+        ms->Rotation = new hkQuaternionf { X = next.X, Y = next.Y, Z = next.Z, W = next.W };
+    }
+
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst)
+    {
+        string? ignored = null;
+        CopyLivePose(src, dst, _liveWeight, mirrorMode: false, copyAllTranslations: false, scaleSrc: null, ref ignored);
+    }
+
+    private void CopyLivePose(GameSkeleton* src, GameSkeleton* dst, float weight, bool mirrorMode, bool copyAllTranslations, GameSkeleton* scaleSrc, ref string? gazeDiagMsg)
     {
         var count = Math.Min(src->PartialSkeletonCount, dst->PartialSkeletonCount);
         if (count <= 0 || count > 16 || src->PartialSkeletons == null || dst->PartialSkeletons == null) return;
+
+        var eyeTurn = Quaternion.Identity;
+        var hasEyeTurn = false;
+        Vector3 diagCurFwd = default, diagWantDir = default;
+        int diagKubi = -1, diagKao = -1;
+
         for (var p = 0; p < count; p++)
         {
             var sPart = &src->PartialSkeletons[p];
@@ -368,6 +492,25 @@ public sealed unsafe class CustomPoseService : IDisposable
             var transFlags = p == 0 ? (mirrorMode ? MirrorTransBones(dPose->Skeleton) : CentreBones(dPose->Skeleton)) : null;
             var copyFace = mirrorMode && p == 1;
             var n = Math.Min(map.Length, sLocal->Length);
+
+            // Optional Customize+ bone scale source (the examined player's live world skeleton synced by Lightless/Mare).
+            hkArray<hkQsTransformf>* scLocal = null;
+            int[]? scMap = null;
+            if (mirrorMode && scaleSrc != null && p < scaleSrc->PartialSkeletonCount && scaleSrc->PartialSkeletons != null)
+            {
+                var scPart = &scaleSrc->PartialSkeletons[p];
+                if (scPart->HavokPoses.Length > 0)
+                {
+                    var scPose = scPart->GetHavokPose(0);
+                    if (scPose != null && scPose->Skeleton != null)
+                    {
+                        scLocal = scPose->GetSyncedPoseLocalSpace();
+                        if (scLocal != null && scLocal->Data != null)
+                            scMap = BoneMap(scPose->Skeleton, dPose->Skeleton);
+                    }
+                }
+            }
+
             for (var i = 0; i < n; i++)
             {
                 var d = map[i];
@@ -390,7 +533,86 @@ public sealed unsafe class CustomPoseService : IDisposable
                     target->Scale = sLocal->Data[i].Scale;
                 }
             }
+
+            if (scLocal != null && scMap != null)
+            {
+                var scN = Math.Min(scMap.Length, scLocal->Length);
+                for (var i = 0; i < scN; i++)
+                {
+                    var d = scMap[i];
+                    if (d < 0 || d >= dstBoneCount) continue;
+                    var sc = scLocal->Data[i].Scale;
+                    if (float.IsFinite(sc.X) && float.IsFinite(sc.Y) && float.IsFinite(sc.Z)
+                        && sc.X is >= 0.25f and <= 3.0f && sc.Y is >= 0.25f and <= 3.0f && sc.Z is >= 0.25f and <= 3.0f)
+                    {
+                        var target = dPose->AccessBoneLocalSpace(d);
+                        if (target != null)
+                            target->Scale = sc;
+                    }
+                }
+            }
+
             dPose->SyncModelSpace();
+
+            // Direct Showcase Gaze on Examine: AgentInspect's base CharaView never runs portrait LookAtIkUpdater,
+            // so we aim j_kubi (neck), j_kao (head), and face eyes directly in Havok Model Space before p > 0 re-anchors
+            // (so face, hair, ears, and headgear/crown all turn cleanly with the head!).
+            if (mirrorMode && p == 0 && _mirrorGazeEnabled)
+            {
+                var (kubi, kao, kaoRefMs) = GazeBodyBones(dPose->Skeleton);
+                diagKubi = kubi;
+                diagKao = kao;
+                if (kao >= 0 && kao < dstBoneCount)
+                {
+                    var kaoMs = dPose->AccessBoneModelSpace(kao, hkaPose.PropagateOrNot.DontPropagate);
+                    if (kaoMs != null)
+                    {
+                        var qCurMs = new Quaternion(kaoMs->Rotation.X, kaoMs->Rotation.Y, kaoMs->Rotation.Z, kaoMs->Rotation.W);
+                        var qHeadPose = Quaternion.Normalize(Quaternion.Multiply(qCurMs, Quaternion.Conjugate(kaoRefMs)));
+                        var curFwd = Vector3.Transform(Vector3.UnitZ, qHeadPose);
+                        if (curFwd.LengthSquared() > 1e-6f)
+                        {
+                            curFwd = Vector3.Normalize(curFwd);
+                            // FFXIV portrait SetHeadDirection/SetEyeDirection uses ~0.55 rad/unit horizontally
+                            // (measured from own's solved LookAt target: d.X=0.35 -> atan2(-1.70, 9.87) = -0.17 rad).
+                            var wantYaw = Math.Clamp(-_mirrorGazeDir.X * 0.58f, -0.95f, 0.95f);
+                            var wantPitch = Math.Clamp(_mirrorGazeDir.Y * 0.85f, -0.55f, 0.55f);
+                            var cosP = MathF.Cos(wantPitch);
+                            var wantDir = new Vector3(MathF.Sin(wantYaw) * cosP, MathF.Sin(wantPitch), MathF.Cos(wantYaw) * cosP);
+                            diagCurFwd = curFwd;
+                            diagWantDir = wantDir;
+
+                            var qTurn = FromToRotation(curFwd, wantDir, 1.05f); // up to ~60 deg total
+                            if (_mirrorGazeHead)
+                            {
+                                if (kubi >= 0 && kubi < dstBoneCount)
+                                    RotateBoneModelSpace(dPose, kubi, Quaternion.Slerp(Quaternion.Identity, qTurn, 0.35f), hkaPose.PropagateOrNot.Propagate);
+                                RotateBoneModelSpace(dPose, kao, Quaternion.Slerp(Quaternion.Identity, qTurn, 0.55f), hkaPose.PropagateOrNot.Propagate);
+                                dPose->SyncLocalSpace();
+                                dPose->SyncModelSpace();
+                                // Eyes lead slightly further toward the gaze target so pupils aim clearly at the camera.
+                                var eyeYaw = Math.Clamp(-_mirrorGazeDir.X * 0.85f, -1.05f, 1.05f);
+                                var eyePitch = Math.Clamp(_mirrorGazeDir.Y * 1.10f, -0.60f, 0.60f);
+                                var eyeCosP = MathF.Cos(eyePitch);
+                                var eyeWant = new Vector3(MathF.Sin(eyeYaw) * eyeCosP, MathF.Sin(eyePitch), MathF.Cos(eyeYaw) * eyeCosP);
+                                eyeTurn = FromToRotation(wantDir, eyeWant, 0.35f);
+                            }
+                            else
+                            {
+                                // Eyes-only gaze (e.g. GazeHead off, or poses where FFXIV's CharaViewPortrait keeps
+                                // "base" off and only aims eyes): aim eyeballs straight at the gaze direction.
+                                var eyeYaw = Math.Clamp(-_mirrorGazeDir.X * 0.90f, -0.45f, 0.45f);
+                                var eyePitch = Math.Clamp(_mirrorGazeDir.Y * 0.90f, -0.35f, 0.35f);
+                                var eyeCosP = MathF.Cos(eyePitch);
+                                var eyeWant = new Vector3(MathF.Sin(eyeYaw) * eyeCosP, MathF.Sin(eyePitch), MathF.Cos(eyeYaw) * eyeCosP);
+                                diagWantDir = eyeWant;
+                                eyeTurn = FromToRotation(curFwd, eyeWant, 0.42f); // up to ~24 deg
+                            }
+                            hasEyeTurn = true;
+                        }
+                    }
+                }
+            }
 
             // face / hair / tail partials hang from a bone of the body: re-anchor them like ApplyPoseToGameSkeleton
             if (p > 0 && dPart->ConnectedParentBoneIndex >= 0 && dPart->ConnectedBoneIndex >= 0 && dst->PartialSkeletons[0].HavokPoses.Length > 0)
@@ -410,6 +632,20 @@ public sealed unsafe class CustomPoseService : IDisposable
                     dPose->SyncLocalSpace();
                 }
             }
+
+            if (mirrorMode && p == 1 && hasEyeTurn)
+            {
+                var (eyeL, eyeR, eyeNames) = GazeFaceEyeBones(dPose->Skeleton);
+                if (eyeL >= 0 || eyeR >= 0)
+                {
+                    dPose->SyncModelSpace();
+                    if (eyeL >= 0 && eyeL < dstBoneCount) RotateBoneModelSpace(dPose, eyeL, eyeTurn, hkaPose.PropagateOrNot.DontPropagate);
+                    if (eyeR >= 0 && eyeR < dstBoneCount) RotateBoneModelSpace(dPose, eyeR, eyeTurn, hkaPose.PropagateOrNot.DontPropagate);
+                    dPose->SyncLocalSpace();
+                }
+                if (++_mirrorGazeDiag == 1)
+                    gazeDiagMsg = $"[Gearlight] Vitrine gaze ossos: dir=({_mirrorGazeDir.X:F2},{_mirrorGazeDir.Y:F2}), head={_mirrorGazeHead}, curFwd=({diagCurFwd.X:F2},{diagCurFwd.Y:F2},{diagCurFwd.Z:F2}) -> wantDir=({diagWantDir.X:F2},{diagWantDir.Y:F2},{diagWantDir.Z:F2}), kubi={diagKubi}, kao={diagKao}, eyes=({eyeL},{eyeR})[{eyeNames}].";
+            }
         }
     }
 
@@ -419,6 +655,7 @@ public sealed unsafe class CustomPoseService : IDisposable
         if (_disposed) return result;
 
         string? diagMsg = null;
+        string? gazeDiagMsg = null;
         lock (_targetLock)
         {
             if (_disposed) return result;
@@ -427,14 +664,17 @@ public sealed unsafe class CustomPoseService : IDisposable
             {
                 try
                 {
+                    var scSkel = _mirrorScaleSrc != null ? _mirrorScaleSrc->Skeleton : null;
                     if (_mirrorSrc->Skeleton != null && _mirrorDst->Skeleton != null)
-                        CopyLivePose(_mirrorSrc->Skeleton, _mirrorDst->Skeleton, 1f, mirrorMode: true, copyAllTranslations: false);
+                        CopyLivePose(_mirrorSrc->Skeleton, _mirrorDst->Skeleton, 1f, mirrorMode: true, copyAllTranslations: false, scaleSrc: scSkel, ref gazeDiagMsg);
+                    string? ignored = null;
                     if (_mirrorMhSrc != null && _mirrorMhDst != null && _mirrorMhSrc->Skeleton != null && _mirrorMhDst->Skeleton != null)
-                        CopyLivePose(_mirrorMhSrc->Skeleton, _mirrorMhDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true);
+                        CopyLivePose(_mirrorMhSrc->Skeleton, _mirrorMhDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true, scaleSrc: null, ref ignored);
                     if (_mirrorOhSrc != null && _mirrorOhDst != null && _mirrorOhSrc->Skeleton != null && _mirrorOhDst->Skeleton != null)
-                        CopyLivePose(_mirrorOhSrc->Skeleton, _mirrorOhDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true);
+                        CopyLivePose(_mirrorOhSrc->Skeleton, _mirrorOhDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true, scaleSrc: null, ref ignored);
                     if (_mirrorPropSrc != null && _mirrorPropDst != null && _mirrorPropSrc->Skeleton != null && _mirrorPropDst->Skeleton != null)
-                        CopyLivePose(_mirrorPropSrc->Skeleton, _mirrorPropDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true);
+                        CopyLivePose(_mirrorPropSrc->Skeleton, _mirrorPropDst->Skeleton, 1f, mirrorMode: false, copyAllTranslations: true, scaleSrc: null, ref ignored);
+
                     if (++_mirrorDiag == 1)
                         diagMsg = $"[Gearlight] Vitrine: espelhamento de ossos ativo (src partials={(_mirrorSrc->Skeleton != null ? _mirrorSrc->Skeleton->PartialSkeletonCount : -1)}, dst partials={(_mirrorDst->Skeleton != null ? _mirrorDst->Skeleton->PartialSkeletonCount : -1)}, mapas={_boneMaps.Count}).";
                 }
@@ -485,6 +725,7 @@ public sealed unsafe class CustomPoseService : IDisposable
         }
 
         if (diagMsg != null) _log.Information(diagMsg);
+        if (gazeDiagMsg != null) _log.Information(gazeDiagMsg);
         return result;
     }
 
