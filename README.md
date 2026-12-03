@@ -1,8 +1,4 @@
-<p align="left">
-  <img src="images/icon.png" alt="Gearlight" width="72" />
-</p>
-
-# Gearlight
+# <img src="images/icon.png" alt="Gearlight" width="44" align="absmiddle" /> Gearlight
 
 A cinematic 3D character and armory viewer for **FINAL FANTASY XIV** (Dalamud plugin).
 Pose, light and photograph your character, preview gearsets, glamours and dyes, and track your BiS, all on a
