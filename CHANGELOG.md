@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.47
+
+- A playing pose no longer restarts when the stage reloads for a gear change (equipping a piece, Recommended Gear, Glamourer or Penumbra changes): it carries on from the frame that was shown.
+
 ## 0.1.46
 
 - Glamourer: items and dyes you change by hand in Glamourer now show on your character in Gearlight (worn look only; other gearsets and Glamour Plates keep their own gear). A design's "hat invisible" / visor is followed too, unless you set the headgear toggle in Gearlight.

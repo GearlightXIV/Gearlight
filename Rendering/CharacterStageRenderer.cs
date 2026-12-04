@@ -509,7 +509,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                                 _currentAnimTime = keepTime;
                                 RestorePausedFrame();
                             }
-                            else if (_tryOnResumeTime is { } resume && !_isPaused && CurrentPortraitPose > 0 && !_customPose.HasActivePose)
+                            else if (_tryOnResumeTime is { } resume && !_isPaused && CurrentPortraitPose > 0 && !_customPose.HasActivePose
+                                     && (_resumePoseId == 0 || _resumePoseId == CurrentPortraitPose))
                             {
                                 // Try On weapon rebuild: carry on from the frame shown before it (the held image
                                 // cross-fades into the same moment instead of the animation starting over)
@@ -518,6 +519,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                                 _currentAnimTime = resume;
                             }
                             _tryOnResumeTime = null;
+                            _resumePoseId = 0;
                             _sceneSettled = true;
                             if (!(_tryOnHoldingFrame && _holdIsTryOn)) _emotePropRestartTicks = 60;
                         }
@@ -2663,7 +2665,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private readonly Dictionary<int, (uint Item, byte Stain0, byte Stain1)> _weaponTryOn = new();
     private Action? _reloadCurrent;        // re-runs the last Load* call (live player / gearset / plate preview)
     private bool _tryOnRebuild;            // true while that reload runs for a weapon try-on (keeps _weaponTryOn)
-    private float? _tryOnResumeTime;      // animation time before a Try On weapon rebuild (playing poses resume there)
+    private float? _tryOnResumeTime;      // animation time before a Try On weapon rebuild / same-look reload (playing poses resume there)
+    private ushort _resumePoseId;         // pose that time belongs to (0 = Try On: same pose by construction)
     private bool _tryOnHoldingFrame;       // true while a rebuild (Try On weapon, job / gearset / look change) hasn't rendered cleanly yet
     private bool _holdIsTryOn;             // that rebuild is a Try On weapon swap (shorter settle, animation resumes)
     private DateTime _tryOnHoldStartedUtc;
@@ -2710,7 +2713,15 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _holdIsTryOn = false;
             if (_tryOnHoldingFrame)
             {
-                if (!holdingNow) _tryOnHoldStartedUtc = DateTime.UtcNow;
+                // a playing pose carries on from the moment shown (equipping a piece, Recommended Gear, a Glamourer
+                // change...) instead of starting over; a second reload in a row keeps the time already taken
+                if (!holdingNow)
+                {
+                    _tryOnResumeTime = !_isPaused && _charaView != null && IsReady && CurrentPortraitPose > 0 && !_customPose.HasActivePose
+                        ? _charaView->GetAnimationTime()
+                        : null;
+                    _resumePoseId = CurrentPortraitPose;
+                }
                 else if (DateTime.UtcNow - _tryOnHoldStartedUtc > TimeSpan.FromSeconds(2)) _tryOnHoldStartedUtc = DateTime.UtcNow.AddSeconds(-2);
                 _tryOnReapplySettle = 2;
             }
@@ -2835,6 +2846,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _tryOnResumeTime = (reapply.Count > 0 || _weaponTryOn.Count > 0) && _charaView != null && IsReady && !_isPaused
             ? _charaView->GetAnimationTime()
             : null;
+        _resumePoseId = 0;
         _tryOnReapplySettle = 1;
         _tryOnRebuild = true;
         try { _reloadCurrent(); }
