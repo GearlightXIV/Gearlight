@@ -587,7 +587,8 @@ public sealed class StageBackdropRenderer : IDisposable
         float rightX,
         float barY,
         JobExpInfo exp,
-        float uiScale = 1f)
+        float uiScale = 1f,
+        float? fillPct = null) // drawn fill (animated by the window); the numbers always show the real values
     {
         var ivory = new Vector4(0.97f, 0.97f, 0.95f, 0.95f);
         var goldLeft = new Vector4(0.86f, 0.50f, 0.10f, 0.98f);
@@ -650,9 +651,11 @@ public sealed class StageBackdropRenderer : IDisposable
             ImGui.ColorConvertFloat4ToU32(new Vector4(0.94f, 0.90f, 0.78f, 0.32f)), 2f);
 
         // Subtle blue-cyan Rested XP bonus preview beyond current XP (authentic FFXIV touch!)
+        var realPct = pct;
+        pct = fillPct is { } fp ? Math.Clamp(fp, 0f, 1f) : pct;
         if (exp.RestedExp > 0)
         {
-            var restedPct = Math.Clamp((exp.CurrentExp + exp.RestedExp) / (float)exp.ExpToNext, pct, 1f);
+            var restedPct = Math.Clamp((exp.CurrentExp + exp.RestedExp) / (float)exp.ExpToNext, realPct, 1f);
             if (restedPct > pct + 0.004f)
             {
                 dl.AddRectFilled(

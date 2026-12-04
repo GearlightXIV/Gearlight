@@ -141,6 +141,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _photo = photo;
         _honorific = honorific;
         _config = config;
+        StagePhotoService.CustomFolder = config.PhotoFolderPath ?? string.Empty;
         _gameData = gameData;
         _gearActions = gearActions;
         _customPose = customPose;
@@ -174,6 +175,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     public override void OnOpen()
     {
+        ResetOpenAnimations();
         if (_inspect != null) // opened by Gearlight Inspect: show the inspected player
         {
             if (!_stageRenderer.InspectMode || !_stageRenderer.IsSceneAlive) _stageRenderer.LoadInspectPreview(_inspect);
@@ -312,6 +314,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             var dt = ImGui.GetIO().DeltaTime;
         _backdropRenderer.AdvanceTime(dt);
+        TickUiAnimations();
 
         if (!_supersampleWarned && _stageRenderer.SupersamplingDisabledReason != null)
         {
@@ -520,6 +523,21 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             stageBis = _bisService.CompareGearset(selectedGearset, sheet);
         }
 
+        // full-window photo: a few frames with only the scene + the identity HUD (no buttons, menus, slots or drawers);
+        // the capture is requested in the middle one, so it gets a clean frame whether Dalamud grabs this frame or the next
+        if (_photoCleanFrames > 0)
+        {
+            if (selectedGearset != null && _config.PhotoShowGear && !_classOverviewOpen) // optional: the gear slots, without their buttons
+                DrawFf80RadialGearArcs(dl, min, size, stageCenter, gearRingR,
+                    _tryOnMode ? BuildTryOnGearset(selectedGearset) : selectedGearset, _tryOnMode ? null : stageBis, uiScale);
+            if (selectedGearset != null && !_tryOnMode && !_classOverviewOpen)
+                DrawFf80RightColumnHud(dl, min, max, selectedGearset, stageBis, uiScale);
+            if (_photoCleanFrames == 2)
+                _photo.CaptureWindow(min, size, StageBackdropRenderer.WindowCornerRadius, _photoLabel, OnPhotoSaved);
+            _photoCleanFrames--;
+            return;
+        }
+
         // === LAYER 3: FULL-CANVAS 3D ORBIT / PAN / ZOOM HITBOX (yields to open drawers and foreground UI!) ===
         var orbitLeft = min.X;
         var orbitRight = min.X + size.X;
@@ -595,7 +613,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             if (_inspect == null && !_classOverviewOpen && expInfo != null && expInfo.CanGainExp)
             {
                 _expTrackTop = trackY - MathF.Round(20f * MathF.Min(uiScale, 1.2f)); // "EXP LV n" label sits above the line
-                _backdropRenderer.DrawFf80BottomExpTrack(dl, trackLeft, trackRight, trackY, expInfo, uiScale);
+                var expPct = expInfo.ExpToNext > 0 ? Math.Clamp(expInfo.CurrentExp / (float)expInfo.ExpToNext, 0f, 1f) : 0f;
+                _backdropRenderer.DrawFf80BottomExpTrack(dl, trackLeft, trackRight, trackY, expInfo, uiScale,
+                    AnimatedExpPct(selectedGearset.ClassJobId, expPct));
 
                 ImGui.SetCursorScreenPos(new Vector2(trackLeft, trackY - 24f * uiScale));
                 ImGui.InvisibleButton("##BottomExpTrackHit", new Vector2(MathF.Max(120f, trackRight - trackLeft), 38f * uiScale));
@@ -972,7 +992,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var bis = exp == null || !exp.CanGainExp ? stageBis : null;
         var bisText = bis != null && bis.TotalItems > 0 ? $"BIS {bis.ItemsMatched}/{bis.TotalItems}" : null;
         var ilvRect = _backdropRenderer.LastItemLevelRect;
-        var ilvHovered = ilvRect is { } r0 && ImGui.IsMouseHoveringRect(r0.Min, r0.Max) && ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
+        var ilvHovered = _photoCleanFrames == 0 && ilvRect is { } r0 && ImGui.IsMouseHoveringRect(r0.Min, r0.Max) && ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
         var inspecting = _inspect != null;
         var charName = _inspect?.Name ?? _currentStats?.Name ?? _currentProfile?.Name ?? Loc.T("Aventureiro");
 
@@ -996,12 +1016,14 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             inspecting ? _inspect!.FreeCompanyTag : _currentProfile?.FreeCompanyTag,
             inspecting ? null : _honorific.LocalTitle?.Color,
             inspecting ? null : Loc.T("Sem título"),
-            selectedGearset.ItemLevel,
+            AnimatedItemLevel(selectedGearset),
             bisText,
             bis != null && bis.TotalItems > 0 && bis.ItemsMatched >= bis.TotalItems,
             ilvHovered && !inspecting,
             heroAvoidX,
             heroAvoidBottom);
+
+        if (_photoCleanFrames > 0) return; // photo: just the identity (no tooltips, HP/MP, buttons or chips)
 
         // hovering the «FC tag»: the Free Company's full name (both local player and inspected player)
         if (_backdropRenderer.LastFcTagRect is { } fcRect && ImGui.IsMouseHoveringRect(fcRect.Min, fcRect.Max))
@@ -1169,6 +1191,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (AnyDrawerOpen || _classOverviewOpen) return; // the CLASSES panel covers the stage too
         var hideLeftArc = false;
         var hideRightArc = false;
+        TickSlotAppear(gearset);
 
         for (var i = 0; i < 6; i++)
         {
@@ -1188,7 +1211,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     var anchorX = center.X - innerRingX - arch * (curveDepth * 0.48f);
                     SlotBisComparison? comp = null;
                     bisSummary?.BySlot.TryGetValue(slot.SlotIndex, out comp);
+                    var v0 = dl.VtxBuffer.Size;
+                    var ap = SlotAppear(i * 2);
                     DrawSingleRadialGearNode(dl, capMin, new Vector2(capsuleW, capsuleH), def.Label, isLeftSide: true, anchorX, slot, gearset, comp, uiScale);
+                    UiAnim.FadeVerts(dl, v0, ap, new Vector2(-(1f - ap) * 14f * uiScale, 0f)); // slides in from the edge
                 }
             }
 
@@ -1204,7 +1230,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     var anchorX = center.X + innerRingX + arch * (curveDepth * 0.48f);
                     SlotBisComparison? comp = null;
                     bisSummary?.BySlot.TryGetValue(slot.SlotIndex, out comp);
+                    var v0 = dl.VtxBuffer.Size;
+                    var ap = SlotAppear(i * 2 + 1);
                     DrawSingleRadialGearNode(dl, capMin, new Vector2(capsuleW, capsuleH), def.Label, isLeftSide: false, anchorX, slot, gearset, comp, uiScale);
+                    UiAnim.FadeVerts(dl, v0, ap, new Vector2((1f - ap) * 14f * uiScale, 0f));
                 }
             }
         }
@@ -1385,7 +1414,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         ImGui.SetCursorScreenPos(capMin);
         var slotClicked = ImGui.InvisibleButton($"##radSlot_{slot.SlotIndex}", capSize);
-        var hovered = ImGui.IsItemHovered();
+        var hovered = _photoCleanFrames == 0 && ImGui.IsItemHovered(); // photo: never drawn highlighted
+        var hv = UiAnim.Hover(ImGuiP.GetItemID(), hovered, 0.12f); // eased hover glow
+        if (_photoCleanFrames > 0) slotClicked = false;
         if (_tryOnMode)
         {
             // Try On mode: left click lists every item for this slot, right click dyes / undoes the tried piece
@@ -1436,11 +1467,11 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (validLine)
         {
             dl.AddLine(lineStart, lineEnd,
-                ImGui.ColorConvertFloat4ToU32(hovered ? ColGold : new Vector4(0.96f, 0.97f, 1.0f, 0.44f)),
-                (hovered ? 1.8f : 1.2f) * uiScale);
+                ImGui.ColorConvertFloat4ToU32(UiAnim.Lerp(new Vector4(0.96f, 0.97f, 1.0f, 0.44f), ColGold, hv)),
+                (1.2f + 0.6f * hv) * uiScale);
 
-            StageBackdropRenderer.DrawDiamondFilled(dl, lineEnd, (hovered ? 4.6f : 3.4f) * uiScale,
-                ImGui.ColorConvertFloat4ToU32(hovered ? ColGold : new Vector4(0.98f, 0.98f, 1.0f, 0.85f)));
+            StageBackdropRenderer.DrawDiamondFilled(dl, lineEnd, (3.4f + 1.2f * hv) * uiScale,
+                ImGui.ColorConvertFloat4ToU32(UiAnim.Lerp(new Vector4(0.98f, 0.98f, 1.0f, 0.85f), ColGold, hv)));
         }
 
         // 2. Crisp uppercase slot label beside capsule in nearest native Miedinger font!
@@ -1453,11 +1484,11 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 ? new Vector2(capMin.X - lblDim.X - 12f * uiScale, midY - lblDim.Y * 0.5f)
                 : new Vector2(capMax.X + 12f * uiScale, midY - lblDim.Y * 0.5f);
             StageBackdropRenderer.AddScaledTextShadow(dl, lblPos, lblSz,
-                ImGui.ColorConvertFloat4ToU32(hovered ? ColGold : ColIvory), slotLabel, 0.46f);
+                ImGui.ColorConvertFloat4ToU32(UiAnim.Lerp(ColIvory, ColGold, hv)), slotLabel, 0.46f);
         }
 
         // 2b. Inline quick-action buttons beside Weapon (Main Arm), Headgear (Head) and Body (Recommended Gear)
-        if (isLeftSide && (slot.SlotIndex == 0 || slot.SlotIndex == 2 || slot.SlotIndex == 3))
+        if (isLeftSide && _photoCleanFrames == 0 && (slot.SlotIndex == 0 || slot.SlotIndex == 2 || slot.SlotIndex == 3))
         {
             var miniSz = MathF.Round(21f * uiScale);
             var miniGap = MathF.Round(5f * uiScale);
@@ -1575,16 +1606,12 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var isPartialBis = bisComp?.Status == BisMatchStatus.ItemBisMeldsDiffer;
         var sbReady = isEquipped && slot.ItemId > 0 && slot.Spiritbond >= 10000;
 
-        var glassFill = hovered
-            ? new Vector4(0.76f, 0.84f, 0.94f, 0.34f)
-            : new Vector4(0.72f, 0.80f, 0.90f, 0.20f);
-        var glassBorder = hovered
-            ? ColGold
-            : isFullBis
+        var glassFill = UiAnim.Lerp(new Vector4(0.72f, 0.80f, 0.90f, 0.20f), new Vector4(0.76f, 0.84f, 0.94f, 0.34f), hv);
+        var glassBorder = UiAnim.Lerp(isFullBis
                 ? new Vector4(0.42f, 0.92f, 0.58f, 0.92f) // green = done
                 : sbReady
                     ? new Vector4(1.0f, 0.94f, 0.58f, 0.90f)
-                    : new Vector4(0.94f, 0.96f, 1.0f, 0.66f);
+                    : new Vector4(0.94f, 0.96f, 1.0f, 0.66f), ColGold, hv);
 
         var rounding = MathF.Round(5f * uiScale);
         if (sbReady)
@@ -1599,7 +1626,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             }
         }
         dl.AddRectFilled(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassFill), rounding);
-        dl.AddRect(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassBorder), rounding, ImDrawFlags.None, (hovered || isFullBis ? 1.6f : 1.1f) * uiScale);
+        dl.AddRect(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassBorder), rounding, ImDrawFlags.None, (isFullBis ? 1.6f : 1.1f + 0.5f * hv) * uiScale);
 
         // Split capsule: Status Square (left) + Crisp Item Icon (right, square aspect filling capsule height!)
         var pad = MathF.Round(4f * uiScale);
@@ -1798,7 +1825,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                         TakeStagePhoto(selectedGearset);
                     if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) OpenPhotoFolder();
                     if (ImGui.IsItemHovered())
-                        ImGui.SetTooltip(Loc.T("Salva uma foto do personagem em alta resolução, sem a interface.\nPasta: Imagens/Gearlight  ·  Clique direito: abrir a pasta"));
+                        ImGui.SetTooltip(_config.PhotoFullWindow
+                            ? Loc.T("Salva uma foto da janela com o cenário, o personagem, o nome, o job e o nível, sem botões nem menus.\nClique direito: abrir a pasta das fotos")
+                            : Loc.T("Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos"));
                 }
             }
             finally
@@ -1842,11 +1871,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             ImGui.TextColored(ColGold, Loc.T("Olhar").ToUpperInvariant());
 
         string[] modes = [Loc.T("Natural"), Loc.T("Câmera"), Loc.T("Manual")];
-        for (var i = 0; i < modes.Length; i++)
-        {
-            if (i > 0) ImGui.SameLine();
-            if (ImGui.RadioButton(modes[i] + "##gazeMode" + i, mode == i)) { mode = i; changed = true; }
-        }
+        if (DrawUnderlineTabs("gazeMode", modes, ref mode, s)) changed = true;
 
         if (mode == 2)
         {
@@ -1891,16 +1916,29 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
     private void TakeStagePhoto(GearsetInfo gs)
     {
+        if (_photo.Busy || _photoCleanFrames > 0) return;
+        if (_config.PhotoFullWindow)
+        {
+            _photoLabel = gs.JobAbbreviation;
+            _photoCleanFrames = 3;
+            return;
+        }
         if (!_stageRenderer.TryGetRenderTexture(out var texId, out var texSize))
         {
             ShowToast(Loc.T("O palco 3D ainda não está pronto."));
             return;
         }
-        _photo.Capture(texId, texSize, gs.JobAbbreviation, path =>
-            _pendingPhotoToast = path != null
-                ? Loc.T("Foto salva: {0}", Path.GetFileName(path))
-                : Loc.T("Não foi possível salvar a foto."));
+        _photo.Capture(texId, texSize, gs.JobAbbreviation, OnPhotoSaved);
     }
+
+    private int _photoCleanFrames; // > 0: full-window photo in progress, the window draws only the scene + identity
+    private string _photoLabel = string.Empty;
+
+    /// <summary>Photo worker thread callback: the toast is shown by the next Draw.</summary>
+    private void OnPhotoSaved(string? path) =>
+        _pendingPhotoToast = path != null
+            ? Loc.T("Foto salva: {0}", Path.GetFileName(path))
+            : Loc.T("Não foi possível salvar a foto.");
 
     private static void OpenPhotoFolder()
     {
@@ -1981,11 +2019,15 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         var (pos, dSize, dScale, _) = ComputeDrawerLayout(drawer, min, size, uiScale);
         _drawingDrawer = drawer;
+        // opening: slides in from its side and fades in (the Jobs drawer from the left, the others from the right)
+        var appear = DrawerAppear(drawer);
+        pos.X = MathF.Round(pos.X + (1f - appear) * 26f * dScale * (drawer == OverlayDrawer.Jobs ? -1f : 1f));
         var drawerW = dSize.X;
         var posMax = pos + dSize;
 
         // Paint layered FFXIV 8.0 frosted crystal-glass shell behind the transparent child container
         var parentDl = ImGui.GetWindowDrawList();
+        var shellVtx = parentDl.VtxBuffer.Size;
         parentDl.AddRectFilled(pos - new Vector2(3f, 2f), posMax + new Vector2(3f, 4f),
             ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.28f)), 12f);
         parentDl.AddRectFilled(pos, posMax, ImGui.ColorConvertFloat4ToU32(ColDrawerBg), 10f);
@@ -1999,6 +2041,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         parentDl.AddLine(glintL, glintR, ImGui.ColorConvertFloat4ToU32(new Vector4(0.95f, 0.81f, 0.42f, 0.56f)), 1.2f);
         StageBackdropRenderer.DrawDiamondFilled(parentDl, glintL, 2.2f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold));
         StageBackdropRenderer.DrawDiamondFilled(parentDl, glintR, 2.2f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold));
+        UiAnim.FadeVerts(parentDl, shellVtx, appear);
 
         using (_fonts.AxisBody.Push())
         {
@@ -2073,6 +2116,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                             DrawLightingCameraGallery(dScale);
                             break;
                     }
+                    if (appear < 1f) UiAnim.FadeWindowTree(ImGuiP.GetCurrentWindow(), appear); // content + its scroll areas
                 }
             }
             finally
@@ -2209,20 +2253,24 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var hovered = ImGui.IsItemHovered();
         var active = ImGui.IsItemActive();
 
-        var bg = primaryGold
-            ? (active ? new Vector4(0.56f, 0.42f, 0.15f, 0.86f) : hovered ? new Vector4(0.50f, 0.37f, 0.13f, 0.78f) : new Vector4(0.38f, 0.28f, 0.10f, 0.62f))
-            : highlighted
-                ? (hovered ? new Vector4(0.42f, 0.32f, 0.12f, 0.72f) : new Vector4(0.32f, 0.24f, 0.09f, 0.54f))
-                : (active ? new Vector4(0.22f, 0.20f, 0.16f, 0.64f) : hovered ? new Vector4(0.18f, 0.21f, 0.28f, 0.52f) : new Vector4(0.10f, 0.12f, 0.17f, 0.34f));
+        // hover and selection ease in/out (tabs glide to gold instead of switching in one frame)
+        var itemId = ImGuiP.GetItemID();
+        var hv = UiAnim.Hover(itemId, hovered);
+        var sel = primaryGold ? 1f : UiAnim.Approach(itemId ^ 0x7E1Bu, highlighted ? 1f : 0f, 0.15f);
 
-        var border = primaryGold || highlighted
-            ? new Vector4(ColGold.X, ColGold.Y, ColGold.Z, hovered ? 0.92f : 0.62f)
-            : hovered ? ColGlassHairlineGold : ColBorder;
+        var plainBg = active ? new Vector4(0.22f, 0.20f, 0.16f, 0.64f) : UiAnim.Lerp(new Vector4(0.10f, 0.12f, 0.17f, 0.34f), new Vector4(0.18f, 0.21f, 0.28f, 0.52f), hv);
+        var goldBg = primaryGold
+            ? (active ? new Vector4(0.56f, 0.42f, 0.15f, 0.86f) : UiAnim.Lerp(new Vector4(0.38f, 0.28f, 0.10f, 0.62f), new Vector4(0.50f, 0.37f, 0.13f, 0.78f), hv))
+            : UiAnim.Lerp(new Vector4(0.32f, 0.24f, 0.09f, 0.54f), new Vector4(0.42f, 0.32f, 0.12f, 0.72f), hv);
+        var bg = UiAnim.Lerp(plainBg, goldBg, sel);
 
-        var fg = primaryGold || highlighted ? ColGold : (hovered ? ColIvory : new Vector4(0.90f, 0.91f, 0.94f, 0.94f));
+        var border = UiAnim.Lerp(UiAnim.Lerp(ColBorder, ColGlassHairlineGold, hv),
+            new Vector4(ColGold.X, ColGold.Y, ColGold.Z, 0.62f + 0.30f * hv), sel);
+
+        var fg = UiAnim.Lerp(UiAnim.Lerp(new Vector4(0.90f, 0.91f, 0.94f, 0.94f), ColIvory, hv), ColGold, sel);
 
         dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(bg), 6f);
-        dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(border), 6f, ImDrawFlags.None, primaryGold && hovered ? 1.3f : 1.0f);
+        dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(border), 6f, ImDrawFlags.None, primaryGold ? 1.0f + 0.3f * hv : 1.0f);
 
         var maxTextW = Math.Max(16f, size.X - 10f * dScale);
         var display = TruncateText(label, maxTextW);
@@ -2581,14 +2629,15 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var clicked = ImGui.InvisibleButton(id, new Vector2(sz, sz));
         PadTarget(pos, pos + new Vector2(sz, sz));
         var hovered = ImGui.IsItemHovered();
+        var itemId = ImGuiP.GetItemID();
+        var hv = UiAnim.Hover(itemId, hovered);
+        var on = UiAnim.Approach(itemId ^ 0x5A17u, isActive ? 1f : 0f, 0.15f);
 
-        var fill = isActive
-            ? (hovered ? new Vector4(0.42f, 0.32f, 0.12f, 0.82f) : new Vector4(0.30f, 0.23f, 0.09f, 0.66f))
-            : (hovered ? new Vector4(0.24f, 0.28f, 0.36f, 0.64f) : new Vector4(0.08f, 0.10f, 0.14f, 0.46f));
-        var border = isActive
-            ? ColGold
-            : hovered ? ColGlassHairlineGold : new Vector4(0.94f, 0.96f, 1.0f, 0.46f);
-        var glyphCol = isActive ? ColGold : (hovered ? ColIvory : new Vector4(0.86f, 0.88f, 0.92f, 0.86f));
+        var fill = UiAnim.Lerp(
+            UiAnim.Lerp(new Vector4(0.08f, 0.10f, 0.14f, 0.46f), new Vector4(0.24f, 0.28f, 0.36f, 0.64f), hv),
+            UiAnim.Lerp(new Vector4(0.30f, 0.23f, 0.09f, 0.66f), new Vector4(0.42f, 0.32f, 0.12f, 0.82f), hv), on);
+        var border = UiAnim.Lerp(UiAnim.Lerp(new Vector4(0.94f, 0.96f, 1.0f, 0.46f), ColGlassHairlineGold, hv), ColGold, on);
+        var glyphCol = UiAnim.Lerp(UiAnim.Lerp(new Vector4(0.86f, 0.88f, 0.92f, 0.86f), ColIvory, hv), ColGold, on);
 
         // Drawn as explicit paths: 1 px border on pixel centres and corners with enough segments. AddRect with a
         // 1.3 px stroke and ImGui's automatic corner tessellation looked blurry with broken-looking corners.
@@ -2599,11 +2648,12 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         dl.PathFillConvex(ImGui.ColorConvertFloat4ToU32(fill));
         PathRoundedRect(dl, pos + new Vector2(0.5f), pos + new Vector2(sz - 0.5f), rounding - 0.5f);
         dl.PathStroke(ImGui.ColorConvertFloat4ToU32(border), ImDrawFlags.Closed, 1f);
-        if (hovered || isActive)
+        var emph = MathF.Max(hv, on);
+        if (emph > 0.01f)
         {
             // emphasis: a faint second ring just inside instead of a thicker (blurry) stroke
             PathRoundedRect(dl, pos + new Vector2(1.5f), pos + new Vector2(sz - 1.5f), MathF.Max(0f, rounding - 1.5f));
-            dl.PathStroke(ImGui.ColorConvertFloat4ToU32(border with { W = border.W * 0.35f }), ImDrawFlags.Closed, 1f);
+            dl.PathStroke(ImGui.ColorConvertFloat4ToU32(border with { W = border.W * 0.35f * emph }), ImDrawFlags.Closed, 1f);
         }
 
         drawGlyph(dl, pos + new Vector2(sz * 0.5f, sz * 0.5f), sz, ImGui.ColorConvertFloat4ToU32(glyphCol));

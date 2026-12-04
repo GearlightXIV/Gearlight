@@ -724,5 +724,17 @@
   "Dungeons": "Dungeons",
   "Trials": "Trials",
   "Raids": "Raids",
-  "Outros": "Other"
+  "Outros": "Other",
+  "Pasta das fotos": "Photo folder",
+  "Clique para escolher outra pasta.": "Click to choose another folder.",
+  "Abrir pasta": "Open folder",
+  "Usar a pasta padrão": "Use default folder",
+  "Escolher pasta das fotos": "Choose photo folder",
+  "Foto da janela inteira (com nome, job e nível)": "Whole-window photo (with name, job and level)",
+  "Ligado: o botão FOTO salva a janela como está, sem botões, menus nem slots de equipamento.\nDesligado: só o palco 3D, na resolução do supersampling.": "On: the PHOTO button saves the window as it looks, without buttons, menus or gear slots.\nOff: only the 3D stage, at the supersampling resolution.",
+  "Salva uma foto da janela com o cenário, o personagem, o nome, o job e o nível, sem botões nem menus.\nClique direito: abrir a pasta das fotos": "Saves a photo of the window with the scene, the character, name, job and level, without buttons or menus.\nRight-click: open the photo folder",
+  "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Saves a high-resolution photo of the character, without the UI.\nRight-click: open the photo folder",
+  "Mostrar os slots de equipamento na foto": "Show the gear slots in the photo",
+  "Reduzir animações": "Reduce animations",
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Turns off the UI animations: drawers sliding in, slots appearing one by one, soft button glow, the EXP bar filling and the item level counting."
 }

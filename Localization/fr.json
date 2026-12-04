@@ -724,5 +724,17 @@
   "Dungeons": "Donjons",
   "Trials": "Défis",
   "Raids": "Raids",
-  "Outros": "Autres"
+  "Outros": "Autres",
+  "Pasta das fotos": "Dossier des photos",
+  "Clique para escolher outra pasta.": "Cliquez pour choisir un autre dossier.",
+  "Abrir pasta": "Ouvrir le dossier",
+  "Usar a pasta padrão": "Dossier par défaut",
+  "Escolher pasta das fotos": "Choisir le dossier des photos",
+  "Foto da janela inteira (com nome, job e nível)": "Photo de toute la fenêtre (avec nom, job et niveau)",
+  "Ligado: o botão FOTO salva a janela como está, sem botões, menus nem slots de equipamento.\nDesligado: só o palco 3D, na resolução do supersampling.": "Activé : le bouton PHOTO enregistre la fenêtre telle quelle, sans boutons, menus ni emplacements d'équipement.\nDésactivé : seulement la scène 3D, à la résolution du supersampling.",
+  "Salva uma foto da janela com o cenário, o personagem, o nome, o job e o nível, sem botões nem menus.\nClique direito: abrir a pasta das fotos": "Enregistre une photo de la fenêtre avec la scène, le personnage, le nom, le job et le niveau, sans boutons ni menus.\nClic droit : ouvrir le dossier des photos",
+  "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Enregistre une photo haute résolution du personnage, sans l'interface.\nClic droit : ouvrir le dossier des photos",
+  "Mostrar os slots de equipamento na foto": "Afficher les emplacements d'équipement sur la photo",
+  "Reduzir animações": "Réduire les animations",
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Désactive les animations de l'interface : panneaux qui glissent, emplacements qui apparaissent un par un, lueur douce des boutons, barre d'EXP qui se remplit et niveau d'objet qui défile."
 }

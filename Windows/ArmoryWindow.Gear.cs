@@ -122,9 +122,7 @@ public sealed partial class ArmoryWindow
 
         if (channels >= 2)
         {
-            ImGui.RadioButton(Loc.T("Canal 1"), ref _dyeChannel, 0);
-            ImGui.SameLine();
-            ImGui.RadioButton(Loc.T("Canal 2"), ref _dyeChannel, 1);
+            DrawUnderlineTabs("dyeChannel", [Loc.T("Canal 1"), Loc.T("Canal 2")], ref _dyeChannel, Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
         }
         else _dyeChannel = 0;
 

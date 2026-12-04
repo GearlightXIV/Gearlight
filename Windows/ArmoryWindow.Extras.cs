@@ -136,9 +136,18 @@ public sealed partial class ArmoryWindow
     /// "BETTER GEAR" banner: bright yellow pill centred above the EXP bar / bottom buttons (over the character's feet,
     /// clear of the face), glowing. Lists the upgrades in its tooltip; a click runs the game's Recommended Gear.
     /// </summary>
+    private int _bannerFrame;
+    private double _bannerShownAt;
+
     private void DrawGearUpgradeBanner(ImDrawListPtr dl, float uiScale)
     {
         if (_gearUpgrades is not { Count: > 0 } ups) return;
+        // entrance: rises and fades in when it shows up (or the window reopens with it)
+        var frame = ImGui.GetFrameCount();
+        if (frame - _bannerFrame > 2) _bannerShownAt = ImGui.GetTime();
+        _bannerFrame = frame;
+        var enter = UiAnim.Reduced ? 1f : UiAnim.EaseOut((float)((ImGui.GetTime() - _bannerShownAt) / 0.35));
+        var bannerVtx = dl.VtxBuffer.Size;
         var winMin = ImGui.GetWindowPos();
         var winSize = ImGui.GetWindowSize();
         var yellow = new Vector4(1f, 0.90f, 0.18f, 1f);
@@ -163,20 +172,40 @@ public sealed partial class ArmoryWindow
             ImGui.SetCursorScreenPos(pMin);
             clicked = ImGui.InvisibleButton("##gearUpgradeBanner", pMax - pMin);
             hov = ImGui.IsItemHovered();
+            var hv = UiAnim.Hover(ImGuiP.GetItemID(), hov, 0.12f);
             var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3.4f);
             for (var i = 3; i >= 1; i--)
             {
                 var g = (i * 3f + pulse * 3.5f) * uiScale;
                 dl.AddRectFilled(pMin - new Vector2(g), pMax + new Vector2(g), ImGui.ColorConvertFloat4ToU32(yellow with { W = 0.04f + 0.06f * pulse }), h * 0.5f + g);
             }
-            dl.AddRectFilled(pMin, pMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.20f, 0.03f, hov ? 0.96f : 0.86f)), h * 0.5f);
-            dl.AddRect(pMin, pMax, ImGui.ColorConvertFloat4ToU32(yellow with { W = hov ? 1f : 0.85f }), h * 0.5f, ImDrawFlags.None, 1.4f * uiScale);
+            dl.AddRectFilled(pMin, pMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.20f, 0.03f, 0.86f + 0.10f * hv)), h * 0.5f);
+
+            // a soft light sweep across the banner every few seconds
+            if (!UiAnim.Reduced)
+            {
+                const float period = 3.6f, sweep = 0.9f;
+                var ph = (float)((ImGui.GetTime() - _bannerShownAt + 0.4) % period) / sweep;
+                if (ph < 1f)
+                {
+                    var bandW = h * 1.6f;
+                    var cx = pMin.X - bandW + (pMax.X - pMin.X + bandW * 2f) * ph;
+                    var clear = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 0.97f, 0.80f, 0f));
+                    var lit = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 0.97f, 0.80f, 0.22f));
+                    dl.PushClipRect(pMin + new Vector2(2f), pMax - new Vector2(2f), true);
+                    dl.AddRectFilledMultiColor(new Vector2(cx - bandW, pMin.Y), new Vector2(cx, pMax.Y), clear, lit, lit, clear);
+                    dl.AddRectFilledMultiColor(new Vector2(cx, pMin.Y), new Vector2(cx + bandW, pMax.Y), lit, clear, clear, lit);
+                    dl.PopClipRect();
+                }
+            }
+            dl.AddRect(pMin, pMax, ImGui.ColorConvertFloat4ToU32(yellow with { W = 0.85f + 0.15f * hv }), h * 0.5f, ImDrawFlags.None, 1.4f * uiScale);
 
             // up chevron, then the label
             var cc = new Vector2(pMin.X + padX + chev * 0.5f, (pMin.Y + pMax.Y) * 0.5f);
             var col = ImGui.ColorConvertFloat4ToU32(yellow);
             dl.AddTriangleFilled(cc + new Vector2(-chev * 0.5f, chev * 0.3f), cc + new Vector2(chev * 0.5f, chev * 0.3f), cc + new Vector2(0f, -chev * 0.45f), col);
             StageBackdropRenderer.AddScaledTextShadow(dl, new Vector2(cc.X + chev * 0.5f + 8f * uiScale, pMin.Y + (h - ts.Y) * 0.5f), fs, col, label, 0.6f);
+            UiAnim.FadeVerts(dl, bannerVtx, enter, new Vector2(0f, MathF.Round((1f - enter) * 10f * uiScale)));
 
         }
 

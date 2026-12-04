@@ -257,6 +257,13 @@ public sealed partial class ArmoryWindow
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("Resumo curto embaixo de cada peça no palco, por exemplo CRT +108  DH +54."));
 
+        var reduceAnim = _config.ReduceAnimations;
+        if (ImGui.Checkbox(Loc.T("Reduzir animações"), ref reduceAnim)) { _config.ReduceAnimations = reduceAnim; _config.Save(); }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando."));
+
+        DrawPhotoFolderSetting();
+
         var hotkey = _config.EnableOpenHotkey;
         if (ImGui.Checkbox(Loc.T("Atalho para abrir/fechar"), ref hotkey)) { _config.EnableOpenHotkey = hotkey; _config.Save(); }
         if (ImGui.IsItemHovered())

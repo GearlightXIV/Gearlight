@@ -72,6 +72,9 @@ public sealed partial class ArmoryWindow
         _tryOnStandingPose = _tryOnSceneStash != null && _inspect == null;
         _tryOnStandingPending = _tryOnStandingPose; // applied once the stage is up (it may still be loading)
         _stageRenderer.SetTryOnStanding(_tryOnStandingPose); // also kept through the rebuilds of weapon try-ons
+        // keep the current frame up until the standing pose is in (TickTryOnStandingPose extends it): the switch
+        // showed the job's pose for an instant
+        if (_tryOnStandingPose && _stageRenderer.IsReady) _stageRenderer.HoldFrameBriefly(1.0);
     }
 
     private bool _tryOnStandingPending;
@@ -84,6 +87,7 @@ public sealed partial class ArmoryWindow
         _tryOnStandingPending = false;
         if (_stageRenderer.ActivePoseId != StandingPoseId || _stageRenderer.ActiveEmoteTimelineId != 0 || _customPose.HasActivePose)
             _stageRenderer.SetPose(StandingPoseId, saveAsPreferred: false);
+        _stageRenderer.HoldFrameBriefly(0.3, replace: true); // a few frames for the pose / camera below to land under the held frame
         // standing, but alive: a paused job scene would freeze it (the paused frame comes back on exit with the scene)
         if (_stageRenderer.IsPaused) _stageRenderer.SetPaused(false);
         // and the default full-body framing (the job's zoom / pan / angle / gaze come back with its scene on exit)
@@ -764,9 +768,7 @@ public sealed partial class ArmoryWindow
         stain1 = commit.S1;
         if (_gameData.GetItemDyeCount(itemId) >= 2)
         {
-            ImGui.RadioButton(Loc.T("Canal 1"), ref _wardrobeDyeChannel, 0);
-            ImGui.SameLine();
-            ImGui.RadioButton(Loc.T("Canal 2"), ref _wardrobeDyeChannel, 1);
+            DrawUnderlineTabs("wDyeChannel", [Loc.T("Canal 1"), Loc.T("Canal 2")], ref _wardrobeDyeChannel, Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
         }
         else _wardrobeDyeChannel = 0;
 

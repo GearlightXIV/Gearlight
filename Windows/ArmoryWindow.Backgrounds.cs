@@ -130,52 +130,59 @@ public sealed partial class ArmoryWindow
     {
         string[] row1 = [Loc.T("Regiões"), Loc.T("Duties"), Loc.T("Vistas"), Loc.T("Placas")];
         string[] row2 = [Loc.T("Retratos"), Loc.T("Gradientes"), Loc.T("Imagem"), Loc.T("Partículas")];
+        // both rows share the column widths (alignWith), so the grid lines up
         var idx1 = (int)_bgCategory < 4 ? (int)_bgCategory : -1;
-        if (DrawUnderlineTabs("bgTab1", row1, ref idx1, dScale) && idx1 >= 0)
+        if (DrawUnderlineTabs("bgTab1", row1, ref idx1, dScale, row2) && idx1 >= 0)
         {
             _bgCategory = (BgCategory)idx1;
             _bgSearch = string.Empty;
         }
         var idx2 = (int)_bgCategory >= 4 ? (int)_bgCategory - 4 : -1;
-        if (DrawUnderlineTabs("bgTab2", row2, ref idx2, dScale) && idx2 >= 0)
+        if (DrawUnderlineTabs("bgTab2", row2, ref idx2, dScale, row1) && idx2 >= 0)
         {
             _bgCategory = (BgCategory)(idx2 + 4);
             _bgSearch = string.Empty;
         }
     }
 
-    /// <summary>Gold underline tab strip shared by the gallery drawers; returns true when the tab changed.</summary>
-    private bool DrawUnderlineTabs(string id, string[] names, ref int active, float dScale)
+    /// <summary>
+    /// Tab strip shared by the gallery drawers, in the same style as the Profile tabs (DrawFf80TabButton: Miedinger
+    /// uppercase, gold frame when selected); returns true when the tab changed.
+    /// </summary>
+    /// <param name="alignWith">Labels of a strip stacked with this one: each column fits the longer label of the two, so both line up.</param>
+    private bool DrawUnderlineTabs(string id, string[] names, ref int active, float dScale, string[]? alignWith = null)
     {
         var changed = false;
-        var dl = ImGui.GetWindowDrawList();
         var availW = ImGui.GetContentRegionAvail().X;
-        var tabH = MathF.Round(ImGui.GetTextLineHeight() + 8f * dScale);
+        var gap = MathF.Round(5f * dScale);
+        var pad = MathF.Round(10f * dScale); // per side: inside auto-sized popups the strip still gets room for its labels
+        var tabH = MathF.Round(22f * dScale);
+        float[] textW;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            textW = names.Select((n, i) =>
+            {
+                var w = ImGui.CalcTextSize(n.ToUpperInvariant()).X;
+                if (alignWith is { } other && i < other.Length) w = MathF.Max(w, ImGui.CalcTextSize(other[i].ToUpperInvariant()).X);
+                return w;
+            }).ToArray();
+        }
+        availW = MathF.Max(availW, textW.Sum() + pad * 2f * names.Length + gap * (names.Length - 1));
         // Each tab gets its label width plus an equal share of what's left (long labels don't get cut by short ones).
-        var textW = names.Select(n => ImGui.CalcTextSize(n).X).ToArray();
-        var spare = availW - textW.Sum();
+        var room = availW - gap * (names.Length - 1);
+        var spare = room - textW.Sum();
         var used = 0f;
         for (var i = 0; i < names.Length; i++)
         {
-            if (i > 0) ImGui.SameLine(0, 0);
-            var pos = ImGui.GetCursorScreenPos();
-            var w = i == names.Length - 1 ? availW - used
-                : MathF.Floor(spare >= 0f ? textW[i] + spare / names.Length : availW * textW[i] / textW.Sum());
+            if (i > 0) ImGui.SameLine(0, gap);
+            var w = i == names.Length - 1 ? room - used
+                : MathF.Floor(spare >= 0f ? textW[i] + spare / names.Length : room * textW[i] / textW.Sum());
             used += w;
-            if (ImGui.InvisibleButton($"##{id}_{i}", new Vector2(w, tabH)) && active != i)
+            if (DrawFf80TabButton($"##{id}_{i}", names[i], new Vector2(w, tabH), dScale, active == i) && active != i)
             {
                 active = i;
                 changed = true;
             }
-            var hov = ImGui.IsItemHovered();
-            var act = active == i;
-            if (act || hov)
-                dl.AddRectFilled(pos, pos + new Vector2(w, tabH), ImGui.ColorConvertFloat4ToU32(new Vector4(ColGold.X, ColGold.Y, ColGold.Z, act ? 0.14f : 0.08f)), 4f);
-            var ts = ImGui.CalcTextSize(names[i]);
-            dl.AddText(new Vector2(MathF.Round(pos.X + (w - ts.X) * 0.5f), MathF.Round(pos.Y + (tabH - ts.Y) * 0.5f - 1f)),
-                ImGui.ColorConvertFloat4ToU32(act ? ColGold : hov ? ColIvory : ColTextDim), names[i]);
-            if (act)
-                dl.AddLine(new Vector2(pos.X + 4f, pos.Y + tabH - 1.5f), new Vector2(pos.X + w - 4f, pos.Y + tabH - 1.5f), ImGui.ColorConvertFloat4ToU32(ColGold), 2f);
         }
         return changed;
     }

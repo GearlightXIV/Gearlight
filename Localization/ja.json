@@ -724,5 +724,17 @@
   "Dungeons": "ダンジョン",
   "Trials": "討伐・討滅戦",
   "Raids": "レイド",
-  "Outros": "その他"
+  "Outros": "その他",
+  "Pasta das fotos": "写真の保存先",
+  "Clique para escolher outra pasta.": "クリックして別のフォルダーを選択",
+  "Abrir pasta": "フォルダーを開く",
+  "Usar a pasta padrão": "既定のフォルダーに戻す",
+  "Escolher pasta das fotos": "写真の保存先を選択",
+  "Foto da janela inteira (com nome, job e nível)": "ウィンドウ全体を撮影（名前・ジョブ・レベル付き）",
+  "Ligado: o botão FOTO salva a janela como está, sem botões, menus nem slots de equipamento.\nDesligado: só o palco 3D, na resolução do supersampling.": "オン：写真ボタンでウィンドウをそのまま保存（ボタン・メニュー・装備スロットは除く）。\nオフ：3Dステージのみ（スーパーサンプリング解像度）。",
+  "Salva uma foto da janela com o cenário, o personagem, o nome, o job e o nível, sem botões nem menus.\nClique direito: abrir a pasta das fotos": "背景・キャラクター・名前・ジョブ・レベルを含むウィンドウの写真を保存（ボタンやメニューは除く）。\n右クリック：写真フォルダーを開く",
+  "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "キャラクターの高解像度写真を保存（UIなし）。\n右クリック：写真フォルダーを開く",
+  "Mostrar os slots de equipamento na foto": "写真に装備スロットを表示",
+  "Reduzir animações": "アニメーションを減らす",
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "UIアニメーションをオフにします：パネルのスライド、スロットの順番表示、ボタンの柔らかい発光、EXPバーの増加、アイテムレベルのカウント。"
 }

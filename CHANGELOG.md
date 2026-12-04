@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.42
+
+- Photo: the PHOTO button now saves the whole window with just the scene, the character and the name / title / FC / job / item level (no buttons, menus or drawers). Optional: include the gear slots. The old character-only high-resolution photo is still available in Settings.
+- Photo: choose the folder where photos are saved, open it from Settings, or go back to the default (Pictures/Gearlight).
+- Animations: drawers slide in, gear slots appear one after another on a job or gearset switch, buttons and tabs glow smoothly on hover and selection, the EXP bar fills up, the item level counts up after equipping a better piece, and the "Better gear" banner rises in with a light sweep. Settings → "Reduce animations" turns them off.
+- Try On: no more one-frame flash of the job's pose before the standing pose.
+- Tabs in the background, lighting, quick pose and duty galleries, plus the dye channel and gaze mode choices, now use the same gold tab style as the Profile drawer; the two rows of background tabs line up.
+
 ## 0.1.41
 
 - Examine: players whose race or body is changed by a sync plugin (Glamourer via Lightless, Mare...) now load their synced race/skeleton natively before the Examine model is created, so their body, hair, face and synced mods appear properly without disappearing.

@@ -724,5 +724,17 @@
   "Dungeons": "Dungeons",
   "Trials": "Prüfungen",
   "Raids": "Raids",
-  "Outros": "Sonstige"
+  "Outros": "Sonstige",
+  "Pasta das fotos": "Fotoordner",
+  "Clique para escolher outra pasta.": "Klicken, um einen anderen Ordner zu wählen.",
+  "Abrir pasta": "Ordner öffnen",
+  "Usar a pasta padrão": "Standardordner verwenden",
+  "Escolher pasta das fotos": "Fotoordner wählen",
+  "Foto da janela inteira (com nome, job e nível)": "Foto des ganzen Fensters (mit Name, Job und Stufe)",
+  "Ligado: o botão FOTO salva a janela como está, sem botões, menus nem slots de equipamento.\nDesligado: só o palco 3D, na resolução do supersampling.": "An: Die FOTO-Taste speichert das Fenster, wie es aussieht, ohne Schaltflächen, Menüs oder Ausrüstungsplätze.\nAus: nur die 3D-Bühne in Supersampling-Auflösung.",
+  "Salva uma foto da janela com o cenário, o personagem, o nome, o job e o nível, sem botões nem menus.\nClique direito: abrir a pasta das fotos": "Speichert ein Foto des Fensters mit Szene, Charakter, Name, Job und Stufe, ohne Schaltflächen oder Menüs.\nRechtsklick: Fotoordner öffnen",
+  "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Speichert ein hochauflösendes Foto des Charakters, ohne Oberfläche.\nRechtsklick: Fotoordner öffnen",
+  "Mostrar os slots de equipamento na foto": "Ausrüstungsplätze im Foto zeigen",
+  "Reduzir animações": "Animationen reduzieren",
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Schaltet die Oberflächenanimationen aus: hereingleitende Fenster, nacheinander erscheinende Plätze, sanftes Leuchten der Schaltflächen, die sich füllende EXP-Leiste und die mitzählende Gegenstandsstufe."
 }

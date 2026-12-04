@@ -166,6 +166,14 @@ public class Configuration : IPluginConfiguration
     public List<Gearlight.Services.SavedStageScene> SavedScenes { get; set; } = new();
     public ushort SelectedFacialEmoteTimelineId { get; set; } = 0; // facial expression emote (/smile...) layered over the pose
     public string CustomBackgroundPath { get; set; } = string.Empty;
+    /// <summary>Folder for stage photos (FOTO button); empty = Pictures/Gearlight.</summary>
+    public string PhotoFolderPath { get; set; } = string.Empty;
+    /// <summary>FOTO saves the whole window (scene + name/job/level, no buttons or menus); false = only the raw 3D stage render.</summary>
+    public bool PhotoFullWindow { get; set; } = true;
+    /// <summary>Whole-window photo also shows the gear slots (without their mini buttons).</summary>
+    public bool PhotoShowGear { get; set; } = false;
+    /// <summary>Turns off the UI animations (drawers sliding, slots appearing, hover easing, EXP fill, ILV count, banner sweep).</summary>
+    public bool ReduceAnimations { get; set; } = false;
     /// <summary>Every custom image the user added (Backgrounds → Custom); CustomBackgroundPath is the one in use.</summary>
     public List<string> CustomBackgroundPaths { get; set; } = new();
     /// <summary>True: each job remembers its own background. False: one background for every job.</summary>

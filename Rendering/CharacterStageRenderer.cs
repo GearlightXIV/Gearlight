@@ -2651,7 +2651,21 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// change) so the window holds the previous rendered frame and cross-fades it out instead of blinking to the
     /// "Loading 3D model" screen.
     /// </summary>
-    public bool IsHoldingTryOnFrame => _tryOnHoldingFrame && DateTime.UtcNow - _tryOnHoldStartedUtc < HoldLimit;
+    public bool IsHoldingTryOnFrame =>
+        (_tryOnHoldingFrame && DateTime.UtcNow - _tryOnHoldStartedUtc < HoldLimit) || DateTime.UtcNow < _briefHoldUntilUtc;
+
+    private DateTime _briefHoldUntilUtc;
+
+    /// <summary>
+    /// Keeps the last rendered frame on screen for a moment (same hold + cross-fade as rebuilds) while the scene is
+    /// switched in place, e.g. Try On's standing pose: for a frame or two the actor showed its previous pose.
+    /// Capped at 1.5 s; <paramref name="replace"/> sets the end even if that is sooner (the awaited change has landed).
+    /// </summary>
+    public void HoldFrameBriefly(double seconds, bool replace = false)
+    {
+        var until = DateTime.UtcNow.AddSeconds(Math.Clamp(seconds, 0, 1.5));
+        if (replace || until > _briefHoldUntilUtc) _briefHoldUntilUtc = until;
+    }
 
     // never hold longer than this, even if the new stage doesn't come up (the loading screen shows instead)
     private TimeSpan HoldLimit => TimeSpan.FromSeconds(_holdIsTryOn ? 2.5 : 10.0);
