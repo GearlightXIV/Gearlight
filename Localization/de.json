@@ -736,5 +736,16 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Speichert ein hochauflösendes Foto des Charakters, ohne Oberfläche.\nRechtsklick: Fotoordner öffnen",
   "Mostrar os slots de equipamento na foto": "Ausrüstungsplätze im Foto zeigen",
   "Reduzir animações": "Animationen reduzieren",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Schaltet die Oberflächenanimationen aus: hereingleitende Fenster, nacheinander erscheinende Plätze, sanftes Leuchten der Schaltflächen, die sich füllende EXP-Leiste und die mitzählende Gegenstandsstufe."
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Schaltet die Oberflächenanimationen aus: hereingleitende Fenster, nacheinander erscheinende Plätze, sanftes Leuchten der Schaltflächen, die sich füllende EXP-Leiste und die mitzählende Gegenstandsstufe.",
+  "Search Info": "Suchinfo",
+  "Você ainda não escreveu uma Search Info.": "Du hast noch keinen Suchinfo-Kommentar geschrieben.",
+  "Escreva sua Search Info...": "Schreib deine Suchinfo...",
+  "Salvar": "Speichern",
+  "Cancelar": "Abbrechen",
+  "Editar": "Bearbeiten",
+  "Escrever": "Schreiben",
+  "Atualizando...": "Wird aktualisiert...",
+  "Search Info salva.": "Suchinfo gespeichert.",
+  "Não foi possível mudar a Search Info.": "Die Suchinfo konnte nicht geändert werden.",
+  "Salva pelo comando /searchcomment do próprio jogo.": "Wird mit dem Spielbefehl /searchcomment gespeichert."
 }

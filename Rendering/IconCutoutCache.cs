@@ -25,6 +25,7 @@ public sealed class IconCutoutCache : IDisposable
     private readonly ITextureProvider _textureProvider;
     private readonly GameDataService _gameData;
     private readonly Dictionary<uint, IDalamudTextureWrap?> _cache = new();
+    private readonly Dictionary<uint, System.Numerics.Vector2> _contentCenter = new();
     private readonly Dictionary<(int, int), Task<byte[]?>> _templates = new();
     private readonly Dictionary<uint, (byte[] Src, int W, int H)> _pendingPixels = new();
     private readonly CancellationTokenSource _cts = new();
@@ -51,7 +52,11 @@ public sealed class IconCutoutCache : IDisposable
             if (!template.IsCompleted) return _textureProvider.TryGetIcon(iconId); // plain icon while the template builds (no re-decompression!)
             _pendingPixels.Remove(iconId);
             var px = (byte[])raw.Src.Clone();
-            if (template.IsCompletedSuccessfully && template.Result is { } tpl) RemoveBackdrop(px, tpl, raw.W, raw.H);
+            if (template.IsCompletedSuccessfully && template.Result is { } tpl)
+            {
+                RemoveBackdrop(px, tpl, raw.W, raw.H);
+                if (ContentCenter(px, raw.W, raw.H) is { } cc) _contentCenter[iconId] = cc;
+            }
             wrap = _textureProvider.CreateFromRaw(RawImageSpecification.Bgra32(raw.W, raw.H), px, $"Gearlight_Cutout_{iconId}");
         }
         catch
@@ -60,6 +65,30 @@ public sealed class IconCutoutCache : IDisposable
             wrap = null;
         }
         return Remember(iconId, wrap);
+    }
+
+    /// <summary>
+    /// Centre of the visible (cut-out) part of the icon, in 0..1 of the icon. The emblems sit at different heights
+    /// inside their item icon (crafter crystals low, tools diagonal), so callers centre on this, not on the icon box.
+    /// (0.5, 0.5) when unknown (plain icon while the template builds).
+    /// </summary>
+    public System.Numerics.Vector2 GetContentCenter(uint iconId) =>
+        _contentCenter.TryGetValue(iconId, out var c) ? c : new System.Numerics.Vector2(0.5f, 0.5f);
+
+    private static System.Numerics.Vector2? ContentCenter(byte[] bgra, int w, int h)
+    {
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (var y = 0; y < h; y++)
+        for (var x = 0; x < w; x++)
+        {
+            if (bgra[(y * w + x) * 4 + 3] < 48) continue;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+        if (maxX < 0) return null;
+        return new System.Numerics.Vector2((minX + maxX + 1) * 0.5f / w, (minY + maxY + 1) * 0.5f / h);
     }
 
     private IDalamudTextureWrap? Remember(uint iconId, IDalamudTextureWrap? wrap)

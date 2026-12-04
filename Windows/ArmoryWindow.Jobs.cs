@@ -114,10 +114,14 @@ public sealed partial class ArmoryWindow
     private void DrawJobEmblem(ImDrawListPtr dl, Vector2 c, float size, GearsetInfo gs, Vector4 jobCol, bool strong)
     {
         // Item icons carry a grey backdrop: use the cut-out copy so only the crystal/tool shows over the glow.
-        var icon = _iconCutouts.Get(_gameData.GetJobEmblemIcon(gs.ClassJobId))
-                   ?? _textureProvider.TryGetIcon(gs.JobIconId);
-        if (icon != null)
-            dl.AddImage(icon.Handle, c - new Vector2(size * 0.5f), c + new Vector2(size * 0.5f));
+        var emblemId = _gameData.GetJobEmblemIcon(gs.ClassJobId);
+        var cut = _iconCutouts.Get(emblemId);
+        var icon = cut ?? _textureProvider.TryGetIcon(gs.JobIconId);
+        if (icon == null) return;
+        // centre the visible emblem, not the icon box (crafter crystals sit low in their item icon, tools diagonal)
+        var cc = cut != null ? _iconCutouts.GetContentCenter(emblemId) : new Vector2(0.5f, 0.5f);
+        var min = new Vector2(MathF.Round(c.X - size * cc.X), MathF.Round(c.Y - size * cc.Y));
+        dl.AddImage(icon.Handle, min, min + new Vector2(size));
     }
 
     /// <summary>
@@ -410,10 +414,7 @@ public sealed partial class ArmoryWindow
         dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.06f, 0.80f)), 8f);
         DrawJobGradient(dl, pos, max, jobCol, hov || selected ? 0.52f : 0.32f);
 
-        // left accent bar (gold when equipped)
-        var barCol = gs.IsEquipped ? ColGold : jobCol;
-        dl.AddRectFilled(pos + new Vector2(0f, 6f * dScale), new Vector2(pos.X + 3f * dScale, max.Y - 6f * dScale), ImGui.ColorConvertFloat4ToU32(barCol), 2f);
-
+        // (no left accent bar: users read it as a status; the job colour is in the gradient, the equipped one has a gold border)
         var border = gs.IsEquipped ? ColGold with { W = 0.85f } : selected ? jobCol with { W = 0.85f } : hov ? new Vector4(0.97f, 0.97f, 0.95f, 0.40f) : jobCol with { W = 0.18f };
         dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(border), 8f, ImDrawFlags.None, gs.IsEquipped || selected ? 1.5f : 1f);
 

@@ -206,7 +206,9 @@ public sealed record PlayerProfileInfo(
     short PlayerCommendations,
     bool IsMentor,
     bool IsBattleMentor,
-    bool IsTradeMentor);
+    bool IsTradeMentor,
+    string MentorName = "",
+    uint MentorIconId = 0);
 
 public sealed record TribeReputationInfo(
     byte TribeId,
@@ -2309,6 +2311,103 @@ public sealed class GameDataService
         if (ui != null) ui->TitleController.SendTitleIdUpdate(titleId);
     }
 
+    /// <summary>The player's own Search Info comment (Social → Search Info), as the game keeps it; empty if none.</summary>
+    public unsafe string GetLocalSearchComment()
+    {
+        try
+        {
+            var proxy = FFXIVClientStructs.FFXIV.Client.UI.Info.InfoProxyDetail.Instance();
+            if (proxy == null) return string.Empty;
+            return DecodeGameText(proxy->SearchComment.AsSpan(), "Search Info").Trim();
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private string? _lastLoggedGameText;
+
+    /// <summary>
+    /// Game text (SeString bytes) to plain text with real line breaks: the NewLine payload (02 10 01 03) and CR/LF
+    /// become \n, other payloads are skipped. Logs the raw bytes once per distinct text that has any (to check how the
+    /// game stores line breaks).
+    /// </summary>
+    public string DecodeGameText(ReadOnlySpan<byte> bytes, string what)
+    {
+        var sb = new System.Text.StringBuilder();
+        var run = new List<byte>();
+        var hadPayload = false;
+        void Flush()
+        {
+            if (run.Count == 0) return;
+            sb.Append(System.Text.Encoding.UTF8.GetString(run.ToArray()));
+            run.Clear();
+        }
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            var b = bytes[i];
+            if (b == 0x02 && i + 2 < bytes.Length)
+            {
+                // payload: 02 <type> <len…> … 03 (len is 1 byte below 0xF0; longer forms are skipped to the 03)
+                hadPayload = true;
+                Flush();
+                var type = bytes[i + 1];
+                if (type == 0x10) sb.Append('\n');
+                var end = bytes[(i + 1)..].IndexOf((byte)0x03);
+                i = end < 0 ? bytes.Length : i + 1 + end;
+                continue;
+            }
+            if (b == (byte)'\r') { Flush(); sb.Append('\n'); if (i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n') i++; continue; }
+            if (b == 0) break;
+            run.Add(b);
+        }
+        Flush();
+        var text = sb.ToString();
+        if ((hadPayload || text.Contains('\n')) && text != _lastLoggedGameText)
+        {
+            _lastLoggedGameText = text;
+            _log.Information($"[Gearlight] {what}: bytes {Convert.ToHexString(bytes)}");
+        }
+        return text;
+    }
+
+
+    /// <summary>Longest Search Info comment the plugin sends (the game's own field limit).</summary>
+    public const int SearchCommentMaxChars = 60;
+
+    /// <summary>
+    /// Changes the player's Search Info comment through the game's own text command (/searchcomment), so the game
+    /// sends it with the player's other search settings untouched. An empty text sends the bare command.
+    /// </summary>
+    public unsafe bool SetSearchComment(string text)
+    {
+        try
+        {
+            // line breaks: the game's NewLine payload (02 10 01 03), as its own Search Info box stores them (experimental:
+            // a chat command normally has no line breaks; the bytes sent and read back are logged)
+            var clean = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+            if (clean.Length > SearchCommentMaxChars) clean = clean[..SearchCommentMaxChars];
+            var lines = clean.Split('\n').Select(l => l.TrimEnd()).ToArray();
+            var body = string.Join("\u0002\u0010\u0001\u0003", lines);
+            var command = body.Length > 0 ? "/searchcomment " + body : "/searchcomment";
+            if (lines.Length > 1)
+                _log.Information($"[Gearlight] Search Info com {lines.Length} linhas: comando {Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(command))}");
+            var ui = FFXIVClientStructs.FFXIV.Client.UI.UIModule.Instance();
+            if (ui == null) return false;
+            var str = FFXIVClientStructs.FFXIV.Client.System.String.Utf8String.FromString(command);
+            ui->ProcessChatBoxEntry(str, IntPtr.Zero, false);
+            str->Dtor(true);
+            _log.Information($"[Gearlight] Search Info alterada pelo /searchcomment ({clean.Length} caracteres).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log.Error(ex, "Falha ao mudar a Search Info");
+            return false;
+        }
+    }
+
     /// <summary>Opens the game's title list (Character → Titles).</summary>
     public unsafe bool OpenTitleList()
     {
@@ -2951,6 +3050,7 @@ public sealed class GameDataService
             if (rawIcon > 0) gcRankIcon = (uint)rawIcon;
         }
 
+        var (mentorName, mentorIcon) = ResolveMentorStatus();
         return new PlayerProfileInfo(
             Name: _playerState.CharacterName,
             HomeWorld: _playerState.HomeWorld.ValueNullable?.Name.ExtractText() ?? string.Empty,
@@ -2974,7 +3074,29 @@ public sealed class GameDataService
             PlayerCommendations: _playerState.PlayerCommendations,
             IsMentor: _playerState.IsMentor,
             IsBattleMentor: _playerState.IsBattleMentor,
-            IsTradeMentor: _playerState.IsTradeMentor);
+            IsTradeMentor: _playerState.IsTradeMentor,
+            MentorName: mentorName,
+            MentorIconId: mentorIcon);
+    }
+
+    /// <summary>
+    /// The status badge of the Profile card: the mentor / New Adventurer (sprout) / Returner / Trial Adventurer online
+    /// status the player is displaying; for a mentor displaying something else, the crown their qualifications give
+    /// (both = Mentor). Name and icon come from the OnlineStatus sheet (client language).
+    /// OnlineStatus rows: 27 Mentor, 28 PvE Mentor, 29 Trade Mentor, 30 PvP Mentor, 31 Returner, 32 New Adventurer, 44 Trial Adventurer.
+    /// </summary>
+    private (string Name, uint Icon) ResolveMentorStatus()
+    {
+        uint row = _objectTable.LocalPlayer?.OnlineStatus.RowId ?? 0;
+        if (row is not (27 or 28 or 29 or 30 or 31 or 32 or 44))
+        {
+            if (!_playerState.IsMentor) return (string.Empty, 0);
+            row = _playerState.IsBattleMentor && _playerState.IsTradeMentor ? 27u
+                : _playerState.IsBattleMentor ? 28u
+                : _playerState.IsTradeMentor ? 29u : 27u;
+        }
+        var st = _dataManager.GetExcelSheet<Lumina.Excel.Sheets.OnlineStatus>()?.GetRowOrDefault(row);
+        return st is { } s ? (s.Name.ExtractText(), s.Icon) : (string.Empty, 0);
     }
 
     private string ResolveGrandCompanyRankName(byte gcId, byte rank, bool isFemale)

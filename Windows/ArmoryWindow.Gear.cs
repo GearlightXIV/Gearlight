@@ -58,7 +58,15 @@ public sealed partial class ArmoryWindow
             ImGui.Separator();
         }
 
-        DrawDyePreviewMenu(slot, isEquipped);
+        // the palette opens in its own popup beside the slot (as in Try On): a submenu always opened to the right of
+        // this menu, i.e. over the character
+        var dyeShown = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
+        if (_gameData.GetItemDyeCount(dyeShown) > 0 && ImGui.MenuItem(Loc.T("Pré-visualizar tintura")))
+        {
+            _gearDyeSlot = slot.SlotIndex;
+            _gearDyeEquipped = isEquipped;
+            _openGearDyeNextFrame = true;
+        }
 
         // Try On on our own stage (never the game's Try On window).
         // When inspecting someone else, try on the piece they are visually wearing (glamour + dyes) on our own character.
@@ -106,15 +114,63 @@ public sealed partial class ArmoryWindow
         public byte Shown1 { get; set; } = orig1;
     }
 
-    /// <summary>"Preview dye" submenu: hover a colour to see it on the 3D stage, click to keep it while the menu is
-    /// open. Nothing is applied to the real gear: closing the menu puts the original dyes back.</summary>
-    private void DrawDyePreviewMenu(GearSlotInfo slot, bool isEquipped)
+    private int _gearDyeSlot = -1;
+    private bool _gearDyeEquipped;
+    private bool _openGearDyeNextFrame;
+
+    /// <summary>
+    /// "Preview dye" popup of a worn / previewed slot, beside the slot and clamped inside the window (left of the left
+    /// column, right of the right one), like Try On's dye popup. Called from the slot's drawing every frame.
+    /// </summary>
+    private void DrawGearDyePopup(GearSlotInfo slot, Vector2 capMin, Vector2 capMax, bool isLeftSide)
+    {
+        if (_openGearDyeNextFrame && _gearDyeSlot == slot.SlotIndex)
+        {
+            _openGearDyeNextFrame = false;
+            ImGui.OpenPopup("##GearDyePopup");
+        }
+        if (_gearDyeSlot != slot.SlotIndex) return;
+
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        var margin = 10f;
+        var estW = MathF.Round(340f * ImGuiHelpers.GlobalScale);
+        var estH = MathF.Round(330f * ImGuiHelpers.GlobalScale);
+        var midY = Math.Clamp((capMin.Y + capMax.Y) * 0.5f, winMin.Y + estH * 0.5f + margin, MathF.Max(winMin.Y + estH * 0.5f + margin, winMax.Y - estH * 0.5f - margin));
+        var desiredX = isLeftSide ? capMin.X - 10f - estW : capMax.X + 10f;
+        var clampedX = Math.Clamp(desiredX, winMin.X + margin, MathF.Max(winMin.X + margin, winMax.X - estW - margin));
+        ImGui.SetNextWindowPos(new Vector2(clampedX, midY), ImGuiCond.Always, new Vector2(0f, 0.5f));
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
+        if (!ImGui.BeginPopup("##GearDyePopup"))
+        {
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar();
+            if (!_openGearDyeNextFrame) _gearDyeSlot = -1;
+            return;
+        }
+        try
+        {
+            ImGui.TextColored(ColGoldMuted, slot.ItemName);
+            ImGui.Separator();
+            DrawDyePreviewContents(slot, _gearDyeEquipped);
+        }
+        finally
+        {
+            ImGui.EndPopup();
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar();
+        }
+    }
+
+    /// <summary>"Preview dye" palette: hover a colour to see it on the 3D stage, click to keep it while the popup is
+    /// open. Nothing is applied to the real gear: closing it puts the original dyes back.</summary>
+    private void DrawDyePreviewContents(GearSlotInfo slot, bool isEquipped)
     {
         var shown = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
         var channels = _gameData.GetItemDyeCount(shown);
         if (channels == 0) return;
-        if (!ImGui.BeginMenu(Loc.T("Pré-visualizar tintura")))
-            return;
         _dyeMenuFrame = ImGui.GetFrameCount();
 
         if (!_dyePreview.TryGetValue(slot.SlotIndex, out var st))
@@ -194,7 +250,6 @@ public sealed partial class ArmoryWindow
             if (missing.Count > 0)
                 ImGui.TextColored(new Vector4(1f, 0.6f, 0.45f, 1f), Loc.T("Você não tem: {0}", string.Join(", ", missing)));
         }
-        ImGui.EndMenu();
 
         var want = hover ?? (st.Pick0, st.Pick1);
         if (want != (st.Shown0, st.Shown1))

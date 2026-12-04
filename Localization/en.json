@@ -736,5 +736,16 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Saves a high-resolution photo of the character, without the UI.\nRight-click: open the photo folder",
   "Mostrar os slots de equipamento na foto": "Show the gear slots in the photo",
   "Reduzir animações": "Reduce animations",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Turns off the UI animations: drawers sliding in, slots appearing one by one, soft button glow, the EXP bar filling and the item level counting."
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Turns off the UI animations: drawers sliding in, slots appearing one by one, soft button glow, the EXP bar filling and the item level counting.",
+  "Search Info": "Search Info",
+  "Você ainda não escreveu uma Search Info.": "You haven't written a Search Info comment yet.",
+  "Escreva sua Search Info...": "Write your Search Info...",
+  "Salvar": "Save",
+  "Cancelar": "Cancel",
+  "Editar": "Edit",
+  "Escrever": "Write",
+  "Atualizando...": "Updating...",
+  "Search Info salva.": "Search Info saved.",
+  "Não foi possível mudar a Search Info.": "Couldn't change the Search Info.",
+  "Salva pelo comando /searchcomment do próprio jogo.": "Saved with the game's own /searchcomment command."
 }

@@ -736,5 +736,16 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "キャラクターの高解像度写真を保存（UIなし）。\n右クリック：写真フォルダーを開く",
   "Mostrar os slots de equipamento na foto": "写真に装備スロットを表示",
   "Reduzir animações": "アニメーションを減らす",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "UIアニメーションをオフにします：パネルのスライド、スロットの順番表示、ボタンの柔らかい発光、EXPバーの増加、アイテムレベルのカウント。"
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "UIアニメーションをオフにします：パネルのスライド、スロットの順番表示、ボタンの柔らかい発光、EXPバーの増加、アイテムレベルのカウント。",
+  "Search Info": "サーチ情報",
+  "Você ainda não escreveu uma Search Info.": "サーチ情報のコメントはまだありません。",
+  "Escreva sua Search Info...": "サーチ情報を入力...",
+  "Salvar": "保存",
+  "Cancelar": "キャンセル",
+  "Editar": "編集",
+  "Escrever": "書く",
+  "Atualizando...": "更新中...",
+  "Search Info salva.": "サーチ情報を保存しました。",
+  "Não foi possível mudar a Search Info.": "サーチ情報を変更できませんでした。",
+  "Salva pelo comando /searchcomment do próprio jogo.": "ゲームの /searchcomment コマンドで保存します。"
 }

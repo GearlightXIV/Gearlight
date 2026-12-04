@@ -94,6 +94,55 @@ public sealed class GearActionService : IDisposable
     private (short X, short Y, bool Saved) _savedRetrieveDlgPos;
     private bool _promptRootHidden;
     private float _suppressLiveAnimTimer;
+    private float _repairAnimWindow;
+
+    /// <summary>A repair was sent in the last few seconds: the stage copies the character's repair animation if one plays.</summary>
+    public bool IsRepairAnimWindow => _repairAnimWindow > 0f;
+
+    // the "repaired" message waits for the character's repair animation to end (it showed while the hands still moved)
+    private string? _repairToast;
+    private float _repairToastElapsed;
+    private uint _repairIdleTimeline;
+    private bool _repairSawAnim;
+    private uint _repairAnimTimeline; // the first non-stance timeline: the repair animation itself
+
+    private static unsafe uint LocalBodyTimeline()
+    {
+        var ctrl = FFXIVClientStructs.FFXIV.Client.Game.Control.Control.Instance();
+        var lp = ctrl != null ? ctrl->LocalPlayer : null;
+        return lp != null ? lp->Character.Timeline.TimelineSequencer.GetSlotTimeline(0) : 0u;
+    }
+
+    private void StartRepairToast(string message)
+    {
+        _repairToast = message;
+        _repairToastElapsed = 0f;
+        _repairIdleTimeline = LocalBodyTimeline();
+        _repairSawAnim = false;
+        _repairAnimTimeline = 0;
+    }
+
+    private void TickRepairToast(float dt)
+    {
+        if (_repairToast == null) return;
+        _repairToastElapsed += dt;
+        var tl = LocalBodyTimeline();
+        if (!_repairSawAnim && tl != _repairIdleTimeline)
+        {
+            _repairSawAnim = true;
+            _repairAnimTimeline = tl;
+            _log.Information($"[Gearlight] Reparo: animação {tl} começou ({_repairToastElapsed:F2} s, postura {_repairIdleTimeline}).");
+        }
+        // as soon as the repair animation itself ends (not waiting for the blend back into the stance); no animation
+        // within 1 s; or a safety limit
+        if ((_repairSawAnim && tl != _repairAnimTimeline) || (!_repairSawAnim && _repairToastElapsed > 1.0f) || _repairToastElapsed > 6f)
+        {
+            _log.Information($"[Gearlight] Reparo: mensagem depois de {_repairToastElapsed:F2} s (timeline agora {tl}, animação vista: {_repairSawAnim}).");
+            var msg = _repairToast;
+            _repairToast = null;
+            OnActionCompleted?.Invoke(msg, false);
+        }
+    }
 
     public bool IsBusy => _activeTask != TaskKind.None;
 
@@ -404,8 +453,9 @@ public sealed class GearActionService : IDisposable
             var ok = rm->RepairItem(InventoryType.EquippedItems, (ushort)equippedSlot, false);
             if (ok)
             {
+                _repairAnimWindow = 4f;
                 ScheduleDelayedRefresh(0.40f, false);
-                OnActionCompleted?.Invoke(Loc.T("Item reparado!"), false);
+                StartRepairToast(Loc.T("Item reparado!"));
             }
             else
             {
@@ -435,8 +485,9 @@ public sealed class GearActionService : IDisposable
             var ok = rm->RepairEquipped(false);
             if (ok)
             {
+                _repairAnimWindow = 4f;
                 ScheduleDelayedRefresh(0.40f, false);
-                OnActionCompleted?.Invoke(Loc.T("Equipamentos reparados!"), false);
+                StartRepairToast(Loc.T("Equipamentos reparados!"));
             }
             else
             {
@@ -702,6 +753,8 @@ public sealed class GearActionService : IDisposable
     public void Update(float dt)
     {
         if (_suppressLiveAnimTimer > 0f) _suppressLiveAnimTimer = MathF.Max(0f, _suppressLiveAnimTimer - dt);
+        if (_repairAnimWindow > 0f) _repairAnimWindow = MathF.Max(0f, _repairAnimWindow - dt);
+        TickRepairToast(dt);
         TickDyeMenu(dt);
         TickAlphaRestore(dt);
         if (_pendingRefreshTimer > 0f)

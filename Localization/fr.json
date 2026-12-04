@@ -736,5 +736,16 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Enregistre une photo haute résolution du personnage, sans l'interface.\nClic droit : ouvrir le dossier des photos",
   "Mostrar os slots de equipamento na foto": "Afficher les emplacements d'équipement sur la photo",
   "Reduzir animações": "Réduire les animations",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Désactive les animations de l'interface : panneaux qui glissent, emplacements qui apparaissent un par un, lueur douce des boutons, barre d'EXP qui se remplit et niveau d'objet qui défile."
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Désactive les animations de l'interface : panneaux qui glissent, emplacements qui apparaissent un par un, lueur douce des boutons, barre d'EXP qui se remplit et niveau d'objet qui défile.",
+  "Search Info": "Infos de recherche",
+  "Você ainda não escreveu uma Search Info.": "Vous n'avez pas encore écrit de commentaire de recherche.",
+  "Escreva sua Search Info...": "Écrivez vos infos de recherche...",
+  "Salvar": "Enregistrer",
+  "Cancelar": "Annuler",
+  "Editar": "Modifier",
+  "Escrever": "Écrire",
+  "Atualizando...": "Mise à jour...",
+  "Search Info salva.": "Infos de recherche enregistrées.",
+  "Não foi possível mudar a Search Info.": "Impossible de modifier les infos de recherche.",
+  "Salva pelo comando /searchcomment do próprio jogo.": "Enregistré avec la commande /searchcomment du jeu."
 }

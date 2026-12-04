@@ -267,6 +267,59 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         _toastMessage = message;
         _toastTimer = 2.8f;
+        _toastShownAt = ImGui.GetTime();
+    }
+
+    private double _toastShownAt;
+
+    /// <summary>
+    /// Bottom message (meld / repair / extract results, saved photo...) in the drawers' look: smoked glass, gold
+    /// hairline, a gold glint with diamonds on top, a diamond before the text in the game's Axis font. Rises and fades
+    /// in, fades out at the end.
+    /// </summary>
+    private void DrawToast(ImDrawListPtr dl, Vector2 min, Vector2 max, Vector2 size, float uiScale)
+    {
+        var msg = _toastMessage!;
+        var outFade = Math.Clamp(_toastTimer / 0.4f, 0f, 1f);
+        var enter = UiAnim.Reduced ? 1f : UiAnim.EaseOut((float)((ImGui.GetTime() - _toastShownAt) / 0.22));
+        var a = outFade * enter;
+        if (a <= 0.01f) return;
+
+        var fs = MathF.Round(15f * MathF.Min(uiScale, 1.3f));
+        using (_fonts.PickAxis(fs).Push())
+        {
+            var ts = StageBackdropRenderer.CalcScaledTextSize(msg, fs);
+            var padX = MathF.Round(16f * uiScale);
+            var padY = MathF.Round(7f * uiScale);
+            var dia = MathF.Round(3f * uiScale);
+            var diaGap = MathF.Round(9f * uiScale);
+            var w = MathF.Round(ts.X + padX * 2f + dia * 2f + diaGap);
+            var h = MathF.Round(ts.Y + padY * 2f);
+            var rise = MathF.Round((1f - enter) * 8f * uiScale);
+            var tMin = new Vector2(MathF.Round(min.X + (size.X - w) * 0.5f), MathF.Round(max.Y - 82f * Math.Min(uiScale, 1.2f) - h + rise));
+            var tMax = tMin + new Vector2(w, h);
+            uint C(Vector4 c) => ImGui.ColorConvertFloat4ToU32(c with { W = c.W * a });
+
+            // soft shadow, glass, top sheen, gold hairline
+            dl.AddRectFilled(tMin - new Vector2(3f, 2f), tMax + new Vector2(3f, 4f), C(new Vector4(0f, 0f, 0f, 0.30f)), 9f);
+            dl.AddRectFilled(tMin, tMax, C(new Vector4(0.035f, 0.042f, 0.062f, 0.90f)), 7f);
+            dl.AddRectFilled(tMin + new Vector2(1f, 1f), new Vector2(tMax.X - 1f, tMin.Y + h * 0.45f), C(new Vector4(0.98f, 0.95f, 0.88f, 0.045f)), 7f, ImDrawFlags.RoundCornersTop);
+            dl.AddRect(tMin, tMax, C(new Vector4(0.92f, 0.85f, 0.66f, 0.38f)), 7f, ImDrawFlags.None, 1f);
+
+            // gold glint along the top edge, diamonds at its ends (same as the drawers)
+            var gl = new Vector2(MathF.Round(tMin.X + w * 0.18f), tMin.Y);
+            var gr = new Vector2(MathF.Round(tMax.X - w * 0.18f), tMin.Y);
+            dl.AddLine(gl, gr, C(new Vector4(0.95f, 0.81f, 0.42f, 0.60f)), 1.2f);
+            StageBackdropRenderer.DrawDiamondFilled(dl, gl, 2.2f * uiScale, C(ColGold));
+            StageBackdropRenderer.DrawDiamondFilled(dl, gr, 2.2f * uiScale, C(ColGold));
+
+            // diamond bullet + message
+            var midY = (tMin.Y + tMax.Y) * 0.5f;
+            StageBackdropRenderer.DrawDiamondFilled(dl, new Vector2(MathF.Round(tMin.X + padX + dia), MathF.Round(midY)), dia, C(ColGold));
+            StageBackdropRenderer.AddScaledTextShadow(dl,
+                new Vector2(MathF.Round(tMin.X + padX + dia * 2f + diaGap), MathF.Round(midY - ts.Y * 0.5f)),
+                fs, C(new Vector4(0.97f, 0.96f, 0.92f, 1f)), msg, 0.55f * a);
+        }
     }
 
     public override void PreDraw()
@@ -636,7 +689,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // animation: its portrait pose overrides any other body timeline every frame, tested)
         // materia actions (extract, meld — success or failure, retrieve): the stage copies the character's bones, so it
         // performs whatever animation the game plays; extraction also gets a progress bar
-        _stageRenderer.SetLivePoseFromPlayer(_gearActions.IsMateriaAnimating && _inspect == null);
+        _stageRenderer.SetLivePoseFromPlayer(_gearActions.IsMateriaAnimating && _inspect == null,
+            _gearActions.IsRepairAnimWindow && _inspect == null && !_tryOnMode); // repair: only if the character animates
         DrawActionCastBar(dl, min, max, uiScale); // only while extracting (and its short fade-out)
 
         // === LAYER 9: BOTTOM-LEFT CLOSE (✕) & BOTTOM-RIGHT STUDIO GEAR (⚙) CIRCLE BUTTONS ===
@@ -649,16 +703,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // === LAYER 10: TOAST — only for things the screen doesn't already show (errors, saved file, copied text) ===
         // Small and quiet, just above the bottom pose bar, fading out.
         if (!string.IsNullOrEmpty(_toastMessage))
-        {
-            var fade = Math.Clamp(_toastTimer / 0.4f, 0f, 1f);
-            var ts = ImGui.CalcTextSize(_toastMessage);
-            var padX = MathF.Round(12f * uiScale);
-            var padY = MathF.Round(5f * uiScale);
-            var tMin = new Vector2(MathF.Round(min.X + (size.X - ts.X) * 0.5f - padX), MathF.Round(max.Y - 78f * Math.Min(uiScale, 1.2f) - ts.Y - padY * 2f));
-            var tMax = tMin + new Vector2(ts.X + padX * 2f, ts.Y + padY * 2f);
-            dl.AddRectFilled(tMin, tMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.03f, 0.04f, 0.06f, 0.72f * fade)), (tMax.Y - tMin.Y) * 0.5f);
-            dl.AddText(tMin + new Vector2(padX, padY), ImGui.ColorConvertFloat4ToU32(new Vector4(0.95f, 0.95f, 0.93f, 0.92f * fade)), _toastMessage);
-        }
+            DrawToast(dl, min, max, size, uiScale);
 
         // === LAYER 11: SLEEK FLOATING SMOKED-GLASS OVERLAY DRAWER (ON DEMAND!) ===
         if (_jobsOpen)
@@ -1459,6 +1504,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 DrawItemContextMenuContents(slot, gearset, isEquipped);
                 ImGui.EndPopup();
             }
+            DrawGearDyePopup(slot, capMin, capMin + capSize, isLeftSide);
         }
 
         // 1. Hairline glowing white/gold connector line + diamond anchor pointing toward the 3D Hero!

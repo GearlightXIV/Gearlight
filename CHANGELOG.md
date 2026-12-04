@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.45
+
+- Dye preview: the dye palette now opens in a popup beside the gear slot (like Try On) instead of covering the character.
+- Repair: the character on the stage plays the repair animation along with your character, and the "repaired" message waits for the animation to finish.
+- New look for the bottom messages (meld, repair, extract...): a glass panel with a gold edge that rises in and fades out.
+- Jobs: removed the coloured bars on the left of the job rows.
+- Profile: your status (Mentor / PvE / Trade / PvP Mentor, New Adventurer, Returner, Trial) shows as a badge in its colour on the World row.
+- Profile: new Search Info card under Commendations — shows your search comment and lets you edit it (multi-line, 60 characters); it is saved with the game's own /searchcomment command. Line breaks are experimental.
+- Jobs: the job emblems are now centred on their visible part (crafter crystals no longer sit lower than the others).
+
 ## 0.1.44
 
 - Repair: new REPAIR entry in the left menu that opens the Repair drawer (it replaces the hammer button beside the HANDS slot from 0.1.43).

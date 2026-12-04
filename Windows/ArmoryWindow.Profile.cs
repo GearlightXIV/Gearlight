@@ -65,6 +65,9 @@ public sealed partial class ArmoryWindow
                 y += lineH + 2f;
             }
 
+            var hasStatus = p.IsMentor || p.MentorIconId > 0; // mentor crown, or the sprout / Returner badge
+            var mentorLbl = !string.IsNullOrWhiteSpace(p.MentorName) ? p.MentorName
+                : p.IsBattleMentor ? "Mentor PvE" : p.IsTradeMentor ? "Mentor DoH/L" : "Mentor";
             var nameX = cardPos.X + pad;
             using (_fonts.MiedingerMedium.Push())
             {
@@ -80,12 +83,8 @@ public sealed partial class ArmoryWindow
 
             var worldSub = string.IsNullOrWhiteSpace(p.HomeWorld) ? Loc.T("Servidor Desconhecido") : Loc.T("Mundo: {0}", p.HomeWorld);
             dl.AddText(new Vector2(cardPos.X + pad, y), ImGui.ColorConvertFloat4ToU32(ColTextDim), worldSub);
-            if (p.IsMentor)
-            {
-                var mentorLbl = p.IsBattleMentor ? "Mentor PvE" : p.IsTradeMentor ? "Mentor DoH/L" : "Mentor";
-                DrawFf80BadgePill(dl, new Vector2(cardPos.X + cardW - pad, y - 2f), mentorLbl,
-                    ColGold, new Vector4(0.32f, 0.24f, 0.08f, 0.72f), ColGlassHairlineGold, dScale);
-            }
+            if (hasStatus)
+                DrawStatusChip(dl, p.MentorIconId, mentorLbl, cardPos.X + cardW - pad, y + lineH * 0.5f, dScale);
             ImGui.Dummy(new Vector2(cardW, heroH + 3f));
 
             DrawFf80SectionDivider(Loc.T("Identidade"), dScale);
@@ -105,6 +104,9 @@ public sealed partial class ArmoryWindow
                 : $"{p.GrandCompanyName} • {p.GrandCompanyRankName}";
             DrawProfileKeyValueCard(Loc.T("Grand Company"), gcVal, p.GrandCompanyRankIconId, ColGold, dScale);
             DrawProfileKeyValueCard(Loc.T("Comendações"), $"{p.PlayerCommendations:N0}", 0, new Vector4(0.45f, 0.94f, 0.62f, 1f), dScale);
+
+            DrawFf80SectionDivider(Loc.T("Search Info"), dScale);
+            DrawSearchCommentCard(dScale);
 
             ImGui.EndChild();
             return;
@@ -147,6 +149,135 @@ public sealed partial class ArmoryWindow
             }
         }
         ImGui.EndChild();
+    }
+
+    /// <summary>
+    /// Status chip on the World row, right-aligned: just the status name (an icon inside looked cramped — removed by
+    /// request). Colour follows the status icon id (mentor gold, sprout green, Returner blue, Trial grey).
+    /// </summary>
+    private void DrawStatusChip(ImDrawListPtr dl, uint iconId, string label, float right, float centerY, float dScale)
+    {
+        var accent = iconId switch
+        {
+            61523 => new Vector4(0.55f, 0.90f, 0.45f, 1f), // New Adventurer (sprout)
+            61547 => new Vector4(0.45f, 0.82f, 0.95f, 1f), // Returner
+            61525 => new Vector4(0.72f, 0.76f, 0.88f, 1f), // Trial
+            _ => ColGold,                                   // mentor crowns
+        };
+        var tint = (Vector4 col, float a) => ImGui.ColorConvertFloat4ToU32(new Vector4(col.X, col.Y, col.Z, a));
+        var ts = ImGui.CalcTextSize(label);
+        var h = MathF.Round(ts.Y + 6f * dScale);
+        var iconSlot = MathF.Round(8f * dScale);
+        var w = MathF.Round(iconSlot + ts.X + 9f * dScale);
+        var max = new Vector2(MathF.Round(right), MathF.Round(centerY + h * 0.5f));
+        var min = max - new Vector2(w, h);
+        // small rounding like the other badges: a full capsule with a 1 px translucent outline looked broken (AA gaps)
+        var r = MathF.Round(5f * dScale);
+
+        dl.AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.05f, 0.07f, 0.70f)), r);
+        dl.AddRectFilled(min, max, tint(accent, 0.12f), r);
+        dl.AddRect(min + new Vector2(0.5f, 0.5f), max - new Vector2(0.5f, 0.5f), tint(accent, 0.80f), r, ImDrawFlags.None, 1f);
+
+        dl.AddText(new Vector2(MathF.Round(min.X + iconSlot + 2f * dScale), MathF.Round(min.Y + (h - ts.Y) * 0.5f)), tint(accent, 1f), label);
+        if (ImGui.IsMouseHoveringRect(min, max))
+            ImGui.SetTooltip(label);
+    }
+
+    private bool _searchEditing;
+    private string _searchDraft = string.Empty;
+    private double _searchSavedAt = -10;
+
+    /// <summary>
+    /// The player's Search Info comment, wrapped, in a card like the other Profile fields. Edit → a text field with
+    /// Save / Cancel; saving runs the game's /searchcomment command (the game sends it, Gearlight sends nothing itself).
+    /// </summary>
+    private void DrawSearchCommentCard(float dScale)
+    {
+        var comment = _gameData.GetLocalSearchComment();
+        var dl = ImGui.GetWindowDrawList();
+        var availW = ImGui.GetContentRegionAvail().X;
+        var pos = ImGui.GetCursorScreenPos();
+        var padX = MathF.Round(10f * dScale);
+        var padY = MathF.Round(8f * dScale);
+        var wrapW = MathF.Max(60f, availW - padX * 2f);
+        var btnH = MathF.Round(22f * dScale);
+        var gap = MathF.Round(6f * dScale);
+        var hasText = !string.IsNullOrWhiteSpace(comment);
+        var text = hasText ? comment : Loc.T("Você ainda não escreveu uma Search Info.");
+        var inputH = MathF.Round(ImGui.GetTextLineHeight() * 4f + ImGui.GetStyle().FramePadding.Y * 2f);
+        var bodyH = _searchEditing ? inputH + ImGui.GetTextLineHeight() + 4f : ImGui.CalcTextSize(text, false, wrapW).Y;
+        var cardH = MathF.Round(padY * 3f + bodyH + btnH);
+
+        dl.AddRectFilled(pos, pos + new Vector2(availW, cardH), ImGui.ColorConvertFloat4ToU32(ColBgCard), 6f);
+        dl.AddRect(pos, pos + new Vector2(availW, cardH), ImGui.ColorConvertFloat4ToU32(_searchEditing ? ColGlassHairlineGold : ColBorder), 6f);
+
+        ImGui.SetCursorScreenPos(new Vector2(pos.X + padX, pos.Y + padY));
+        if (_searchEditing)
+        {
+            // multi-line like the game's own box: Enter starts a new line
+            ImGui.InputTextMultiline("##searchDraft", ref _searchDraft, 512, new Vector2(wrapW, inputH));
+            if (_searchDraft.Length == 0 && !ImGui.IsItemActive())
+                dl.AddText(ImGui.GetItemRectMin() + ImGui.GetStyle().FramePadding, ImGui.ColorConvertFloat4ToU32(ColTextDim), Loc.T("Escreva sua Search Info..."));
+            if (_searchDraft.Length > GameDataService.SearchCommentMaxChars)
+                _searchDraft = _searchDraft[..GameDataService.SearchCommentMaxChars];
+            ImGui.SetCursorScreenPos(new Vector2(pos.X + padX, ImGui.GetCursorScreenPos().Y + 2f));
+            ImGui.TextColored(ColTextDim, $"{_searchDraft.Length}/{GameDataService.SearchCommentMaxChars}");
+        }
+        else
+        {
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + wrapW);
+            ImGui.TextColored(hasText ? ColIvory : ColTextDim, text);
+            ImGui.PopTextWrapPos();
+        }
+
+        float W(string l)
+        {
+            using (_fonts.MiedingerSmall.Push()) return ImGui.CalcTextSize(l.ToUpperInvariant()).X + MathF.Round(28f * dScale);
+        }
+        var btnY = pos.Y + cardH - padY - btnH;
+        if (_searchEditing)
+        {
+            var saveLbl = Loc.T("Salvar");
+            var cancelLbl = Loc.T("Cancelar");
+            var sw = W(saveLbl);
+            var cw = W(cancelLbl);
+            ImGui.SetCursorScreenPos(new Vector2(pos.X + availW - padX - sw, btnY));
+            if (DrawFf80MiedingerButton("##searchSave", saveLbl, new Vector2(sw, btnH), true, dScale))
+            {
+                if (_gameData.SetSearchComment(_searchDraft))
+                {
+                    _searchEditing = false;
+                    _searchSavedAt = ImGui.GetTime();
+                    ShowToast(Loc.T("Search Info salva."));
+                }
+                else ShowToast(Loc.T("Não foi possível mudar a Search Info."));
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(Loc.T("Salva pelo comando /searchcomment do próprio jogo."));
+            ImGui.SetCursorScreenPos(new Vector2(pos.X + availW - padX - sw - gap - cw, btnY));
+            if (DrawFf80MiedingerButton("##searchCancel", cancelLbl, new Vector2(cw, btnH), false, dScale))
+                _searchEditing = false;
+        }
+        else
+        {
+            var editLbl = hasText ? Loc.T("Editar") : Loc.T("Escrever");
+            var ew = W(editLbl);
+            ImGui.SetCursorScreenPos(new Vector2(pos.X + availW - padX - ew, btnY));
+            if (DrawFf80MiedingerButton("##searchEdit", editLbl, new Vector2(ew, btnH), false, dScale))
+            {
+                _searchDraft = hasText ? text : string.Empty;
+                _searchEditing = true;
+            }
+            // the server takes a moment: a dim note right after saving
+            if (ImGui.GetTime() - _searchSavedAt < 4.0)
+            {
+                dl.AddText(new Vector2(pos.X + padX, btnY + (btnH - ImGui.GetTextLineHeight()) * 0.5f),
+                    ImGui.ColorConvertFloat4ToU32(ColTextDim), Loc.T("Atualizando..."));
+            }
+        }
+
+        ImGui.SetCursorScreenPos(pos);
+        ImGui.Dummy(new Vector2(availW, cardH + 2f));
     }
 
     private void DrawProfileKeyValueCard(string label, string value, uint iconId, Vector4 valColor, float dScale)

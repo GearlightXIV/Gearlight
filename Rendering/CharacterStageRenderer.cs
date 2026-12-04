@@ -2161,12 +2161,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private float _liveAfter;          // seconds since the extraction task ended
     private ushort _liveIdleTimeline;  // the character's body timeline right before the extraction
     private bool _liveSawAction;       // the character left that stance at least once (the animation really started)
+    private bool _liveArmed;           // a repair was just sent: waiting for the character's animation to start
     private const float LiveBlendIn = 0.25f, LiveBlendOut = 0.6f, LiveMaxAfter = 4f; // a failed meld animates longer
 
     private static CharacterBase* AsCharacterBase(DrawObject* d)
         => d != null && d->Object.GetObjectType() == ObjectType.CharacterBase ? (CharacterBase*)d : null;
 
-    public void SetLivePoseFromPlayer(bool extracting)
+    /// <param name="extracting">A materia action is running: copy the bones right away.</param>
+    /// <param name="armedForAction">An action that may animate was just sent (repair): copy the bones only once the
+    /// character's body timeline leaves its stance, so nothing changes on the stage if no animation plays.</param>
+    public void SetLivePoseFromPlayer(bool extracting, bool armedForAction = false)
     {
         var lp = _objectTable.LocalPlayer;
         var world = lp != null && lp.Address != nint.Zero ? (Character*)lp.Address : null;
@@ -2181,6 +2185,21 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
         var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0f, 0.1f);
         var worldBody = (ushort)world->Timeline.TimelineSequencer.GetSlotTimeline(0);
+        if (!armedForAction) _liveArmed = false;
+        else if (!extracting && !_customPose.HasLiveSource)
+        {
+            if (!_liveArmed)
+            {
+                _liveArmed = true;
+                _liveIdleTimeline = worldBody; // the stance before the action
+                return;
+            }
+            if (worldBody == _liveIdleTimeline) return; // not animating (yet): the stage keeps its own pose
+            _liveSawAction = true;
+            _liveAfter = 0f;
+            _log.Information($"[Gearlight] Palco: copiando os ossos do personagem (reparo, timeline {worldBody}, postura {_liveIdleTimeline}).");
+            _customPose.SetLiveSource(body, 0f, null); // starts at weight 0, blended in below
+        }
         bool follow;
         if (extracting)
         {
