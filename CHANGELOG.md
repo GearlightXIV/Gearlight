@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.46
+
+- Glamourer: items and dyes you change by hand in Glamourer now show on your character in Gearlight (worn look only; other gearsets and Glamour Plates keep their own gear). A design's "hat invisible" / visor is followed too, unless you set the headgear toggle in Gearlight.
+- The headgear toggle beside HEAD now shows the real state and your choice wins over Glamourer and the gearset.
+- Game menus: when a game window (Character, Inventory...) opens under Gearlight, Gearlight turns see-through and lets your clicks reach the game until it closes. Can be turned off in Settings.
+- Showcase: the shared lighting now shows on the Examine view, and custom lighting is shared too.
+
 ## 0.1.45
 
 - Dye preview: the dye palette now opens in a popup beside the gear slot (like Try On) instead of covering the character.

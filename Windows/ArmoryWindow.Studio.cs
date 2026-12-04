@@ -262,6 +262,11 @@ public sealed partial class ArmoryWindow
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando."));
 
+        var fadeMenus = _config.FadeOverGameMenus;
+        if (ImGui.Checkbox(Loc.T("Ficar transparente sob menus do jogo"), ref fadeMenus)) { _config.FadeOverGameMenus = fadeMenus; _config.Save(); }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Quando uma janela do jogo (Character, Inventory...) abre por baixo do Gearlight, ele fica quase invisível e os cliques passam para o jogo até ela fechar."));
+
         DrawPhotoFolderSetting();
 
         var hotkey = _config.EnableOpenHotkey;

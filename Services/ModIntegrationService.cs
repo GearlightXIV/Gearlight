@@ -137,7 +137,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
     public nint LocalPlayerAddress { get; set; }
 
     /// <summary>
-    /// Hash of the local player's live Glamourer Customizations (0 when unavailable). The stage polls it: Glamourer's
+    /// Hash of the local player's live Glamourer Customizations + gear (0 when unavailable). The stage polls it: Glamourer's
     /// change event alone didn't reliably reach us.
     /// </summary>
     public int LiveGlamourerCustomizeHash()
@@ -151,6 +151,12 @@ public sealed unsafe class ModIntegrationService : IDisposable
             foreach (var prop in cust.Properties())
                 if (prop.Value is JObject o)
                     h.Add($"{prop.Name}={o["Value"]}");
+            // gear changed by hand in Glamourer (item / dyes) reloads the worn look too
+            if (state["Equipment"] is JObject eq)
+                foreach (var (key, _, _) in EquipmentSlotMap)
+                    if (eq[key] is JObject s)
+                        h.Add($"{key}={s["ItemId"]}/{s["Stain"]}/{s["Stain2"]}");
+            h.Add($"hat={state["Equipment"]?["Hat"]?["Show"]}/visor={state["Equipment"]?["Visor"]?["IsToggled"]}");
             return h.ToHashCode() | 1; // never 0
         }
         catch
@@ -158,6 +164,12 @@ public sealed unsafe class ModIntegrationService : IDisposable
             return 0;
         }
     }
+
+    /// <summary>
+    /// Glamourer application bits for the live gear: armor (1) + customizations (2) + weapons (4) + accessories (8) +
+    /// meta (16: hat shown / visor, only when Gearlight's own headgear / visor toggles aren't set).
+    /// </summary>
+    private const int LiveGearFlags = 1 | 2 | 4 | 8 | 16;
 
     private void OnGlamourerStateChanged(nint address)
     {
@@ -180,6 +192,23 @@ public sealed unsafe class ModIntegrationService : IDisposable
             if (state["Customize"] is JObject cust)
                 foreach (var prop in cust.Properties())
                     if (prop.Value is JObject o) o["Apply"] = true;
+            // same for the gear slots; custom models that aren't real items (ids above 32 bits) are dropped so the
+            // slot keeps the gearset's piece instead of turning empty
+            if (state["Equipment"] is JObject eq)
+                foreach (var (key, _, _) in EquipmentSlotMap)
+                {
+                    if (eq[key] is not JObject slot) continue;
+                    if (ReadUlong(slot["ItemId"]) > uint.MaxValue) { eq.Remove(key); continue; }
+                    slot["Apply"] = true;
+                    slot["ApplyStain"] = true;
+                }
+            // hat shown/hidden and visor (a design applied by hand with "hat invisible"); the weapon's show flag is
+            // left alone (Gearlight's own weapon toggle)
+            if (state["Equipment"] is JObject meta)
+            {
+                if (meta["Hat"] is JObject hat) hat["Apply"] = true;
+                if (meta["Visor"] is JObject visor) visor["Apply"] = true;
+            }
             return state;
         }
         catch (Exception ex)
@@ -434,7 +463,8 @@ public sealed unsafe class ModIntegrationService : IDisposable
         bool closeVisorOverride,
         bool weaponHidden,
         bool appearanceOnly = false,
-        bool liveAppearance = false)
+        bool liveAppearance = false,
+        bool liveGear = false)
     {
         GlamourerApplied = false;
         AppliedDesignCount = 0;
@@ -455,7 +485,8 @@ public sealed unsafe class ModIntegrationService : IDisposable
             bool LiveOnly()
             {
                 if (!liveAppearance || GetLiveGlamourerState() is not { } liveOnly) return false;
-                ApplyDesignJsonToCharacterData(data, liveOnly, 2, useHeadgearOverride, closeVisorOverride);
+                ApplyDesignJsonToCharacterData(data, liveOnly, liveGear ? LiveGearFlags : 2, useHeadgearOverride, closeVisorOverride,
+                    item => _gameData.IsItemEquippableByJob(item, classJobId));
                 GlamourerApplied = true;
                 _log.Information($"[Gearlight] Glamourer Pre-Setup Patch(Job={classJobId}, GS={gearsetId}): [estado atual]");
                 return true;
@@ -516,10 +547,12 @@ public sealed unsafe class ModIntegrationService : IDisposable
             data->WeaponHidden = weaponHidden;
 
             // The character as it is now: Glamourer's live state carries face / hair changed by hand (not saved in any
-            // automation). Only its Customizations are used; the gear keeps the automation / gearset logic above.
+            // automation). On the worn look (liveGear) its gear too — items / dyes changed by hand in Glamourer (the
+            // state already includes the automation); other gearsets / plates keep only its Customizations.
             if (liveAppearance && GetLiveGlamourerState() is { } live)
             {
-                ApplyDesignJsonToCharacterData(data, live, 2, useHeadgearOverride, closeVisorOverride);
+                ApplyDesignJsonToCharacterData(data, live, liveGear ? LiveGearFlags : 2, useHeadgearOverride, closeVisorOverride,
+                    item => _gameData.IsItemEquippableByJob(item, classJobId));
                 appliedNames.Add("estado atual");
             }
 

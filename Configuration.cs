@@ -174,6 +174,8 @@ public class Configuration : IPluginConfiguration
     public bool PhotoShowGear { get; set; } = false;
     /// <summary>Turns off the UI animations (drawers sliding, slots appearing, hover easing, EXP fill, ILV count, banner sweep).</summary>
     public bool ReduceAnimations { get; set; } = false;
+    /// <summary>A game window opened over Gearlight makes it a see-through ghost that lets the mouse through.</summary>
+    public bool FadeOverGameMenus { get; set; } = true;
     /// <summary>Every custom image the user added (Backgrounds → Custom); CustomBackgroundPath is the one in use.</summary>
     public List<string> CustomBackgroundPaths { get; set; } = new();
     /// <summary>True: each job remembers its own background. False: one background for every job.</summary>

@@ -368,6 +368,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             var dt = ImGui.GetIO().DeltaTime;
         _backdropRenderer.AdvanceTime(dt);
         TickUiAnimations();
+        TickPassThrough(ImGui.GetWindowPos(), ImGui.GetWindowPos() + ImGui.GetWindowSize());
 
         if (!_supersampleWarned && _stageRenderer.SupersamplingDisabledReason != null)
         {
@@ -727,6 +728,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         finally
         {
             TourRestoreMouse(); // never leave the mouse hidden for whatever draws after us
+            ApplyPassThrough();
             baseFont.Dispose();
             ImGui.PopStyleVar();
         }
@@ -1567,7 +1569,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     var nextHide = !helmHidden;
                     if (_inspect == null)
                     {
-                        _config.UseHeadgearOverride = nextHide;
+                        // an explicit choice either way: "show" must also beat a Glamourer design / gearset that hides it
+                        _config.UseHeadgearOverride = true;
                         _config.HideHeadgearOverride = nextHide;
                         _config.Save();
                     }

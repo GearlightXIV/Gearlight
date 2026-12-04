@@ -747,5 +747,8 @@
   "Atualizando...": "更新中...",
   "Search Info salva.": "サーチ情報を保存しました。",
   "Não foi possível mudar a Search Info.": "サーチ情報を変更できませんでした。",
-  "Salva pelo comando /searchcomment do próprio jogo.": "ゲームの /searchcomment コマンドで保存します。"
+  "Salva pelo comando /searchcomment do próprio jogo.": "ゲームの /searchcomment コマンドで保存します。",
+  "Ficar transparente sob menus do jogo": "ゲームのメニューの下では透明にする",
+  "Quando uma janela do jogo (Character, Inventory...) abre por baixo do Gearlight, ele fica quase invisível e os cliques passam para o jogo até ela fechar.": "ゲームのウィンドウ（キャラクター、所持品など）がGearlightの下に開くと、閉じるまでGearlightはほぼ透明になり、クリックはゲームに届きます。",
+  "Gearlight transparente enquanto a janela do jogo \"{0}\" estiver aberta": "ゲームのウィンドウ「{0}」が開いている間、Gearlightは透明になります"
 }

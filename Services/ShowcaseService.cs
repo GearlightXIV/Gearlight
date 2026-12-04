@@ -23,6 +23,8 @@ public sealed class ShowcaseJob
     [JsonProperty("hideHelm", NullValueHandling = NullValueHandling.Ignore)] public bool? HideHeadgear { get; set; }
     [JsonProperty("closeVisor", NullValueHandling = NullValueHandling.Ignore)] public bool? CloseVisor { get; set; }
     [JsonProperty("light", NullValueHandling = NullValueHandling.Ignore)] public int? Lighting { get; set; }
+    /// <summary>Custom lighting: dir R,G,B (0-255), dir brightness (0-100), vertical, horizontal angle, amb R,G,B, amb brightness.</summary>
+    [JsonProperty("lc", NullValueHandling = NullValueHandling.Ignore)] public int[]? CustomLight { get; set; }
     [JsonProperty("cam", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseCamera? Camera { get; set; }
     [JsonProperty("gaze", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseGaze? Gaze { get; set; }
     [JsonProperty("bg", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseBackground? Background { get; set; }

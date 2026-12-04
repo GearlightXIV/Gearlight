@@ -747,5 +747,8 @@
   "Atualizando...": "Mise à jour...",
   "Search Info salva.": "Infos de recherche enregistrées.",
   "Não foi possível mudar a Search Info.": "Impossible de modifier les infos de recherche.",
-  "Salva pelo comando /searchcomment do próprio jogo.": "Enregistré avec la commande /searchcomment du jeu."
+  "Salva pelo comando /searchcomment do próprio jogo.": "Enregistré avec la commande /searchcomment du jeu.",
+  "Ficar transparente sob menus do jogo": "Devenir transparent sous les menus du jeu",
+  "Quando uma janela do jogo (Character, Inventory...) abre por baixo do Gearlight, ele fica quase invisível e os cliques passam para o jogo até ela fechar.": "Quand une fenêtre du jeu (Personnage, Inventaire...) s'ouvre sous Gearlight, Gearlight devient presque invisible et les clics vont au jeu jusqu'à sa fermeture.",
+  "Gearlight transparente enquanto a janela do jogo \"{0}\" estiver aberta": "Gearlight est transparent tant que la fenêtre du jeu « {0} » est ouverte"
 }

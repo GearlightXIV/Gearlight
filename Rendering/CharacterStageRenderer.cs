@@ -208,7 +208,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     }
     public bool WeaponDrawn => InspectMode ? _inspectWeaponDrawn : _weaponDrawn;
     public bool WeaponHidden => InspectMode ? _inspectWeaponHidden : _weaponHidden;
-    public bool EffectiveHeadgearHidden => InspectMode ? _inspectHelmHidden : (_config.UseHeadgearOverride && _config.HideHeadgearOverride);
+    // without Gearlight's own toggle the headgear follows the gearset / Glamourer: report what the stage was built with
+    public bool EffectiveHeadgearHidden => InspectMode ? _inspectHelmHidden
+        : _config.UseHeadgearOverride ? _config.HideHeadgearOverride : _builtHeadgearHidden;
+    private bool _builtHeadgearHidden;
     public bool EffectiveVisorClosed => InspectMode ? _inspectVisorClosed : _config.CloseVisorOverride;
     public int? PreviewingGearsetId => _previewingGearsetId;
 
@@ -1183,7 +1186,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                     _config.CloseVisorOverride,
                     _weaponHidden,
                     appearanceOnly: glamourerAppearanceOnly,
-                    liveAppearance: forceLiveGlamourer || (_previewingGearsetId == null && !glamourerAppearanceOnly)); // worn look: Glamourer's live face/hair
+                    liveAppearance: forceLiveGlamourer || (_previewingGearsetId == null && !glamourerAppearanceOnly), // worn look: Glamourer's live face/hair
+                    liveGear: !inspect && _previewingGearsetId == null && !glamourerAppearanceOnly); // and the gear changed by hand in Glamourer
             }
 
             // weapons tried on in the Try On drawer (they can't be swapped live, see _weaponTryOn)
@@ -1196,6 +1200,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _triedItems[wslot] = w;
             }
 
+            if (!inspect) _builtHeadgearHidden = data->HeadgearHidden;
             var itemsDiag = string.Join(",", itemIds.ToArray());
             _log.Information($"[Gearlight] BuildCleanCharacterData(Job={classJobId}, GS={gearsetId}, active={_previewingGearsetId == null}): Items=[{itemsDiag}] Gl=[{glasses0},{glasses1}]");
 
@@ -3210,6 +3215,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             ApplyInspectWeaponAndGear(animateDraw: false);
             return;
         }
+        _builtHeadgearHidden = hideHeadgear;
         if (_charaView == null || !IsReady) return;
         _charaView->ToggleGearVisibility(hideHeadgear, _weaponHidden, closeVisor, false);
     }
@@ -3245,12 +3251,34 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         };
     }
 
+    /// <summary>Lighting values as the showcase's compact int array (colours 0-255, brightness 0-100, angles).</summary>
+    public static int[] PackLighting((Vector3 DirColor, float DirBrightness, short DirVertical, short DirHorizontal, Vector3 AmbColor, float AmbBrightness) v)
+    {
+        static int C(float f) => Math.Clamp((int)MathF.Round(f * 255f), 0, 255);
+        static int B(float f) => Math.Clamp((int)MathF.Round(f * 100f), 0, 100);
+        return [C(v.DirColor.X), C(v.DirColor.Y), C(v.DirColor.Z), B(v.DirBrightness), v.DirVertical, v.DirHorizontal,
+            C(v.AmbColor.X), C(v.AmbColor.Y), C(v.AmbColor.Z), B(v.AmbBrightness)];
+    }
+
+    private static (Vector3, float, short, short, Vector3, float)? UnpackLighting(int[]? a)
+    {
+        if (a is not { Length: 10 }) return null;
+        static float C(int i) => Math.Clamp(i, 0, 255) / 255f;
+        static float B(int i) => Math.Clamp(i, 0, 100) / 100f;
+        return (new Vector3(C(a[0]), C(a[1]), C(a[2])), B(a[3]), (short)Math.Clamp(a[4], -180, 180), (short)Math.Clamp(a[5], -180, 180),
+            new Vector3(C(a[6]), C(a[7]), C(a[8])), B(a[9]));
+    }
+
+    /// <summary>The examined player's shared lighting (custom values or preset), null when they shared none.</summary>
+    private (Vector3 DirColor, float DirBrightness, short DirVertical, short DirHorizontal, Vector3 AmbColor, float AmbBrightness)? ShowcaseLightValues =>
+        _showcaseCustomLight ?? (_showcaseLighting is { } p ? GetLightingValues(p) : null);
+
     public void ApplyLighting()
     {
         if (_charaView == null || !_isSetup) return;
 
-        var preset = InspectMode && _showcaseLighting.HasValue ? _showcaseLighting.Value : _config.Lighting;
-        var (dirColor, dirBright, dirVert, dirHoriz, ambColor, ambBright) = GetLightingValues(preset);
+        var (dirColor, dirBright, dirVert, dirHoriz, ambColor, ambBright) =
+            InspectMode && ShowcaseLightValues is { } sv ? sv : GetLightingValues(_config.Lighting);
 
         _charaView->SetDirectionalLightingColor(
             (uint)Math.Clamp((int)(dirColor.X * 255f), 0, 255),
@@ -3411,6 +3439,39 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private readonly HashSet<nint> _showcaseVfxBefore = new(); // VFX objects in the world before the emote was played on ch
     private bool _showcaseVfxLogged;
     private LightingPreset? _showcaseLighting;
+    private (Vector3 DirColor, float DirBrightness, short DirVertical, short DirHorizontal, Vector3 AmbColor, float AmbBrightness)? _showcaseCustomLight;
+    private nint _lightShim;          // fake CharaViewPortrait: only +0x18 (CameraManager) and +0x354..+0x35F are touched
+    private bool _gameInspectLightLogged;
+
+    /// <summary>
+    /// The shared lighting on the game's own Examine CharaView. Only CharaViewPortrait has lighting setters, but they
+    /// just store the values at +0x354..+0x35F and forward them to the CameraManager at +0x18, whose +0x10 is the
+    /// CharaView slot: the light lives in a per-slot table (checked in the 7.x client: 0x9D7790 / 0x9D7880 → 0x269730 /
+    /// 0x269650, 64-byte stride). The base CharaView has the same CameraManager at +0x18, so the setters run on a small
+    /// stand-in block holding that pointer — never on the agent's CharaView itself (it has no fields at +0x354).
+    /// </summary>
+    private void ApplyShowcaseLightingTo(CharaView* cv)
+    {
+        if (ShowcaseLightValues is not { } v || cv == null || cv->CameraManager == 0) return;
+        if (_lightShim == 0)
+        {
+            _lightShim = System.Runtime.InteropServices.Marshal.AllocHGlobal(0x400);
+            new Span<byte>((void*)_lightShim, 0x400).Clear();
+        }
+        *(nint*)(_lightShim + 0x18) = cv->CameraManager;
+        var p = (CharaViewPortrait*)_lightShim;
+        static uint C(float f) => (uint)Math.Clamp((int)(f * 255f), 0, 255);
+        p->SetDirectionalLightingColor(C(v.DirColor.X), C(v.DirColor.Y), C(v.DirColor.Z));
+        p->SetDirectionalLightingBrightness((byte)Math.Clamp((int)(v.DirBrightness * 100f), 0, 100));
+        p->SetDirectionalLightingAngle(v.DirVertical, v.DirHorizontal);
+        p->SetAmbientLightingColor(C(v.AmbColor.X), C(v.AmbColor.Y), C(v.AmbColor.Z));
+        p->SetAmbientLightingBrightness((byte)Math.Clamp((int)(v.AmbBrightness * 100f), 0, 100));
+        if (!_gameInspectLightLogged)
+        {
+            _gameInspectLightLogged = true;
+            _log.Information($"[Gearlight] Vitrine: iluminação aplicada no Examine do jogo (slot {*(int*)(cv->CameraManager + 0x10)}, custom={_showcaseCustomLight != null}, preset={_showcaseLighting}).");
+        }
+    }
     private Configuration? _showcaseBgConfig;  // their background while it is shown (never saved)
     private Configuration? _inspectDefaultBgConfig;
     private ParticleStyle? _showcaseParticles;
@@ -3605,6 +3666,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _showcaseLighting = job.Lighting is { } l && Enum.IsDefined(typeof(LightingPreset), l) && (LightingPreset)l != LightingPreset.Custom
             ? (LightingPreset)l
             : null;
+        _showcaseCustomLight = UnpackLighting(job.CustomLight);
+        _gameInspectLightLogged = false;
         ApplyLighting();
 
         // Background & Particles (FollowCurrentZoneBg MUST be false so viewer's current zone doesn't override owner's region!)
@@ -3634,7 +3697,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void ClearInspectShowcase()
     {
-        if (!_inspectShowcaseActive && _inspectShowcasePose == 0 && _showcaseBgConfig == null && _showcaseParticles == null && _showcaseLighting == null) return;
+        if (!_inspectShowcaseActive && _inspectShowcasePose == 0 && _showcaseBgConfig == null && _showcaseParticles == null && _showcaseLighting == null && _showcaseCustomLight == null) return;
         _inspectShowcaseActive = false;
         _inspectShowcasePose = 0;
         _showcasePaused = false;
@@ -3658,6 +3721,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _showcaseVfxBefore.Clear();
         _showcaseVfxLogged = false;
         _showcaseLighting = null;
+        _showcaseCustomLight = null;
         _customPose.SetMirrorGaze(false, false, Vector2.Zero);
         _customPose.SetMirrorScaleSource(null);
         _customPose.SetMirror(null, null);
@@ -3757,6 +3821,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var cv = (CharaView*)&agent->CharaView;
         var ch = cv->State >= 6 ? cv->GetCharacter() : null;
         var own = _charaView != null ? _charaView->GetCharacter() : null;
+        if (cv->State >= 6) ApplyShowcaseLightingTo(cv);
         // showcase: our (hidden) actor plays the shared pose/emote, its bones, weapons and emote prop (e.g. /tea cup)
         // drive the game's Examine actor (which renders with their synced mods)
         if (_inspectShowcaseActive && ch != null && own != null && ch->GameObject.DrawObject != null && own->GameObject.DrawObject != null)
@@ -4421,6 +4486,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _disposed = true;
         if (_isSetup && !_skipShutdownSave) SaveSceneSnapshot();
         ClearInspectShowcase();
+        if (_lightShim != 0) { System.Runtime.InteropServices.Marshal.FreeHGlobal(_lightShim); _lightShim = 0; }
         _customPose.SetLiveSource(null);
         SetPosePropHidden(false);
         RestoreGameInspectBackground();

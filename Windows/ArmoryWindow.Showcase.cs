@@ -206,6 +206,7 @@ public sealed partial class ArmoryWindow
                 HideHeadgear = st is { UseHeadgearOverride: true } && st.HideHeadgearOverride,
                 CloseVisor = st is { CloseVisorOverride: true } ? true : null,
                 Lighting = lighting != LightingPreset.Custom ? (int)lighting : null,
+                CustomLight = lighting == LightingPreset.Custom ? CharacterStageRenderer.PackLighting(_stageRenderer.GetLightingValues(LightingPreset.Custom)) : null,
                 Camera = cam,
                 Gaze = gaze,
                 Background = bg,
