@@ -1,9 +1,12 @@
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 
 namespace Gearlight.Services;
@@ -106,7 +109,13 @@ public sealed unsafe class InspectService : IDisposable
     /// <summary>The game's Examine window received a player's data: its 3D model is about to load.</summary>
     public event Action? GameWindowLoading;
 
-    public InspectService(IGameGui gameGui, IObjectTable objectTable, ITargetManager targets, IAddonLifecycle lifecycle, GameDataService gameData, Configuration config, IPluginLog log)
+    private delegate void SetModelDataDelegate(CharaView* thisPtr, CharaViewModelData* data);
+    private delegate void CopyFromCharacterDelegate(CharaViewModelData* thisPtr, Character* character);
+
+    private readonly Hook<SetModelDataDelegate>? _setModelDataHook;
+    private readonly Hook<CopyFromCharacterDelegate>? _copyFromCharacterHook;
+
+    public InspectService(IGameGui gameGui, IObjectTable objectTable, ITargetManager targets, IAddonLifecycle lifecycle, IGameInteropProvider gameInterop, GameDataService gameData, Configuration config, IPluginLog log)
     {
         _gameGui = gameGui;
         _objectTable = objectTable;
@@ -118,14 +127,169 @@ public sealed unsafe class InspectService : IDisposable
         _gameData = gameData;
         _config = config;
         _log = log;
+
+        try
+        {
+            var setModelDataAddr = (nint)CharaView.MemberFunctionPointers.SetModelData;
+            if (setModelDataAddr != nint.Zero)
+            {
+                _setModelDataHook = gameInterop.HookFromAddress<SetModelDataDelegate>(setModelDataAddr, SetModelDataDetour);
+                _setModelDataHook.Enable();
+            }
+            var copyFromCharaAddr = (nint)CharaViewModelData.MemberFunctionPointers.CopyFromCharacter;
+            if (copyFromCharaAddr != nint.Zero)
+            {
+                _copyFromCharacterHook = gameInterop.HookFromAddress<CopyFromCharacterDelegate>(copyFromCharaAddr, CopyFromCharacterDetour);
+                _copyFromCharacterHook.Enable();
+            }
+            _log.Information($"[Gearlight] Inspect hooks ativos: SetModelData={_setModelDataHook != null}, CopyFromCharacter={_copyFromCharacterHook != null}.");
+        }
+        catch (Exception ex)
+        {
+            _log.Warning(ex, "[Gearlight] Inspect: falha ao ativar hooks de CharaView (troca de raça por sync).");
+        }
     }
 
     public void Dispose()
     {
         CloseGameWindow();
+        _setModelDataHook?.Dispose();
+        _copyFromCharacterHook?.Dispose();
         _lifecycle.UnregisterListener(AddonEvent.PostSetup, AddonName, OnWindowSetup);
         _lifecycle.UnregisterListener(AddonEvent.PostRefresh, AddonName, OnWindowData);
         _lifecycle.UnregisterListener(AddonEvent.PostRequestedUpdate, AddonName, OnWindowData);
+    }
+
+    private void SetModelDataDetour(CharaView* thisPtr, CharaViewModelData* data)
+    {
+        try
+        {
+            if (_config.UseGearlightInspect && thisPtr != null && data != null)
+            {
+                var agent = AgentInspect.Instance();
+                if (agent != null && thisPtr == (CharaView*)&agent->CharaView)
+                {
+                    var worldChara = FindWorldInspectedStrict(agent);
+                    if (worldChara != null)
+                    {
+                        PatchModelDataFromWorld(data, worldChara, "SetModelData", thisPtr->State);
+                    }
+                    else
+                    {
+                        _log.Debug($"[Gearlight] Inspect SetModelData: jogador não encontrado no mundo (req={agent->RequestEntityId:X}, cur={agent->CurrentEntityId:X}, raça={data->CustomizeData.Race}, State={thisPtr->State}).");
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Inspect: falha no hook SetModelData.");
+        }
+        _setModelDataHook!.Original(thisPtr, data);
+    }
+
+    private void CopyFromCharacterDetour(CharaViewModelData* thisPtr, Character* character)
+    {
+        _copyFromCharacterHook!.Original(thisPtr, character);
+        try
+        {
+            if (!_config.UseGearlightInspect || thisPtr == null || character == null) return;
+            var agent = AgentInspect.Instance();
+            if (agent == null || !agent->AgentInterface.IsAgentActive()) return;
+            var cv = (CharaView*)&agent->CharaView;
+            if (thisPtr == &cv->ModelData)
+                PatchModelDataFromWorld(thisPtr, character, "CopyFromCharacter", cv->State);
+        }
+        catch (Exception ex)
+        {
+            _log.Debug(ex, "[Gearlight] Inspect: falha no hook CopyFromCharacter.");
+        }
+    }
+
+    /// <summary>
+    /// Strict world-actor lookup for the Examine hooks: if AgentInspect names a specific EntityId (RequestEntityId /
+    /// CurrentEntityId), only match that exact player (never fall back to an unrelated target when examining far away).
+    /// </summary>
+    private Character* FindWorldInspectedStrict(AgentInspect* agent)
+    {
+        if (agent->RequestEntityId is not (0 or 0xE0000000))
+        {
+            var o = _objectTable.SearchByEntityId(agent->RequestEntityId);
+            return o is Dalamud.Game.ClientState.Objects.Types.ICharacter && o.Address != nint.Zero ? (Character*)o.Address : null;
+        }
+        if (agent->CurrentEntityId is not (0 or 0xE0000000))
+        {
+            var o = _objectTable.SearchByEntityId(agent->CurrentEntityId);
+            return o is Dalamud.Game.ClientState.Objects.Types.ICharacter && o.Address != nint.Zero ? (Character*)o.Address : null;
+        }
+        if (_targets.Target is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter t && t.Address != nint.Zero)
+            return (Character*)t.Address;
+        if (_targets.SoftTarget is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter st && st.Address != nint.Zero)
+            return (Character*)st.Address;
+        return null;
+    }
+
+    /// <summary>
+    /// Patches CharaViewModelData with the inspected player's live world Human model (Glamourer / Lightless / Mare
+    /// race, sex, tribe, face, hair, gear, weapons and glasses) BEFORE AgentInspect's CharaView builds its DrawObject.
+    /// Building the CharaView natively with the synced body avoids race/skeleton mismatches and keeps it in the
+    /// offscreen CharaView render pass.
+    /// </summary>
+    private void PatchModelDataFromWorld(CharaViewModelData* data, Character* worldChara, string source, uint cvState)
+    {
+        var worldModel = (CharacterBase*)worldChara->GameObject.DrawObject;
+        if (worldModel == null || worldModel->GetModelType() != CharacterBase.ModelType.Human) return;
+        var worldHuman = (Human*)worldModel;
+
+        var oldCust = data->CustomizeData;
+        var newCust = worldHuman->Customize;
+        var bodyDiffers = oldCust.Race != newCust.Race || oldCust.Sex != newCust.Sex
+                          || oldCust.Tribe != newCust.Tribe || oldCust.BodyType != newCust.BodyType;
+
+        data->CustomizeData = newCust;
+
+        var eq = data->EquipmentModelIds;
+        for (var i = 0; i < 10 && i < eq.Length; i++)
+        {
+            var id = worldHuman->EquipmentModels[i];
+            if (i == 0 && id.Value == 0)
+            {
+                if (worldChara->DrawData.EquipmentModelIds[0].Value != 0)
+                    id = worldChara->DrawData.EquipmentModelIds[0];
+                else if (eq[0].Value != 0)
+                    id = eq[0];
+            }
+            eq[i] = id;
+        }
+
+        var wp = data->WeaponModelIds;
+        for (var w = 0; w < 2 && w < wp.Length; w++)
+        {
+            var wm = worldChara->DrawData.Weapon((DrawDataContainer.WeaponSlot)w).Weapon;
+            if (wm != null && wm->ModelSetId != 0)
+            {
+                wp[w] = new WeaponModelId
+                {
+                    Id = wm->ModelSetId,
+                    Type = wm->SecondaryId,
+                    Variant = (byte)wm->Variant,
+                    Stain0 = wm->Stain0,
+                    Stain1 = wm->Stain1,
+                };
+            }
+        }
+
+        var gl = data->GlassesIds;
+        for (var g = 0; g < gl.Length && g < worldChara->DrawData.GlassesIds.Length; g++)
+            gl[g] = worldChara->DrawData.GlassesIds[g];
+
+        // Clear Penumbra's actor cache BEFORE CharaView spawns the new body/skeleton so synced mods load from frame 0.
+        GameWindowLoading?.Invoke();
+
+        if (bodyDiffers)
+            _log.Information($"[Gearlight] Inspect {source}: corpo do mundo aplicado antes de criar o modelo (raça {oldCust.Race}->{newCust.Race}, tribo {oldCust.Tribe}->{newCust.Tribe}, sexo {oldCust.Sex}->{newCust.Sex}, State={cvState}).");
+        else
+            _log.Information($"[Gearlight] Inspect {source}: visual do mundo sincronizado antes de criar o modelo (raça {newCust.Race}, State={cvState}).");
     }
 
     private void OnWindowSetup(AddonEvent type, AddonArgs args)
@@ -371,6 +535,12 @@ public sealed unsafe class InspectService : IDisposable
         var avgIlv = (short)(ilvSum / count);
 
         var draw = &chara->DrawData;
+        // Prefer the live Human model's Customize over DrawData.CustomizeData: Glamourer/Lightless race swaps
+        // update Human.Customize in place while DrawData still holds the server's original race/tribe.
+        var charaModel = (CharacterBase*)chara->GameObject.DrawObject;
+        var liveCustomize = charaModel != null && charaModel->GetModelType() == CharacterBase.ModelType.Human
+            ? ((Human*)charaModel)->Customize
+            : draw->CustomizeData;
         var gs = new GearsetInfo(
             Id: GameDataService.InspectGearsetId,
             Name: name,
@@ -396,7 +566,7 @@ public sealed unsafe class InspectService : IDisposable
         var comment = agent->SearchComment.ToString();
         _log.Information($"[Gearlight] Inspect diag: nível struct={chara->CharacterData.Level}, nível Dalamud={(obj as Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter)?.Level}, job={classJobId}, iLv médio={avgIlv}, fonte={(obj != null ? "mundo" : "prévia do Examine")}.");
 
-        return new InspectSnapshot(entityId, name, world, gs, draw->CustomizeData, draw->VieraEarsHidden,
+        return new InspectSnapshot(entityId, name, world, gs, liveCustomize, draw->VieraEarsHidden,
             string.IsNullOrWhiteSpace(fcTag) ? null : fcTag,
             string.IsNullOrWhiteSpace(fcName) ? null : fcName.Trim(),
             string.IsNullOrWhiteSpace(comment) ? null : comment);

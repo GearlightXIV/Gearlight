@@ -668,7 +668,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         // Built (off-thread) as soon as it's wanted, even while the model is still loading: it used to wait for the
         // CharaView to reach state 4, so a job's background came in well after its gear (later still with heavy
         // mods). Only binding it to the stage needs the CharaView that far.
-        var bgConfig = InspectMode && _showcaseBgConfig != null ? _showcaseBgConfig : _config; // an examined player's showcase
+        var bgConfig = InspectMode
+            ? (_showcaseBgConfig ?? GetInspectDefaultBgConfig())
+            : _config; // examined player: their showcase bg, else the current zone's region artwork (never the viewer's own)
         var kTex = _bgTexture.EnsureForConfig(bgConfig, _stageAspect, desiredHeroAspect, _clientState.TerritoryType);
         if (_charaView->State < 4) return;
 
@@ -811,6 +813,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (!InspectMode && !_tryOnStanding && _stageJobId != 0) StoreJobStage(_stageJobId);
         ClearInspectShowcase(); // another player: their own showcase (if any) is applied once the stage is up
         InspectMode = true; // MUST be set before StashForInspect() so ApplyCameraPreset never mutates _config.CameraPreset!
+        RefreshBackground(); // switch off the viewer's own background immediately (current zone until/unless Showcase overrides)
         StashForInspect();
         _inspectSelfPreview = selfPreview;
         _inspectWeaponDrawn = false;
@@ -831,7 +834,6 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _gameInspectRedrawFrames = 0;
         _gameInspectLookPending = false;
         _gameInspectBodySwapTried = false;
-        _gameInspectBodySwapStage = 0;
         _previewingGearsetId = GameDataService.InspectGearsetId; // also stops the "local gear changed" auto-reload
         try
         {
@@ -3247,8 +3249,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _gameInspectRedrawPending;
     private uint _inspectTargetEntityId;
     private int _gameInspectRedrawFrames;
-    private bool _gameInspectBodySwapTried;
-    private int _gameInspectBodySwapStage; // frames since the body swap was asked (for one diagnostic line) // the examined player's world body (race...) was pushed to the Examine CharaView once
+    private bool _gameInspectBodySwapTried; // logged once per examined player when the world body differs
     private bool _gameInspectLookPending;
     private int _gameInspectDiagFrames;
     private int _gameInspectLookSettle;
@@ -3378,6 +3379,23 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private bool _showcaseVfxLogged;
     private LightingPreset? _showcaseLighting;
     private Configuration? _showcaseBgConfig;  // their background while it is shown (never saved)
+    private Configuration? _inspectDefaultBgConfig;
+    private ParticleStyle? _showcaseParticles;
+
+    private Configuration GetInspectDefaultBgConfig()
+    {
+        _inspectDefaultBgConfig ??= new Configuration
+        {
+            Theme = StageTheme.FfxivRegion,
+            FollowCurrentZoneBg = true,
+            SelectedRegionBgId = 18,
+            BackgroundPanX = 0f,
+            BackgroundBrightness = 0.88f,
+            BackgroundBlurRadius = 6,
+        };
+        _inspectDefaultBgConfig.WidescreenStage = _config.WidescreenStage;
+        return _inspectDefaultBgConfig;
+    }
 
     private static float WrapAngle(float rad)
     {
@@ -3388,11 +3406,13 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         return rad;
     }
 
-    /// <summary>The examined player's shared particles while their showcase is shown (null = the user's own).</summary>
-    public ParticleStyle? InspectParticles { get; private set; }
+    /// <summary>Particles while examining: the examined player's showcase particles, or None (never the viewer's own).</summary>
+    public ParticleStyle? InspectParticles => InspectMode ? (_showcaseParticles ?? ParticleStyle.None) : null;
 
-    /// <summary>Theme currently shown on stage (the examined player's showcase theme while active, else the user's own).</summary>
-    public StageTheme EffectiveTheme => InspectMode && _showcaseBgConfig != null ? _showcaseBgConfig.Theme : _config.Theme;
+    /// <summary>Theme currently shown on stage (examined player's showcase theme or current-zone region while inspecting, else the user's own).</summary>
+    public StageTheme EffectiveTheme => InspectMode
+        ? (_showcaseBgConfig?.Theme ?? StageTheme.FfxivRegion)
+        : _config.Theme;
 
     /// <summary>True while an examined player's shared scene is applied.</summary>
     public bool InspectShowcaseActive => InspectMode && _inspectShowcaseActive;
@@ -3571,7 +3591,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 BackgroundBlurRadius = bg.Blur.HasValue ? Math.Clamp(bg.Blur.Value, 0, 18) : _config.BackgroundBlurRadius,
                 WidescreenStage = _config.WidescreenStage,
             };
-            InspectParticles = Enum.IsDefined(typeof(ParticleStyle), bg.Particles) ? (ParticleStyle)bg.Particles : ParticleStyle.None;
+            _showcaseParticles = Enum.IsDefined(typeof(ParticleStyle), bg.Particles) ? (ParticleStyle)bg.Particles : ParticleStyle.None;
             RefreshBackground();
         }
 
@@ -3581,7 +3601,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void ClearInspectShowcase()
     {
-        if (!_inspectShowcaseActive && _inspectShowcasePose == 0 && _showcaseBgConfig == null && InspectParticles == null && _showcaseLighting == null) return;
+        if (!_inspectShowcaseActive && _inspectShowcasePose == 0 && _showcaseBgConfig == null && _showcaseParticles == null && _showcaseLighting == null) return;
         _inspectShowcaseActive = false;
         _inspectShowcasePose = 0;
         _showcasePaused = false;
@@ -3610,7 +3630,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _customPose.SetMirror(null, null);
         var hadBg = _showcaseBgConfig != null;
         _showcaseBgConfig = null;
-        InspectParticles = null;
+        _showcaseParticles = null;
         if (hadBg) RefreshBackground();
     }
 
@@ -3703,12 +3723,6 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         var cv = (CharaView*)&agent->CharaView;
         var ch = cv->State >= 6 ? cv->GetCharacter() : null;
-        if (_gameInspectBodySwapStage > 0 && ++_gameInspectBodySwapStage == 40)
-        {
-            var m = ch != null ? (CharacterBase*)ch->GameObject.DrawObject : null;
-            var race = m != null && m->GetModelType() == CharacterBase.ModelType.Human ? ((Human*)m)->Customize.Race : (byte)0;
-            _log.Information($"[Gearlight] Inspect diag troca de corpo: State={cv->State}, Copied={cv->CharacterDataCopied}, Loaded={cv->CharacterLoaded}, modelo=0x{(nint)m:X}, raça do modelo={race}, raça dos dados={(ch != null ? ch->DrawData.CustomizeData.Race : 0)}.");
-        }
         var own = _charaView != null ? _charaView->GetCharacter() : null;
         // showcase: our (hidden) actor plays the shared pose/emote, its bones, weapons and emote prop (e.g. /tea cup)
         // drive the game's Examine actor (which renders with their synced mods)
@@ -4032,49 +4046,16 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
     }
 
-    /// <summary>Loads a new model on the game's Examine CharaView with the world player's body (race, sex...) and gear.</summary>
+    /// <summary>
+    /// The world body differs (a sync plugin changed race / body): the Examine keeps the server's body. Tried and dropped:
+    /// CharaView.SetModelData (keeps the old model), clearing CharacterDataCopied/Loaded (the game doesn't reload), and
+    /// DisableDraw/EnableDraw with the world data (right body, but the CharaView pass never draws that model — it vanished).
+    /// </summary>
     private bool TrySwapGameInspectBody(Character* worldChara, Human* worldHuman)
     {
         _gameInspectBodySwapTried = true;
-        var agent = AgentInspect.Instance();
-        if (agent == null || !agent->AgentInterface.IsAgentActive()) return false;
-        var cv = (CharaView*)&agent->CharaView;
-        if (cv->State < 6) return false;
-        var data = cv->ModelData; // keeps the crest, visor, etc.
-        data.CustomizeData = worldHuman->Customize;
-        var eq = data.EquipmentModelIds;
-        for (var i = 0; i < 10 && i < eq.Length; i++)
-        {
-            var id = worldHuman->EquipmentModels[i];
-            if (i == 0 && id.Value == 0) id = worldChara->DrawData.EquipmentModelIds[0]; // hidden hat: keep the item
-            eq[i] = id;
-        }
-        var wp = data.WeaponModelIds;
-        for (var w = 0; w < 2 && w < wp.Length; w++)
-        {
-            var wm = worldChara->DrawData.Weapon((DrawDataContainer.WeaponSlot)w).Weapon;
-            if (wm != null)
-                wp[w] = new WeaponModelId { Id = wm->ModelSetId, Type = wm->SecondaryId, Variant = (byte)wm->Variant, Stain0 = wm->Stain0, Stain1 = wm->Stain1 };
-        }
-        var gl = data.GlassesIds;
-        for (var g = 0; g < gl.Length && g < worldChara->DrawData.GlassesIds.Length; g++) gl[g] = worldChara->DrawData.GlassesIds[g];
-        var ch = cv->GetCharacter();
-        if (ch == null) return false;
-        _log.Information($"[Gearlight] Inspect: corpo do mundo diferente (raça {cv->ModelData.CustomizeData.Race}->{data.CustomizeData.Race}, tribo {cv->ModelData.CustomizeData.Tribe}->{data.CustomizeData.Tribe}): recriando o modelo do Examine.");
-        cv->SetModelData(&data);
-        // SetModelData alone keeps the old model: mark the data as not copied yet, so the Examine's own update loads
-        // it again the way it does for each examined player (a model recreated through DisableDraw/EnableDraw is
-        // never drawn by the CharaView pass — tested, the character vanished)
-        _log.Information($"[Gearlight] Inspect diag troca de corpo (antes): State={cv->State}, Copied={cv->CharacterDataCopied}, Loaded={cv->CharacterLoaded}, modelo=0x{(nint)ch->GameObject.DrawObject:X}.");
-        cv->CharacterDataCopied = false;
-        cv->CharacterLoaded = false;
-        _gameInspectBodySwapStage = 1;
-        // the new model: renew Penumbra's cache and copy the world look again once it shows
-        _gameInspectReady = false;
-        _gameInspectFrames = 0;
-        _gameInspectRedrawPending = true;
-        _gameInspectRedrawFrames = -40; // ~0.8 s for the new model to load first
-        return true;
+        _log.Information($"[Gearlight] Inspect: corpo do mundo diferente (raça {worldHuman->Customize.Race}): o Examine mostra o corpo do servidor.");
+        return false;
     }
 
     /// <summary>

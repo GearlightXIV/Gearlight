@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.41
+
+- Examine: players whose race or body is changed by a sync plugin (Glamourer via Lightless, Mare...) now load their synced race/skeleton natively before the Examine model is created, so their body, hair, face and synced mods appear properly without disappearing.
+- Examine: players without a Showcase now use the current zone's region backdrop with no particles instead of borrowing the viewer's own background and particles.
+
 ## 0.1.40
 
 - Examine: fixed players with a race changed by a sync plugin vanishing from the Examine view (0.1.39); their body is now reloaded through the Examine's own loading.

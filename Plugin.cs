@@ -182,7 +182,7 @@ public sealed class Plugin : IDalamudPlugin
         _armoryWindow.Gamepad = gamepadState;
         _armoryWindow.Showcase = new ShowcaseService(pluginLog);
         _hotkey = new HotkeyService(keyState, config, ToggleMainUi, _armoryWindow.HandleEscape);
-        _inspect = new InspectService(gameGui, objectTable, targetManager, addonLifecycle, gameData, config, pluginLog);
+        _inspect = new InspectService(gameGui, objectTable, targetManager, addonLifecycle, gameInterop, gameData, config, pluginLog);
         _inspect.Inspected += _armoryWindow.ShowInspect;
         // Penumbra caches each actor's collection by address and the Examine actor is never destroyed: clear that
         // cache before the examined model loads, so it (skeleton included, e.g. IVCS) loads with the right player's mods
