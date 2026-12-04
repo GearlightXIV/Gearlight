@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.43
+
+- Quick repair: a hammer button beside the HANDS slot repairs all your worn gear at once when you have the crafter level and Dark Matter (like the game's Repair All). It glows when a piece is at 20% or less, and opens the Repair drawer when you can't repair yourself (right-click always opens it). Its tooltip updates live while the repair happens.
+- The small buttons beside the gear slots (weapon, headgear, visor, facewear, recommended gear, save gearset, repair) are now vertically centred on the slot names.
+
 ## 0.1.42
 
 - Photo: the PHOTO button now saves the whole window with just the scene, the character and the name / title / FC / job / item level (no buttons, menus or drawers). Optional: include the gear slots. The old character-only high-resolution photo is still available in Settings.

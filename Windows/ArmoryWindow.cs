@@ -1477,9 +1477,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // 2. Crisp uppercase slot label beside capsule in nearest native Miedinger font!
         var lblSz = MathF.Round(14.5f * uiScale);
         Vector2 lblPos;
+        float labelMidY;
         using (_fonts.PickMiedinger(lblSz).Push())
         {
             var lblDim = StageBackdropRenderer.CalcScaledTextSize(slotLabel, lblSz);
+            // Miedinger is caps-only: the letters sit in the upper part of the line box, so their visual centre is a
+            // little above the box centre (the mini buttons were centred on the box and looked low next to the label)
+            labelMidY = midY - MathF.Round(lblDim.Y * 0.10f);
             lblPos = isLeftSide
                 ? new Vector2(capMin.X - lblDim.X - 12f * uiScale, midY - lblDim.Y * 0.5f)
                 : new Vector2(capMax.X + 12f * uiScale, midY - lblDim.Y * 0.5f);
@@ -1488,11 +1492,11 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
 
         // 2b. Inline quick-action buttons beside Weapon (Main Arm), Headgear (Head) and Body (Recommended Gear)
-        if (isLeftSide && _photoCleanFrames == 0 && (slot.SlotIndex == 0 || slot.SlotIndex == 2 || slot.SlotIndex == 3))
+        if (isLeftSide && _photoCleanFrames == 0 && (slot.SlotIndex is 0 or 2 or 3 or 4))
         {
             var miniSz = MathF.Round(21f * uiScale);
             var miniGap = MathF.Round(5f * uiScale);
-            var miniY = midY - miniSz * 0.5f;
+            var miniY = MathF.Round(labelMidY - miniSz * 0.5f);
             var cursorX = lblPos.X - 9f * uiScale - miniSz;
 
             if (slot.SlotIndex == 0)
@@ -1537,7 +1541,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 }
 
                 if (_inspect == null)
-                    DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, midY, gearset, uiScale);
+                    DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, labelMidY, gearset, uiScale);
+            }
+            else if (slot.SlotIndex == 4)
+            {
+                // quick self-repair of the worn gear (crafters with Dark Matter); only for the gear actually worn
+                if (!_tryOnMode && _inspect == null && gearset.IsEquipped)
+                    DrawQuickRepairButton(dl, new Vector2(cursorX, miniY), miniSz, uiScale);
             }
             else if (slot.SlotIndex == 3 && _tryOnMode && _inspect == null)
             {

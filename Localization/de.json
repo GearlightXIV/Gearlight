@@ -736,5 +736,10 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Speichert ein hochauflösendes Foto des Charakters, ohne Oberfläche.\nRechtsklick: Fotoordner öffnen",
   "Mostrar os slots de equipamento na foto": "Ausrüstungsplätze im Foto zeigen",
   "Reduzir animações": "Animationen reduzieren",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Schaltet die Oberflächenanimationen aus: hereingleitende Fenster, nacheinander erscheinende Plätze, sanftes Leuchten der Schaltflächen, die sich füllende EXP-Leiste und die mitzählende Gegenstandsstufe."
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Schaltet die Oberflächenanimationen aus: hereingleitende Fenster, nacheinander erscheinende Plätze, sanftes Leuchten der Schaltflächen, die sich füllende EXP-Leiste und die mitzählende Gegenstandsstufe.",
+  "Equipamento reparado (menor durabilidade: {0}%).": "Ausrüstung repariert (niedrigster Zustand: {0}%).",
+  "Reparar tudo: {0} peça(s), menor durabilidade {1}%.\nUsa Dark Matter e o nível de crafter, como a janela Repair do jogo.": "Alles reparieren: {0} Teil(e), niedrigster Zustand {1}%.\nNutzt Dunkelmaterie und deine Handwerkerstufe, wie das Reparaturfenster des Spiels.",
+  "{0} peça(s) precisam de reparo, mas falta nível de crafter ou Dark Matter.\nClique para ver os detalhes.": "{0} Teil(e) müssen repariert werden, aber dir fehlt die Handwerkerstufe oder Dunkelmaterie.\nKlicken für Details.",
+  "Clique direito: abrir Reparar": "Rechtsklick: Reparatur öffnen",
+  "Nada para reparar.": "Nichts zu reparieren."
 }
