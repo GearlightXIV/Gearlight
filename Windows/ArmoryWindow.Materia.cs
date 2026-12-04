@@ -461,10 +461,16 @@ public sealed partial class ArmoryWindow
             .FirstOrDefault() ?? Loc.T("Dark Matter: —");
         ImGui.TextColored(ColTextDim, Loc.T("Precisam de reparo: {0}   •   {1}", needRepair, dmSummary));
 
-        var allH = MathF.Round(27f * dScale);
+        // compact centred button in the drawers' Miedinger style (a full-width bar looked heavy)
+        var allH = MathF.Round(26f * dScale);
         var allLbl = needRepair == 0 ? Loc.T("Tudo 100%+ Reparado") : Loc.T("Reparar Tudo ({0})", needRepair);
-        if (DrawFf80ActionButton("##RepairAllBtn", allLbl, new Vector2(availW, allH),
-            primaryGold: canAnySelf, dScale) && needRepair > 0)
+        float allW;
+        using (_fonts.MiedingerSmall.Push())
+            allW = ImGui.CalcTextSize(allLbl.ToUpperInvariant()).X + MathF.Round(44f * dScale);
+        allW = MathF.Round(Math.Clamp(allW, availW * 0.45f, availW));
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Floor((availW - allW) * 0.5f));
+        if (DrawFf80MiedingerButton("##RepairAllBtn", allLbl, new Vector2(allW, allH),
+            primaryGold: canAnySelf && needRepair > 0, dScale) && needRepair > 0)
         {
             _gearActions.RepairAllEquipped();
         }
@@ -603,62 +609,5 @@ public sealed partial class ArmoryWindow
         var hc = new Vector2(cx + 3f * k, cy - 3f * k);
         var along = new Vector2(1f, 1f) / MathF.Sqrt(2f);   // across the handle
         dl.AddLine(hc - along * 5f * k, hc + along * 5f * k, col, 4f);
-    }
-
-    // quick repair button (beside HANDS): status re-read every 2 s; every 0.25 s while hovered and for a few seconds
-    // after a click (the repair lands after the server reply + the repair animation, so the tooltip catches up live)
-    private double _quickRepairAt = -10;
-    private double _quickRepairFastUntil;
-    private bool _quickRepairHovered;
-    private (int Need, int SelfRepairable, int MinPct) _quickRepair;
-
-    /// <summary>
-    /// Mini button beside the HANDS slot: repairs every worn piece the character can repair themselves (crafter level +
-    /// Dark Matter, same as the game's Repair window). Right-click (or nothing repairable yourself) opens the Repair drawer.
-    /// </summary>
-    private void DrawQuickRepairButton(ImDrawListPtr dl, Vector2 pos, float sz, float uiScale)
-    {
-        var now = ImGui.GetTime();
-        var interval = _quickRepairHovered || now < _quickRepairFastUntil ? 0.25 : 2.0;
-        if (now - _quickRepairAt > interval)
-        {
-            _quickRepairAt = ImGui.GetTime();
-            var st = _gameData.GetEquippedRepairStatus();
-            _quickRepair = (st.Count(i => i.NeedsRepair), st.Count(i => i.CanSelfRepair),
-                st.Count > 0 ? st.Min(i => i.ConditionPct) : 100);
-        }
-        var (need, self, minPct) = _quickRepair;
-
-        var warn = need > 0 && minPct <= RepairWarnPercent;
-        if (warn) DrawAttentionGlow(dl, pos, sz, uiScale);
-        var tip = need == 0
-            ? Loc.T("Equipamento reparado (menor durabilidade: {0}%).", minPct)
-            : self > 0
-                ? Loc.T("Reparar tudo: {0} peça(s), menor durabilidade {1}%.\nUsa Dark Matter e o nível de crafter, como a janela Repair do jogo.", self, minPct)
-                : Loc.T("{0} peça(s) precisam de reparo, mas falta nível de crafter ou Dark Matter.\nClique para ver os detalhes.", need);
-        tip += "\n" + Loc.T("Clique direito: abrir Reparar");
-
-        var glyphTone = need == 0 ? 0 : warn ? 2 : 1;
-        var clicked = DrawSlotMiniToggle(dl, "##inlineQuickRepair", pos, sz, false, tip,
-            (d, c, s, col) => DrawRepairGlyph(d, c, s, glyphTone switch
-            {
-                2 => ImGui.ColorConvertFloat4ToU32(minPct <= 10 ? new Vector4(1f, 0.45f, 0.40f, 1f) : new Vector4(1f, 0.74f, 0.36f, 1f)),
-                0 => ImGui.ColorConvertFloat4ToU32(ColTextDim),
-                _ => col,
-            }));
-        _quickRepairHovered = ImGui.IsItemHovered();
-        if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
-        {
-            _activeDrawer = OverlayDrawer.Repair;
-            return;
-        }
-        if (!clicked) return;
-        if (need > 0 && self > 0)
-        {
-            _gearActions.RepairAllEquipped();
-            _quickRepairFastUntil = ImGui.GetTime() + 8.0; // keep re-reading until the repair lands
-        }
-        else if (need > 0) _activeDrawer = OverlayDrawer.Repair;
-        else ShowToast(Loc.T("Nada para reparar."));
     }
 }

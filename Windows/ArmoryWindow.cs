@@ -800,6 +800,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             (OverlayDrawer.Plates, "GLAMOUR", -1),
             (OverlayDrawer.Wardrobe, Loc.T("PROVADOR"), -1),
             (OverlayDrawer.Cleanup, Loc.T("LIMPEZA"), -1),
+            (OverlayDrawer.Repair, Loc.T("REPARAR"), -1),
             (OverlayDrawer.Stats, "STATUS", -1),
             (OverlayDrawer.Profile, Loc.T("PERFIL"), -1),
         ];
@@ -1492,7 +1493,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         }
 
         // 2b. Inline quick-action buttons beside Weapon (Main Arm), Headgear (Head) and Body (Recommended Gear)
-        if (isLeftSide && _photoCleanFrames == 0 && (slot.SlotIndex is 0 or 2 or 3 or 4))
+        if (isLeftSide && _photoCleanFrames == 0 && (slot.SlotIndex is 0 or 2 or 3))
         {
             var miniSz = MathF.Round(21f * uiScale);
             var miniGap = MathF.Round(5f * uiScale);
@@ -1542,12 +1543,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
                 if (_inspect == null)
                     DrawFacewearSlot(dl, cursorX - miniSz - miniGap * 2f, labelMidY, gearset, uiScale);
-            }
-            else if (slot.SlotIndex == 4)
-            {
-                // quick self-repair of the worn gear (crafters with Dark Matter); only for the gear actually worn
-                if (!_tryOnMode && _inspect == null && gearset.IsEquipped)
-                    DrawQuickRepairButton(dl, new Vector2(cursorX, miniY), miniSz, uiScale);
             }
             else if (slot.SlotIndex == 3 && _tryOnMode && _inspect == null)
             {

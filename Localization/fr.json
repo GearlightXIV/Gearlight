@@ -736,10 +736,5 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Enregistre une photo haute résolution du personnage, sans l'interface.\nClic droit : ouvrir le dossier des photos",
   "Mostrar os slots de equipamento na foto": "Afficher les emplacements d'équipement sur la photo",
   "Reduzir animações": "Réduire les animations",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Désactive les animations de l'interface : panneaux qui glissent, emplacements qui apparaissent un par un, lueur douce des boutons, barre d'EXP qui se remplit et niveau d'objet qui défile.",
-  "Equipamento reparado (menor durabilidade: {0}%).": "Équipement réparé (état le plus bas : {0} %).",
-  "Reparar tudo: {0} peça(s), menor durabilidade {1}%.\nUsa Dark Matter e o nível de crafter, como a janela Repair do jogo.": "Tout réparer : {0} pièce(s), état le plus bas {1} %.\nUtilise de la matière sombre et votre niveau d'artisan, comme la fenêtre Réparation du jeu.",
-  "{0} peça(s) precisam de reparo, mas falta nível de crafter ou Dark Matter.\nClique para ver os detalhes.": "{0} pièce(s) à réparer, mais il manque le niveau d'artisan ou de la matière sombre.\nCliquez pour les détails.",
-  "Clique direito: abrir Reparar": "Clic droit : ouvrir Réparation",
-  "Nada para reparar.": "Rien à réparer."
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Désactive les animations de l'interface : panneaux qui glissent, emplacements qui apparaissent un par un, lueur douce des boutons, barre d'EXP qui se remplit et niveau d'objet qui défile."
 }

@@ -736,10 +736,5 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "キャラクターの高解像度写真を保存（UIなし）。\n右クリック：写真フォルダーを開く",
   "Mostrar os slots de equipamento na foto": "写真に装備スロットを表示",
   "Reduzir animações": "アニメーションを減らす",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "UIアニメーションをオフにします：パネルのスライド、スロットの順番表示、ボタンの柔らかい発光、EXPバーの増加、アイテムレベルのカウント。",
-  "Equipamento reparado (menor durabilidade: {0}%).": "装備は修理済み（最低耐久度：{0}%）。",
-  "Reparar tudo: {0} peça(s), menor durabilidade {1}%.\nUsa Dark Matter e o nível de crafter, como a janela Repair do jogo.": "すべて修理：{0}個、最低耐久度 {1}%。\nゲームの修理ウィンドウと同じく、ダークマターとクラフターのレベルを使います。",
-  "{0} peça(s) precisam de reparo, mas falta nível de crafter ou Dark Matter.\nClique para ver os detalhes.": "{0}個の修理が必要ですが、クラフターのレベルかダークマターが足りません。\nクリックで詳細を表示。",
-  "Clique direito: abrir Reparar": "右クリック：修理を開く",
-  "Nada para reparar.": "修理するものはありません。"
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "UIアニメーションをオフにします：パネルのスライド、スロットの順番表示、ボタンの柔らかい発光、EXPバーの増加、アイテムレベルのカウント。"
 }

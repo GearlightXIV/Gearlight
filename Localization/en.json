@@ -736,10 +736,5 @@
   "Salva uma foto do personagem em alta resolução, sem a interface.\nClique direito: abrir a pasta das fotos": "Saves a high-resolution photo of the character, without the UI.\nRight-click: open the photo folder",
   "Mostrar os slots de equipamento na foto": "Show the gear slots in the photo",
   "Reduzir animações": "Reduce animations",
-  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Turns off the UI animations: drawers sliding in, slots appearing one by one, soft button glow, the EXP bar filling and the item level counting.",
-  "Equipamento reparado (menor durabilidade: {0}%).": "Gear repaired (lowest condition: {0}%).",
-  "Reparar tudo: {0} peça(s), menor durabilidade {1}%.\nUsa Dark Matter e o nível de crafter, como a janela Repair do jogo.": "Repair all: {0} piece(s), lowest condition {1}%.\nUses Dark Matter and your crafter level, like the game's Repair window.",
-  "{0} peça(s) precisam de reparo, mas falta nível de crafter ou Dark Matter.\nClique para ver os detalhes.": "{0} piece(s) need repair, but you lack the crafter level or Dark Matter.\nClick for details.",
-  "Clique direito: abrir Reparar": "Right-click: open Repair",
-  "Nada para reparar.": "Nothing to repair."
+  "Desliga as animações da interface: gavetas deslizando, slots aparecendo em sequência, brilho suave dos botões, barra de EXP enchendo e o item level contando.": "Turns off the UI animations: drawers sliding in, slots appearing one by one, soft button glow, the EXP bar filling and the item level counting."
 }

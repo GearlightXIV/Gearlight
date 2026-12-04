@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.44
+
+- Repair: new REPAIR entry in the left menu that opens the Repair drawer (it replaces the hammer button beside the HANDS slot from 0.1.43).
+- Repair: the "Repair all" button is now a compact centred button in the drawers' style instead of a full-width bar; it turns gold when you can repair the gear yourself.
+
 ## 0.1.43
 
 - Quick repair: a hammer button beside the HANDS slot repairs all your worn gear at once when you have the crafter level and Dark Matter (like the game's Repair All). It glows when a piece is at 20% or less, and opens the Repair drawer when you can't repair yourself (right-click always opens it). Its tooltip updates live while the repair happens.
