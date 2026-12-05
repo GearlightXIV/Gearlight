@@ -38,6 +38,8 @@ public sealed partial class ArmoryWindow
         {
             var u = entries[i].Value;
             if (u == null || !u->IsVisible || u->RootNode == null || !u->RootNode->IsVisible()) continue;
+            // windows made of several parts (the inventory's item grids InventoryGrid0E..3E) count through any visible
+            // part: the main part's own box can be tiny; the note shows a readable name (FriendlyGameWindowName)
             var name = u->NameString;
             if (string.IsNullOrEmpty(name) || name.StartsWith('_')) continue;
             var ignored = false;
@@ -51,10 +53,21 @@ public sealed partial class ArmoryWindow
             var uMin = origin + new Vector2(u->X, u->Y);
             var uMax = uMin + new Vector2(w, h);
             if (uMax.X <= min.X || uMin.X >= max.X || uMax.Y <= min.Y || uMin.Y >= max.Y) continue; // off-screen / beside us
-            return name;
+            return FriendlyGameWindowName(name);
         }
         return null;
     }
+
+    /// <summary>Readable name for the note at the top (the game's internal window names otherwise).</summary>
+    private static string FriendlyGameWindowName(string addon) => addon switch
+    {
+        _ when addon.StartsWith("Inventory", StringComparison.Ordinal) => "Inventory",
+        "ArmouryBoard" => "Armoury Chest",
+        "Character" or "CharacterStatus" or "CharacterProfile" or "CharacterClass" or "CharacterRepute" => "Character",
+        "ContextMenu" or "AddonContextSub" => "Menu",
+        "ColorantColoring" or "ColorantEquipment" => "Dye",
+        _ => addon,
+    };
 
     /// <summary>Start of Draw: decide whether a game menu is over the window (the flags apply from the next frame).</summary>
     private void TickPassThrough(Vector2 min, Vector2 max)

@@ -1808,22 +1808,46 @@ public sealed class GameDataService
 
     private List<StainOption>? _stainPalette;
 
-    private Dictionary<byte, uint>? _dyeItemByStain;
+    private Dictionary<byte, List<uint>>? _dyeItemsByStain;
 
-    /// <summary>How many of the dye item for this stain the player carries (inventory), or -1 if no dye item is known.</summary>
+    /// <summary>
+    /// How many dye items that can give this colour the player carries (inventory), or -1 if none is known. Two kinds:
+    /// the Spectrum dyes from the Stain sheet's Item column (Standard Spectrum covers 85 colours, Wide Spectrum #1/#2 the
+    /// rest) and the older one-colour dyes (Dye category items whose AdditionalData is the stain id, e.g. "Snow White
+    /// Dye", "General-purpose Pure White Dye"), which players still have.
+    /// </summary>
     public unsafe int CountDyeItems(byte stainId)
     {
-        if (_dyeItemByStain == null)
+        if (_dyeItemsByStain == null)
         {
-            _dyeItemByStain = new Dictionary<byte, uint>();
+            var map = new Dictionary<byte, List<uint>>();
+            void Add(uint stain, uint item)
+            {
+                if (stain is 0 or > 255 || item == 0) return;
+                if (!map.TryGetValue((byte)stain, out var l)) map[(byte)stain] = l = new List<uint>();
+                if (!l.Contains(item)) l.Add(item);
+            }
+            var spectrum = new HashSet<uint>();
             if (_stains != null)
                 foreach (var row in _stains)
-                    if (row.RowId is > 0 and <= 255 && row.Item.Count > 0 && row.Item[0].RowId != 0)
-                        _dyeItemByStain[(byte)row.RowId] = row.Item[0].RowId;
+                    foreach (var it in row.Item)
+                    {
+                        Add(row.RowId, it.RowId);
+                        if (it.RowId != 0) spectrum.Add(it.RowId);
+                    }
+            if (_items != null)
+                foreach (var item in _items)
+                    if (item.ItemUICategory.RowId == 55 && !spectrum.Contains(item.RowId))
+                        Add(item.AdditionalData.RowId, item.RowId);
+            _dyeItemsByStain = map;
         }
-        if (!_dyeItemByStain.TryGetValue(stainId, out var itemId)) return -1;
+        if (!_dyeItemsByStain.TryGetValue(stainId, out var items)) return -1;
         var inv = InventoryManager.Instance();
-        return inv == null ? 0 : inv->GetInventoryItemCount(itemId, false, false, false, 0) + inv->GetInventoryItemCount(itemId, true, false, false, 0);
+        if (inv == null) return 0;
+        var n = 0;
+        foreach (var id in items)
+            n += inv->GetInventoryItemCount(id, false, false, false, 0) + inv->GetInventoryItemCount(id, true, false, false, 0);
+        return n;
     }
 
     /// <summary>Every dye the game offers (Stain sheet rows with a name), ordered by shade group like the game's dye window.</summary>

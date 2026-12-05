@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.48
+
+- Dye: right-click a piece → "Dye". Hover a colour to preview it; click to paint the piece. The colour stays after the palette closes, so you can paint several pieces, then Apply or Undo each one, or use the bar at the top to Apply all / Undo all. Applying opens the game's own dye window on each piece in turn, where you confirm the colour.
+- Dye palette: bigger swatches, and a gold corner marks the dyes you have (Standard / Wide Spectrum dyes and the older one-colour dyes are both counted). Apply is disabled when a dye is missing, and the missing colours are outlined in red.
+- The HP/MP bars step aside while an action bar (like the dye one) is shown at the top.
+- See-through under game menus: the note now shows readable window names (e.g. "Inventory").
+
 ## 0.1.47
 
 - A playing pose no longer restarts when the stage reloads for a gear change (equipping a piece, Recommended Gear, Glamourer or Penumbra changes): it carries on from the frame that was shown.

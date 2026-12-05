@@ -638,6 +638,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             if (!_loggedDiag && (_ticksSinceSetup == 45 || (_cameraCalibrated && !_stylePending)))
             {
                 _loggedDiag = true;
+                StageReadySerial++;
                 var ch = _charaView->GetCharacter();
                 var cam = _charaView->Camera;
                 var nativeFov = cam != null && cam->RenderCamera != null ? cam->RenderCamera->FoV : -1f;
@@ -3009,6 +3010,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// <summary>What the stage shows in an equipment slot (0..13) right now; null when the stage isn't ready.</summary>
     public CharaViewItem? GetStageItem(int slot)
         => _charaView != null && IsReady && slot is >= 0 and <= 13 ? ItemForSlot(slot) : null;
+
+    /// <summary>Goes up each time a (re)built stage is ready: live-only changes (pending dyes) are put back then.</summary>
+    public int StageReadySerial { get; private set; }
 
     public void PreviewDye(int slot, uint displayItemId, byte stain0, byte stain1)
     {

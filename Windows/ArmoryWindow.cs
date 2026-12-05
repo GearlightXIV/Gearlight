@@ -1047,7 +1047,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // the HP/MP bars (top centre) the identity block must not run into
         var heroAvoidX = float.MinValue;
         var heroAvoidBottom = 0f;
-        if (!inspecting && !_tryOnMode && selectedGearset.IsEquipped && _config.ShowVitals && _gameData.GetLocalVitals() is { MaxHp: > 0 } v0)
+        if (!inspecting && !_tryOnMode && !TopActionBarShown && selectedGearset.IsEquipped && _config.ShowVitals && _gameData.GetLocalVitals() is { MaxHp: > 0 } v0)
         {
             heroAvoidX = min.X + (max.X - min.X) * 0.5f + ((v0.MaxRes > 0 ? 364f : 160f) * 0.5f + 48f) * uiScale; // + eye toggle
             heroAvoidBottom = min.Y + 28f * uiScale + 32f * uiScale;
@@ -1084,8 +1084,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // Live HP/MP centred at the top of the stage — only for the worn gear (a previewed gearset would have
         // different numbers) and never while inspecting someone else.
         _vitalsBottom = 0f;
-        // (hidden in Try On mode: its bar takes that spot)
-        if (!inspecting && !_tryOnMode && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals && vitals.MaxHp > 0)
+        // (hidden in Try On mode and while an action bar such as the pending dyes' Apply / Undo takes that spot,
+        // eye toggle included — it popped up under the bar's buttons)
+        if (!inspecting && !_tryOnMode && !TopActionBarShown && selectedGearset.IsEquipped && _gameData.GetLocalVitals() is { } vitals && vitals.MaxHp > 0)
         {
             var vCx = min.X + (max.X - min.X) * 0.5f;
             var vTop = min.Y + 28f * uiScale;
@@ -1154,6 +1155,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         else
         {
             DrawGearCareChips(dl, uiScale);
+            DrawPendingDyeBar(min, max, uiScale);
         }
     }
 

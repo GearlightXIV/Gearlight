@@ -61,7 +61,7 @@ public sealed partial class ArmoryWindow
         // the palette opens in its own popup beside the slot (as in Try On): a submenu always opened to the right of
         // this menu, i.e. over the character
         var dyeShown = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
-        if (_gameData.GetItemDyeCount(dyeShown) > 0 && ImGui.MenuItem(Loc.T("Pré-visualizar tintura")))
+        if (_gameData.GetItemDyeCount(dyeShown) > 0 && ImGui.MenuItem(Loc.T("Tingir")))
         {
             _gearDyeSlot = slot.SlotIndex;
             _gearDyeEquipped = isEquipped;
@@ -98,8 +98,13 @@ public sealed partial class ArmoryWindow
         }
     }
 
-    // Dye preview is temporary: what's picked shows only while the menu is open; closing it restores the real dyes.
+    // Dye: hovering a colour previews it; a click keeps it on the piece (pending, also after the popup closes) until it
+    // is applied through the game's dye window or undone. Several pieces can wait at once (bar at the top).
     private readonly Dictionary<int, DyePreviewState> _dyePreview = new();
+    private int _dyeReadySerial = -1;
+    private readonly Queue<int> _dyeApplyQueue = new();
+    private int _dyeApplyTotal;
+    private double _dyeApplyNextAt;
     private int _dyeChannel;
     private int _dyeMenuFrame = -10;
 
@@ -112,6 +117,7 @@ public sealed partial class ArmoryWindow
         public byte Pick1 { get; set; } = orig1;
         public byte Shown0 { get; set; } = orig0; // what the stage shows right now (hover or pick)
         public byte Shown1 { get; set; } = orig1;
+        public bool Pending => (Pick0, Pick1) != (Orig0, Orig1);
     }
 
     private int _gearDyeSlot = -1;
@@ -124,6 +130,7 @@ public sealed partial class ArmoryWindow
     /// </summary>
     private void DrawGearDyePopup(GearSlotInfo slot, Vector2 capMin, Vector2 capMax, bool isLeftSide)
     {
+        SyncPendingDye(slot);
         if (_openGearDyeNextFrame && _gearDyeSlot == slot.SlotIndex)
         {
             _openGearDyeNextFrame = false;
@@ -134,8 +141,8 @@ public sealed partial class ArmoryWindow
         var winMin = ImGui.GetWindowPos();
         var winMax = winMin + ImGui.GetWindowSize();
         var margin = 10f;
-        var estW = MathF.Round(340f * ImGuiHelpers.GlobalScale);
-        var estH = MathF.Round(330f * ImGuiHelpers.GlobalScale);
+        var estW = MathF.Round(380f * ImGuiHelpers.GlobalScale);
+        var estH = MathF.Round(470f * ImGuiHelpers.GlobalScale);
         var midY = Math.Clamp((capMin.Y + capMax.Y) * 0.5f, winMin.Y + estH * 0.5f + margin, MathF.Max(winMin.Y + estH * 0.5f + margin, winMax.Y - estH * 0.5f - margin));
         var desiredX = isLeftSide ? capMin.X - 10f - estW : capMax.X + 10f;
         var clampedX = Math.Clamp(desiredX, winMin.X + margin, MathF.Max(winMin.X + margin, winMax.X - estW - margin));
@@ -174,7 +181,13 @@ public sealed partial class ArmoryWindow
         _dyeMenuFrame = ImGui.GetFrameCount();
 
         if (!_dyePreview.TryGetValue(slot.SlotIndex, out var st))
-            _dyePreview[slot.SlotIndex] = st = new DyePreviewState(shown, slot.Stain0Id, slot.Stain1Id);
+        {
+            // worn piece: its live dyes (a gearset's saved dyes can lag behind a dye done in the game)
+            var live = isEquipped ? _careSlots?.FirstOrDefault(c => c.SlotIndex == slot.SlotIndex) : null;
+            var (o0, o1) = live != null && (live.GlamourId != 0 ? live.GlamourId : live.ItemId) == shown
+                ? (live.Stain0Id, live.Stain1Id) : (slot.Stain0Id, slot.Stain1Id);
+            _dyePreview[slot.SlotIndex] = st = new DyePreviewState(shown, o0, o1);
+        }
 
         if (channels >= 2)
         {
@@ -185,10 +198,10 @@ public sealed partial class ArmoryWindow
         (byte, byte)? hover = null;
         (byte, byte) With(byte id) => _dyeChannel == 0 ? (id, st.Pick1) : (st.Pick0, id);
 
-        // Every dye at once (the user prefers seeing them all), kept compact: small swatches, up to 18 per row,
-        // each shade group starting on its own row.
-        var sw = MathF.Round(15f * ImGuiHelpers.GlobalScale);
-        const int perRow = 18;
+        // Every dye at once (the user prefers seeing them all): swatches big enough to judge the colour (15 px was too
+        // small), up to 15 per row, each shade group starting on its own row.
+        var sw = MathF.Round(21f * ImGuiHelpers.GlobalScale);
+        const int perRow = 15;
         var gridW = perRow * sw + (perRow - 1) * 2f;
         var palette = _gameData.GetStainPalette();
         byte lastShade = 255;
@@ -208,13 +221,15 @@ public sealed partial class ArmoryWindow
             if (ImGui.ColorButton($"{stain.Name}##dye{stain.Id}", stain.Color, ImGuiColorEditFlags.NoTooltip | (selected ? ImGuiColorEditFlags.None : ImGuiColorEditFlags.NoBorder), new Vector2(sw)))
                 (st.Pick0, st.Pick1) = With(stain.Id);
             if (selected) ImGui.PopStyleColor();
+            if (OwnedDye(stain.Id) > 0) DrawOwnedDyeCorner(ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
             if (ImGui.IsItemHovered()) hover = With(stain.Id);
             col++;
         }
         ImGui.PopStyleVar();
-        var hoverName = hover is { } hv ? palette.FirstOrDefault(x => x.Id == (_dyeChannel == 0 ? hv.Item1 : hv.Item2))?.Name : null;
-        var pickName = palette.FirstOrDefault(x => x.Id == (_dyeChannel == 0 ? st.Pick0 : st.Pick1))?.Name;
-        ImGui.TextColored(ColGoldMuted, hoverName ?? pickName ?? Loc.T("Sem tintura"));
+        // the dye under the mouse (or the picked one); owning it shows as the gold corner on its swatch
+        var infoId = hover is { } hv ? (_dyeChannel == 0 ? hv.Item1 : hv.Item2) : (_dyeChannel == 0 ? st.Pick0 : st.Pick1);
+        var infoName = palette.FirstOrDefault(x => x.Id == infoId)?.Name;
+        ImGui.TextColored(ColGoldMuted, infoId == 0 || infoName == null ? Loc.T("Sem tintura") : infoName);
 
         ImGui.Separator();
         if (ImGui.Selectable(Loc.T("Sem tintura"), false, ImGuiSelectableFlags.DontClosePopups))
@@ -222,33 +237,42 @@ public sealed partial class ArmoryWindow
         if (ImGui.IsItemHovered()) hover = With(0);
         if (ImGui.Selectable(Loc.T("Tintura original"), false, ImGuiSelectableFlags.DontClosePopups))
             (st.Pick0, st.Pick1) = (st.Orig0, st.Orig1);
-        ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + gridW);
-        ImGui.TextColored(ColTextDim, Loc.T("Só uma prévia: ao fechar o menu, a peça volta à tintura original."));
-        ImGui.PopTextWrapPos();
 
-        // Real dyeing goes through the game's own dye window (it spends the dye and the server confirms it).
-        if (isEquipped && (st.Pick0, st.Pick1) != (st.Orig0, st.Orig1))
+        ImGui.Separator();
+        if (!st.Pending)
         {
-            ImGui.Separator();
-            var picks = new List<byte>();
-            if (st.Pick0 != st.Orig0 && st.Pick0 != 0) picks.Add(st.Pick0);
-            if (st.Pick1 != st.Orig1 && st.Pick1 != 0) picks.Add(st.Pick1);
-            var names = picks.Select(id => palette.FirstOrDefault(x => x.Id == id)?.Name ?? $"#{id}").ToList();
-            var missing = picks.Where(id => _gameData.CountDyeItems(id) == 0)
-                .Select(id => palette.FirstOrDefault(x => x.Id == id)?.Name ?? $"#{id}").ToList();
-
-            var label = names.Count > 0 ? Loc.T("Tingir de verdade: {0}...", string.Join(" + ", names)) : Loc.T("Tingir de verdade...");
-            if (ImGui.Selectable(label))
-            {
-                if (_gearActions.OpenDyeWindow(slot.SlotIndex, _gameData.GetDyeMenuLabels()))
-                    ShowToast(names.Count > 0
-                        ? Loc.T("Na janela do jogo, escolha {0} e confirme.", string.Join(" + ", names))
-                        : Loc.T("Na janela do jogo, escolha a tintura e confirme."));
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(Loc.T("Abre a janela de tintura do jogo nesta peça.\nLá você escolhe a tintura e confirma (a tintura é gasta)."));
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + gridW);
+            ImGui.TextColored(ColTextDim, Loc.T("Passe o mouse para ver a cor; clique para pintar a peça. Dá para pintar várias peças e aplicar tudo no fim."));
+            ImGui.PopTextWrapPos();
+            // legend: a sample swatch with the same corner
+            var ls = MathF.Round(13f * ImGuiHelpers.GlobalScale);
+            var lp = ImGui.GetCursorScreenPos() + new Vector2(0f, MathF.Round((ImGui.GetTextLineHeight() - ls) * 0.5f));
+            var ldl = ImGui.GetWindowDrawList();
+            ldl.AddRectFilled(lp, lp + new Vector2(ls), 0xFF7A6A58);
+            DrawOwnedDyeCorner(lp, lp + new Vector2(ls));
+            ImGui.Dummy(new Vector2(ls, ImGui.GetTextLineHeight()));
+            ImGui.SameLine(0, 6f);
+            ImGui.TextColored(ColTextDim, Loc.T("canto dourado = você tem essa tintura"));
+        }
+        else
+        {
+            var missing = MissingDyeNames(st);
             if (missing.Count > 0)
                 ImGui.TextColored(new Vector4(1f, 0.6f, 0.45f, 1f), Loc.T("Você não tem: {0}", string.Join(", ", missing)));
+            var bw = MathF.Round((gridW - 6f) * 0.5f);
+            var bh = MathF.Round(26f * ImGuiHelpers.GlobalScale);
+            var canApply = isEquipped && missing.Count == 0 && !DyeApplyRunning;
+            ImGui.BeginDisabled(!canApply);
+            if (DrawFf80MiedingerButton("##dyeApplyOne", Loc.T("Aplicar"), new Vector2(bw, bh), true, ImGuiHelpers.GlobalScale))
+                StartDyeApply([slot.SlotIndex]);
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(!isEquipped ? Loc.T("Só dá para tingir as peças que você está usando.")
+                    : missing.Count > 0 ? Loc.T("Falta tintura no inventário.")
+                    : Loc.T("Abre a janela de tintura do jogo nesta peça. Lá você confirma a cor (a tintura é gasta)."));
+            ImGui.SameLine(0, 6f);
+            if (DrawFf80MiedingerButton("##dyeUndoOne", Loc.T("Desfazer"), new Vector2(bw, bh), false, ImGuiHelpers.GlobalScale))
+                (st.Pick0, st.Pick1) = (st.Orig0, st.Orig1);
         }
 
         var want = hover ?? (st.Pick0, st.Pick1);
@@ -259,14 +283,261 @@ public sealed partial class ArmoryWindow
         }
     }
 
-    /// <summary>Call every frame: once the dye menu is closed, every previewed slot gets its real dyes back.</summary>
+    /// <summary>
+    /// Call every frame. With the dye popup closed every piece shows its picked colour (a hover preview goes back to the
+    /// pick), pieces with nothing picked are dropped, and after a stage rebuild the pending colours are put back.
+    /// </summary>
     private void RevertDyePreviewWhenClosed()
     {
-        if (_dyePreview.Count == 0 || ImGui.GetFrameCount() - _dyeMenuFrame <= 1) return;
-        foreach (var (slot, st) in _dyePreview)
-            if ((st.Shown0, st.Shown1) != (st.Orig0, st.Orig1))
-                _stageRenderer.PreviewDye(slot, st.Item, st.Orig0, st.Orig1);
-        _dyePreview.Clear();
+        TickDyeApplyQueue();
+        if (_dyePreview.Count == 0) { _dyeReadySerial = _stageRenderer.StageReadySerial; return; }
+        var rebuilt = _dyeReadySerial != _stageRenderer.StageReadySerial;
+        _dyeReadySerial = _stageRenderer.StageReadySerial;
+        var popupOpen = ImGui.GetFrameCount() - _dyeMenuFrame <= 1;
+        foreach (var slot in _dyePreview.Keys.ToList())
+        {
+            var st = _dyePreview[slot];
+            if (popupOpen && slot == _gearDyeSlot && !rebuilt) continue; // the popup drives it
+            if (rebuilt || (st.Shown0, st.Shown1) != (st.Pick0, st.Pick1))
+            {
+                (st.Shown0, st.Shown1) = (st.Pick0, st.Pick1);
+                _stageRenderer.PreviewDye(slot, st.Item, st.Pick0, st.Pick1);
+            }
+            if (!st.Pending && !(popupOpen && slot == _gearDyeSlot)) _dyePreview.Remove(slot);
+        }
+    }
+
+    /// <summary>
+    /// A pending piece whose item changed (other gearset / job / Try On) is dropped; one whose real dyes now match the
+    /// pick was dyed in the game: done.
+    /// </summary>
+    private void SyncPendingDye(GearSlotInfo slot)
+    {
+        if (!_dyePreview.TryGetValue(slot.SlotIndex, out var st)) return;
+        var shown = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
+        if (shown != st.Item)
+        {
+            _dyePreview.Remove(slot.SlotIndex);
+            return;
+        }
+        // dyed for real: the worn piece (read live every 2 s) now carries the picked colours
+        var live = _careSlots?.FirstOrDefault(c => c.SlotIndex == slot.SlotIndex);
+        if (st.Pending && live != null && (live.GlamourId != 0 ? live.GlamourId : live.ItemId) == st.Item
+            && (live.Stain0Id, live.Stain1Id) == (st.Pick0, st.Pick1))
+            _dyePreview.Remove(slot.SlotIndex);
+    }
+
+    /// <summary>Dye items needed per stain id (one per changed channel; removing a dye needs none).</summary>
+    private static Dictionary<byte, int> DyeNeeds(IEnumerable<DyePreviewState> states)
+    {
+        var need = new Dictionary<byte, int>();
+        foreach (var st in states)
+        {
+            if (st.Pick0 != st.Orig0 && st.Pick0 != 0) need[st.Pick0] = need.GetValueOrDefault(st.Pick0) + 1;
+            if (st.Pick1 != st.Orig1 && st.Pick1 != 0) need[st.Pick1] = need.GetValueOrDefault(st.Pick1) + 1;
+        }
+        return need;
+    }
+
+    /// <summary>Names of the dyes the inventory doesn't hold enough of for these pieces ("Name (x2)" when two are needed).</summary>
+    private List<string> MissingDyeNames(IEnumerable<DyePreviewState> states)
+    {
+        var palette = _gameData.GetStainPalette();
+        var list = new List<string>();
+        foreach (var (id, n) in DyeNeeds(states))
+        {
+            if (_gameData.CountDyeItems(id) >= n) continue;
+            var name = palette.FirstOrDefault(x => x.Id == id)?.Name ?? $"#{id}";
+            list.Add(n > 1 ? $"{name} (x{n})" : name);
+        }
+        return list;
+    }
+
+    private List<string> MissingDyeNames(DyePreviewState st) => MissingDyeNames([st]);
+
+    private string DyeNames(DyePreviewState st)
+    {
+        var palette = _gameData.GetStainPalette();
+        var ids = new List<byte>();
+        if (st.Pick0 != st.Orig0) ids.Add(st.Pick0);
+        if (st.Pick1 != st.Orig1) ids.Add(st.Pick1);
+        return string.Join(" + ", ids.Select(id => id == 0 ? Loc.T("Sem tintura") : palette.FirstOrDefault(x => x.Id == id)?.Name ?? $"#{id}"));
+    }
+
+    private readonly Dictionary<byte, int> _dyeOwned = new();
+    private double _dyeOwnedAt = -10;
+
+    /// <summary>Dye items of this colour in the inventory (refreshed once a second while the palette is open).</summary>
+    private int OwnedDye(byte stainId)
+    {
+        var now = ImGui.GetTime();
+        if (now - _dyeOwnedAt > 1.0) { _dyeOwned.Clear(); _dyeOwnedAt = now; }
+        if (!_dyeOwned.TryGetValue(stainId, out var n)) _dyeOwned[stainId] = n = _gameData.CountDyeItems(stainId);
+        return n;
+    }
+
+    /// <summary>
+    /// Gold corner (pixel stair, dark edge) at the top-right of a swatch whose dye the player has. Darkening the missing
+    /// ones made the colours hard to judge, and a 2 px dot couldn't be seen.
+    /// </summary>
+    private static void DrawOwnedDyeCorner(Vector2 min, Vector2 max)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var x1 = MathF.Round(max.X);
+        var y0 = MathF.Round(min.Y);
+        var n = Math.Max(5, (int)MathF.Round((max.X - min.X) * 0.42f));
+        for (var i = 0; i < n; i++) // dark outline one pixel larger
+            dl.AddRectFilled(new Vector2(x1 - (n + 1 - i), y0 + i), new Vector2(x1, y0 + i + 1), 0xE0000000);
+        dl.AddRectFilled(new Vector2(x1 - 1, y0 + n), new Vector2(x1, y0 + n + 1), 0xE0000000);
+        var gold = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 0.84f, 0.38f, 1f));
+        for (var i = 0; i < n; i++)
+            dl.AddRectFilled(new Vector2(x1 - (n - i), y0 + i), new Vector2(x1, y0 + i + 1), gold);
+    }
+
+    /// <summary>A bar asking for an action (Apply / Undo...) sits at the top centre: the HP/MP bars give way to it.</summary>
+    private bool TopActionBarShown => _inspect == null && !_tryOnMode && _dyePreview.Values.Any(v => v.Pending);
+
+    private bool DyeApplyRunning => _dyeApplyQueue.Count > 0 || _dyeApplyTotal > 0;
+
+    /// <summary>
+    /// Applies pending colours one piece at a time through the game's own dye window (the player confirms the colour
+    /// there; Gearlight sends nothing itself). The next piece opens once the game's dye window has closed.
+    /// </summary>
+    private void StartDyeApply(IEnumerable<int> slots)
+    {
+        _dyeApplyQueue.Clear();
+        foreach (var s in slots) _dyeApplyQueue.Enqueue(s);
+        _dyeApplyTotal = _dyeApplyQueue.Count;
+        _dyeApplyNextAt = 0;
+        ImGui.CloseCurrentPopup();
+    }
+
+    private unsafe void TickDyeApplyQueue()
+    {
+        if (_dyeApplyTotal == 0) return;
+        var colorant = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentColorant.Instance();
+        var gameWindowOpen = colorant != null && colorant->AgentInterface.IsAgentActive();
+        var now = ImGui.GetTime();
+        if (gameWindowOpen) { _dyeApplyNextAt = now + 0.6; return; } // wait for the player to finish in the game
+        if (now < _dyeApplyNextAt) return;
+        // next piece that still needs it
+        while (_dyeApplyQueue.Count > 0)
+        {
+            var slot = _dyeApplyQueue.Dequeue();
+            if (!_dyePreview.TryGetValue(slot, out var st) || !st.Pending) continue;
+            if (MissingDyeNames(st).Count > 0) continue;
+            if (_gearActions.OpenDyeWindow(slot, _gameData.GetDyeMenuLabels()))
+            {
+                var n = _dyeApplyTotal - _dyeApplyQueue.Count;
+                ShowToast(Loc.T("Peça {0}/{1}: na janela do jogo, escolha {2} e confirme.", n, _dyeApplyTotal, DyeNames(st)));
+                _dyeApplyNextAt = now + 2.0; // give the game time to open its window
+                return;
+            }
+        }
+        _dyeApplyTotal = 0;
+    }
+
+    /// <summary>
+    /// Slim bar at the top while pieces wait with a picked colour: the picked colours as small swatches, "N piece(s)",
+    /// what dye is missing, and compact Apply all (gold only when it can run) / Undo all buttons.
+    /// </summary>
+    private void DrawPendingDyeBar(Vector2 winMin, Vector2 winMax, float uiScale)
+    {
+        if (_inspect != null || _tryOnMode) return;
+        var pending = _dyePreview.Where(kv => kv.Value.Pending).OrderBy(kv => kv.Key).ToList();
+        if (pending.Count == 0) return;
+        var missing = MissingDyeNames(pending.Select(kv => kv.Value));
+        var canApply = missing.Count == 0 && !DyeApplyRunning;
+        var dl = ImGui.GetWindowDrawList();
+        var s = uiScale;
+        uint U(Vector4 v) => ImGui.ColorConvertFloat4ToU32(v);
+
+        // the new colours, one swatch per changed channel (max 8)
+        var palette = _gameData.GetStainPalette();
+        var swatches = new List<(Vector4 Col, string Name, bool Missing)>();
+        void AddSwatch(byte id)
+        {
+            var opt = palette.FirstOrDefault(x => x.Id == id);
+            swatches.Add(id == 0
+                ? (new Vector4(0.25f, 0.25f, 0.28f, 1f), Loc.T("Sem tintura"), false)
+                : (opt?.Color ?? Vector4.One, opt?.Name ?? $"#{id}", OwnedDye(id) <= 0));
+        }
+        foreach (var (_, st) in pending)
+        {
+            if (st.Pick0 != st.Orig0) AddSwatch(st.Pick0);
+            if (st.Pick1 != st.Orig1) AddSwatch(st.Pick1);
+        }
+        if (swatches.Count > 8) swatches = swatches.Take(8).ToList();
+
+        // short text; the names of the missing dyes are on the swatches (red outline + tooltip) and on hover here
+        var label = Loc.T("{0} peça(s) com tinta nova", pending.Count);
+        var missText = missing.Count > 0 ? Loc.T("falta {0} tintura(s)", missing.Count) : null;
+        var ts = ImGui.CalcTextSize(label);
+        var ms = missText != null ? ImGui.CalcTextSize(missText) : Vector2.Zero;
+        var pad = MathF.Round(10f * s);
+        var gap = MathF.Round(8f * s);
+        var sw = MathF.Round(12f * s);
+        var bh = MathF.Round(24f * s);
+        float BtnW(string t) { using (_fonts.MiedingerSmall.Push()) return MathF.Round(ImGui.CalcTextSize(t.ToUpperInvariant()).X + 26f * s); }
+        var applyLbl = Loc.T("Aplicar tudo");
+        var undoLbl = Loc.T("Desfazer tudo");
+        var aw = BtnW(applyLbl);
+        var uw = BtnW(undoLbl);
+        var swW = swatches.Count * sw + (swatches.Count - 1) * 3f;
+        var textW = ts.X + (missText != null ? gap + ms.X : 0f);
+        var w = pad + swW + gap + textW + gap * 2f + aw + 6f * s + uw + pad;
+        var h = MathF.Round(bh + 10f * s);
+        var min = new Vector2(MathF.Round((winMin.X + winMax.X - w) * 0.5f), MathF.Round(winMin.Y + 28f * s)); // where the HP/MP bars sit (they give way to it)
+        var max = min + new Vector2(w, h);
+
+        // glass panel, same rounding and gold hairline as the drawers' cards (the pill + top line looked detached)
+        var r = MathF.Round(8f * s);
+        dl.AddRectFilled(min, max, U(new Vector4(0.035f, 0.042f, 0.062f, 0.92f)), r);
+        dl.AddRect(min + new Vector2(0.5f), max - new Vector2(0.5f), U(ColGlassHairlineGold), r);
+
+        var cy = MathF.Round(min.Y + h * 0.5f);
+        var x = min.X + pad;
+        foreach (var (c, name, miss) in swatches)
+        {
+            var smin = new Vector2(MathF.Round(x), MathF.Round(cy - sw * 0.5f));
+            var smax = smin + new Vector2(sw);
+            dl.AddRectFilled(smin, smax, U(c), 3f);
+            dl.AddRect(smin - new Vector2(0.5f), smax + new Vector2(0.5f),
+                U(miss ? new Vector4(1f, 0.45f, 0.38f, 1f) : new Vector4(1f, 1f, 1f, 0.35f)), 3f, ImDrawFlags.None, miss ? 2f : 1f);
+            if (ImGui.IsMouseHoveringRect(smin, smax))
+                ImGui.SetTooltip(miss ? Loc.T("{0} (você não tem)", name) : name);
+            x += sw + 4f;
+        }
+        x -= 1f;
+        x += gap - 3f;
+        dl.AddText(new Vector2(MathF.Round(x), MathF.Round(cy - ts.Y * 0.5f)), U(ColIvory), label);
+        x += ts.X;
+        if (missText != null)
+        {
+            x += gap;
+            var mp = new Vector2(MathF.Round(x), MathF.Round(cy - ms.Y * 0.5f));
+            dl.AddText(mp, U(new Vector4(1f, 0.6f, 0.45f, 1f)), missText);
+            if (ImGui.IsMouseHoveringRect(mp, mp + ms))
+                ImGui.SetTooltip(Loc.T("Você não tem: {0}", string.Join(", ", missing)));
+        }
+
+        var by = MathF.Round(cy - bh * 0.5f);
+        ImGui.SetCursorScreenPos(new Vector2(max.X - pad - uw - 6f * s - aw, by));
+        ImGui.BeginDisabled(!canApply);
+        if (DrawFf80MiedingerButton("##dyeApplyAll", applyLbl, new Vector2(aw, bh), canApply, s))
+            StartDyeApply(pending.Select(kv => kv.Key));
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(missing.Count > 0 ? Loc.T("Falta tintura no inventário.")
+                : DyeApplyRunning ? Loc.T("Aplicando: confirme cada peça na janela do jogo.")
+                : Loc.T("Abre a janela de tintura do jogo em cada peça, uma de cada vez. Lá você confirma a cor (a tintura é gasta)."));
+        ImGui.SetCursorScreenPos(new Vector2(max.X - pad - uw, by));
+        if (DrawFf80MiedingerButton("##dyeUndoAll", undoLbl, new Vector2(uw, bh), false, s))
+        {
+            _dyeApplyQueue.Clear();
+            _dyeApplyTotal = 0;
+            foreach (var (_, st) in pending) (st.Pick0, st.Pick1) = (st.Orig0, st.Orig1);
+        }
     }
 
     /// <summary>Shows an item on the 3D stage character (the game's Try On window is not used).</summary>
