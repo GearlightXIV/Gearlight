@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.51
+
+- Smoother glows: the BETTER GEAR banner, pieces ready for materia extraction, the attention halo on buttons and the Jobs list now use a continuous gradient instead of stacked layers, so no more visible rings or flicker. The materia-ready glow is also brighter.
+
 ## 0.1.50
 
 - Guided tour: if you already saw it, a short "What's new" version shows once (Dye, Showcase, see-through under game menus). The full tour (Settings → replay) now also covers materia extraction, melding and Repair.

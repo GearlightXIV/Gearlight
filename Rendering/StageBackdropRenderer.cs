@@ -174,6 +174,50 @@ public sealed class StageBackdropRenderer : IDisposable
     }
 
     /// <summary>
+    /// Soft glow around a rounded rect: one continuous vertex gradient (colour at the edge → transparent at
+    /// <paramref name="spread"/>, eased in 3 bands). Stacked translucent rects showed rings and shimmered when their
+    /// size pulsed; pulse the colour's alpha instead and keep the spread steady.
+    /// </summary>
+    public static void AddSoftGlowRound(ImDrawListPtr dl, Vector2 min, Vector2 max, float radius, float spread, Vector4 color)
+    {
+        if (spread <= 0.5f || color.W <= 0.002f) return;
+        radius = MathF.Max(0f, MathF.Min(radius, MathF.Min(max.X - min.X, max.Y - min.Y) * 0.5f));
+        // contour: 4 corner arcs (centres + outward normals)
+        const int arcSeg = 10;
+        Span<Vector2> centres = stackalloc Vector2[(arcSeg + 1) * 4];
+        Span<Vector2> normals = stackalloc Vector2[(arcSeg + 1) * 4];
+        var cs = new[] { new Vector2(max.X - radius, max.Y - radius), new Vector2(min.X + radius, max.Y - radius),
+                         new Vector2(min.X + radius, min.Y + radius), new Vector2(max.X - radius, min.Y + radius) };
+        var n = 0;
+        for (var c = 0; c < 4; c++)
+            for (var k = 0; k <= arcSeg; k++)
+            {
+                var a = (c + k / (float)arcSeg) * MathF.PI * 0.5f;
+                centres[n] = cs[c];
+                normals[n++] = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            }
+        // offsets from the rect edge and alpha at each (eased falloff)
+        Span<float> off = [0f, 0.28f, 0.6f, 1f];
+        Span<float> alp = [1f, 0.5f, 0.16f, 0f];
+        var uv = ImGui.GetFontTexUvWhitePixel();
+        uint Col(float k) => ImGui.ColorConvertFloat4ToU32(color with { W = color.W * k });
+        dl.PrimReserve(n * 6 * 3, n * 6 * 3);
+        for (var b = 0; b < 3; b++)
+        {
+            var r0 = radius + off[b] * spread; var r1 = radius + off[b + 1] * spread;
+            var c0 = Col(alp[b]); var c1 = Col(alp[b + 1]);
+            for (var i = 0; i < n; i++)
+            {
+                var j = (i + 1) % n;
+                var i0 = centres[i] + normals[i] * r0; var i1 = centres[j] + normals[j] * r0;
+                var o0 = centres[i] + normals[i] * r1; var o1 = centres[j] + normals[j] * r1;
+                dl.PrimVtx(i0, uv, c0); dl.PrimVtx(o0, uv, c1); dl.PrimVtx(o1, uv, c1);
+                dl.PrimVtx(i0, uv, c0); dl.PrimVtx(o1, uv, c1); dl.PrimVtx(i1, uv, c0);
+            }
+        }
+    }
+
+    /// <summary>
     /// AddRectFilledMultiColor that respects the window's rounded corners (ImGui can't round gradients): the rect is
     /// cut along the corner-radius lines; corner cells become quarter-rounds, the rest keep the bilinear gradient.
     /// </summary>

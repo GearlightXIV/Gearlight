@@ -1407,20 +1407,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             var p2 = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 4f);
             var rr = rs.Y * 0.5f;
-            for (var i = 3; i >= 1; i--)
-            {
-                var g = (i * 2.5f + p2 * 3f) * uiScale;
-                dl.AddRectFilled(pos - new Vector2(g), pos + rs + new Vector2(g), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.05f + 0.06f * p2 }), rr + g);
-            }
+            StageBackdropRenderer.AddSoftGlowRound(dl, pos, pos + rs, rr, 12f * uiScale, ColGold with { W = 0.22f + 0.18f * p2 });
             return;
         }
         var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 4f);
         var round = MathF.Round(size * 0.28f);
-        for (var i = 4; i >= 1; i--) // soft outer glow, breathing
-        {
-            var grow = (i * 2.5f + pulse * 3f) * uiScale;
-            dl.AddRectFilled(pos - new Vector2(grow), pos + new Vector2(size + grow), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.05f + 0.06f * pulse }), round + grow);
-        }
+        // soft outer glow, breathing (alpha only: a pulsing size showed rings)
+        StageBackdropRenderer.AddSoftGlowRound(dl, pos, pos + new Vector2(size), round, 13f * uiScale, ColGold with { W = 0.26f + 0.20f * pulse });
         dl.AddRectFilled(pos, pos + new Vector2(size), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.18f + 0.22f * pulse }), round);
         dl.AddRect(pos - new Vector2(2f * uiScale), pos + new Vector2(size + 2f * uiScale), ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.55f + 0.45f * pulse }), round + 2f * uiScale, ImDrawFlags.None, 1.6f * uiScale);
     }
@@ -1675,11 +1668,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             // 100% spiritbond: soft pulsing green-gold aura around the piece (right-click → extract materia)
             var p2 = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3f);
             var aura = new Vector4(0.48f, 0.92f, 0.70f, 1f);
-            for (var gi = 3; gi >= 1; gi--)
-            {
-                var g = (gi * 2.5f + p2 * 2.5f) * uiScale;
-                dl.AddRectFilled(capMin - new Vector2(g), capMax + new Vector2(g), ImGui.ColorConvertFloat4ToU32(aura with { W = 0.05f + 0.06f * p2 }), rounding + g);
-            }
+            StageBackdropRenderer.AddSoftGlowRound(dl, capMin, capMax, rounding, 14f * uiScale, aura with { W = 0.42f + 0.28f * p2 });
         }
         dl.AddRectFilled(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassFill), rounding);
         dl.AddRect(capMin, capMax, ImGui.ColorConvertFloat4ToU32(glassBorder), rounding, ImDrawFlags.None, (isFullBis ? 1.6f : 1.1f + 0.5f * hv) * uiScale);

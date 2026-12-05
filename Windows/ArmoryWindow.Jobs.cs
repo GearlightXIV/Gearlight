@@ -146,11 +146,7 @@ public sealed partial class ArmoryWindow
         if (hov)
         {
             var pulse = 0.5f + 0.5f * MathF.Sin(t * 4f);
-            for (var i = 3; i >= 1; i--)
-            {
-                var g = (i * 2f + pulse * 1.5f) * s;
-                dl.AddRectFilled(min - new Vector2(g), max + new Vector2(g), C(ColGold with { W = 0.035f + 0.03f * pulse }), r + g);
-            }
+            StageBackdropRenderer.AddSoftGlowRound(dl, min, max, r, 8f * s, ColGold with { W = 0.14f + 0.10f * pulse });
         }
 
         // body: dark glass, then the job colour from the left fading out, and a soft top highlight

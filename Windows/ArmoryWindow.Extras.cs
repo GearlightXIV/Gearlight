@@ -174,11 +174,7 @@ public sealed partial class ArmoryWindow
             hov = ImGui.IsItemHovered();
             var hv = UiAnim.Hover(ImGuiP.GetItemID(), hov, 0.12f);
             var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 3.4f);
-            for (var i = 3; i >= 1; i--)
-            {
-                var g = (i * 3f + pulse * 3.5f) * uiScale;
-                dl.AddRectFilled(pMin - new Vector2(g), pMax + new Vector2(g), ImGui.ColorConvertFloat4ToU32(yellow with { W = 0.04f + 0.06f * pulse }), h * 0.5f + g);
-            }
+            StageBackdropRenderer.AddSoftGlowRound(dl, pMin, pMax, h * 0.5f, 15f * uiScale, yellow with { W = 0.20f + 0.16f * pulse });
             dl.AddRectFilled(pMin, pMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.20f, 0.03f, 0.86f + 0.10f * hv)), h * 0.5f);
 
             // a soft light sweep across the banner every few seconds
