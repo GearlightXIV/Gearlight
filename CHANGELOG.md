@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.49
+## 0.1.50
 
 - Guided tour: if you already saw it, a short "What's new" version shows once (Dye, Showcase, see-through under game menus). The full tour (Settings → replay) now also covers materia extraction, melding and Repair.
 - Showcase lighting on the Examine view now checks itself after game patches and switches off safely if the game changed.

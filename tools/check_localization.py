@@ -1,5 +1,7 @@
 """Cross-check: every Loc.T("key") literal in code has a translation in each Localization/*.json, placeholders match."""
 import io, json, re, glob, sys
+# CI consoles use cp1252: print texts with arrows / accents without crashing
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 def cs_unescape(s):
     return s.encode('utf-8').decode('unicode_escape').encode('latin-1').decode('utf-8')
