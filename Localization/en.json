@@ -762,5 +762,20 @@
   "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.": "Right-click a piece → Dye. Hover the colours to see them on the stage; a click keeps the colour pending, and you can paint several pieces. The bar at the top applies everything through the game's dye window (you confirm each piece) or undoes it. The little gold corner marks the dyes you own.",
   "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.": "Share each job's scene (pose, camera, lighting, background and particles): other Gearlight users who examine you see your showcase. It starts off; turn it on in Studio 3D → Settings.",
   "JANELAS DO JOGO": "GAME WINDOWS",
-  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "When a game window (inventory, character, dye...) opens over Gearlight, Gearlight turns see-through and lets clicks pass until that window closes. You can turn this off in Studio 3D → Settings."
+  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "When a game window (inventory, character, dye...) opens over Gearlight, Gearlight turns see-through and lets clicks pass until that window closes. You can turn this off in Studio 3D → Settings.",
+  "MOLDURAS": "FRAMES",
+  "Molduras": "Frames",
+  "Clássica": "Classic",
+  "Ornamentada": "Ornate",
+  "Cristal": "Crystal",
+  "Cor do job": "Job colour",
+  "Geada": "Frost",
+  "Maelstrom": "Maelstrom",
+  "Order of the Twin Adder": "Order of the Twin Adder",
+  "Immortal Flames": "Immortal Flames",
+  "Mestre": "Master",
+  "Desbloqueia para quem é dessa Grand Company.": "Unlocks for members of this Grand Company.",
+  "Desbloqueia com este job no nível máximo.": "Unlocks with this job at the level cap.",
+  "Cada job lembra a sua moldura, junto com o fundo.": "Each job remembers its frame, together with its background.",
+  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "The same frame for every job (see \"Different background per job\" in the background gallery)."
 }

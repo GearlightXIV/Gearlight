@@ -762,5 +762,20 @@
   "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.": "装備を右クリック → 染色。色にカーソルを合わせるとステージでプレビューでき、クリックするとその色が保留になります。複数の装備を塗れます。上のバーから、ゲームの染色ウィンドウでまとめて適用（各装備を確認）または元に戻せます。金色の角は所持しているカララントの印です。",
   "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.": "ジョブごとのシーン（ポーズ、カメラ、ライト、背景、パーティクル）を共有できます。Gearlightを使っている人があなたを調べると、あなたのショーケースが表示されます。初期状態はオフです。Studio 3D → 設定でオンにしてください。",
   "JANELAS DO JOGO": "ゲームのウィンドウ",
-  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "ゲームのウィンドウ（所持品、キャラクター、染色など）がGearlightの上に開くと、Gearlightは半透明になり、そのウィンドウが閉じるまでクリックを通します。Studio 3D → 設定でオフにできます。"
+  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "ゲームのウィンドウ（所持品、キャラクター、染色など）がGearlightの上に開くと、Gearlightは半透明になり、そのウィンドウが閉じるまでクリックを通します。Studio 3D → 設定でオフにできます。",
+  "MOLDURAS": "フレーム",
+  "Molduras": "フレーム",
+  "Clássica": "クラシック",
+  "Ornamentada": "装飾",
+  "Cristal": "クリスタル",
+  "Cor do job": "ジョブカラー",
+  "Geada": "霜",
+  "Maelstrom": "黒渦団",
+  "Order of the Twin Adder": "双蛇党",
+  "Immortal Flames": "不滅隊",
+  "Mestre": "マスター",
+  "Desbloqueia para quem é dessa Grand Company.": "このグランドカンパニーの所属者に解放されます。",
+  "Desbloqueia com este job no nível máximo.": "このジョブが最大レベルになると解放されます。",
+  "Cada job lembra a sua moldura, junto com o fundo.": "ジョブごとに背景と一緒にフレームを記憶します。",
+  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "すべてのジョブで同じフレーム（背景ギャラリーの「ジョブごとに背景を変える」を参照）。"
 }

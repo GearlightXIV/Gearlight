@@ -210,6 +210,7 @@ public sealed partial class ArmoryWindow
                 Camera = cam,
                 Gaze = gaze,
                 Background = bg,
+                Frame = (int)ShareableFrame(bgChoice?.Frame ?? _config.WindowFrame, job),
             };
         }
         return doc;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.52
+
+- Window border: one smooth gold line with clean rounded corners. The corners no longer look jagged, and the thin dark sliver that peeked out past the gold curve is gone.
+
 ## 0.1.51
 
 - Smoother glows: the BETTER GEAR banner, pieces ready for materia extraction, the attention halo on buttons and the Jobs list now use a continuous gradient instead of stacked layers, so no more visible rings or flicker. The materia-ready glow is also brighter.

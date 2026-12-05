@@ -86,7 +86,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private float _restoreEmoteRemaining;
     private int _customizePlusSyncTicks;
     private uint _backgroundJobId;
-    private (StageTheme, ushort, bool, ushort, ushort, uint, uint, string, int, int)? _backgroundJobKey;
+    private (StageTheme, ushort, bool, ushort, ushort, uint, uint, string, int, int, int)? _backgroundJobKey;
     private int _backgroundSaveCountdown;
     private uint _stageJobId; // job whose stage state is currently loaded into the fields below     // > 0 while replaying an emote up to its saved paused frame
     private const float HibernateTimeoutSeconds = 15f * 60f;
@@ -3539,6 +3539,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private Configuration? _showcaseBgConfig;  // their background while it is shown (never saved)
     private Configuration? _inspectDefaultBgConfig;
     private ParticleStyle? _showcaseParticles;
+    private WindowFrameStyle? _showcaseFrame;
+    /// <summary>The examined player's showcase window frame (null = none shared).</summary>
+    public WindowFrameStyle? InspectFrame => InspectMode ? _showcaseFrame : null;
 
     private Configuration GetInspectDefaultBgConfig()
     {
@@ -3731,6 +3734,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             ? (LightingPreset)l
             : null;
         _showcaseCustomLight = UnpackLighting(job.CustomLight);
+        _showcaseFrame = Enum.IsDefined(typeof(WindowFrameStyle), job.Frame) ? (WindowFrameStyle)job.Frame : null;
         _gameInspectLightLogged = false;
         ApplyLighting();
 
@@ -3761,7 +3765,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
 
     public void ClearInspectShowcase()
     {
-        if (!_inspectShowcaseActive && _inspectShowcasePose == 0 && _showcaseBgConfig == null && _showcaseParticles == null && _showcaseLighting == null && _showcaseCustomLight == null) return;
+        if (!_inspectShowcaseActive && _inspectShowcasePose == 0 && _showcaseBgConfig == null && _showcaseParticles == null && _showcaseLighting == null && _showcaseCustomLight == null && _showcaseFrame == null) return;
         _inspectShowcaseActive = false;
         _inspectShowcasePose = 0;
         _showcasePaused = false;
@@ -3792,6 +3796,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         var hadBg = _showcaseBgConfig != null;
         _showcaseBgConfig = null;
         _showcaseParticles = null;
+        _showcaseFrame = null;
         if (hadBg) RefreshBackground();
     }
 

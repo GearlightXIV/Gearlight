@@ -762,5 +762,20 @@
   "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.": "Clic droit sur une pièce → Teindre. Survolez les couleurs pour les voir sur la scène ; un clic met la couleur en attente, et vous pouvez teindre plusieurs pièces. La barre du haut applique tout via la fenêtre de teinture du jeu (vous confirmez chaque pièce) ou annule. Le petit coin doré indique les teintures que vous possédez.",
   "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.": "Partagez la scène de chaque job (pose, caméra, éclairage, fond et particules) : les autres utilisateurs de Gearlight qui vous examinent voient votre vitrine. Désactivée par défaut ; activez-la dans Studio 3D → Paramètres.",
   "JANELAS DO JOGO": "FENÊTRES DU JEU",
-  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "Quand une fenêtre du jeu (inventaire, personnage, teinture...) s'ouvre par-dessus Gearlight, Gearlight devient transparent et laisse passer les clics jusqu'à sa fermeture. Désactivable dans Studio 3D → Paramètres."
+  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "Quand une fenêtre du jeu (inventaire, personnage, teinture...) s'ouvre par-dessus Gearlight, Gearlight devient transparent et laisse passer les clics jusqu'à sa fermeture. Désactivable dans Studio 3D → Paramètres.",
+  "MOLDURAS": "CADRES",
+  "Molduras": "Cadres",
+  "Clássica": "Classique",
+  "Ornamentada": "Ornementé",
+  "Cristal": "Cristal",
+  "Cor do job": "Couleur du job",
+  "Geada": "Givre",
+  "Maelstrom": "Maelstrom",
+  "Order of the Twin Adder": "Ordre des Deux Vipères",
+  "Immortal Flames": "Immortels",
+  "Mestre": "Maître",
+  "Desbloqueia para quem é dessa Grand Company.": "Débloqué pour les membres de cette Grande Compagnie.",
+  "Desbloqueia com este job no nível máximo.": "Débloqué avec ce job au niveau maximum.",
+  "Cada job lembra a sua moldura, junto com o fundo.": "Chaque job retient son cadre, avec son fond.",
+  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "Le même cadre pour tous les jobs (voir \"Arrière-plan différent pour chaque job\" dans la galerie de fonds)."
 }

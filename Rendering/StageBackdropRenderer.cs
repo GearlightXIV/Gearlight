@@ -77,6 +77,13 @@ public sealed class StageBackdropRenderer : IDisposable
     /// <summary>Rounded corner radius of the main window; every layer touching the window edges must respect it.</summary>
     public const float WindowCornerRadius = 14f;
 
+    /// <summary>
+    /// Rounding for layers that fill the whole window. ImGui draws the window border half a pixel in, so its corner
+    /// arc sits ~0.7 px inside a fill rounded by the same radius from the window's own corner: the dark fill peeked
+    /// out past the gold arc. A slightly larger radius keeps every fill's corner under the border.
+    /// </summary>
+    public const float WindowFillRadius = WindowCornerRadius + 1.5f;
+
     public void DrawOuterAtmosphere(ImDrawListPtr dl, Vector2 min, Vector2 max, StageTheme theme)
     {
         var size = max - min;
@@ -129,7 +136,7 @@ public sealed class StageBackdropRenderer : IDisposable
 
         if (fits)
         {
-            dl.AddImageRounded(_scrimTex!.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF, WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+            AddImageShaped(dl, _scrimTex!.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF, WindowCornerRadius);
             return;
         }
 
@@ -178,39 +185,51 @@ public sealed class StageBackdropRenderer : IDisposable
     /// <paramref name="spread"/>, eased in 3 bands). Stacked translucent rects showed rings and shimmered when their
     /// size pulsed; pulse the colour's alpha instead and keep the spread steady.
     /// </summary>
-    public static void AddSoftGlowRound(ImDrawListPtr dl, Vector2 min, Vector2 max, float radius, float spread, Vector4 color)
+    public static void AddSoftGlowRound(ImDrawListPtr dl, Vector2 min, Vector2 max, float radius, float spread, Vector4 color, bool inward = false)
     {
         if (spread <= 0.5f || color.W <= 0.002f) return;
         radius = MathF.Max(0f, MathF.Min(radius, MathF.Min(max.X - min.X, max.Y - min.Y) * 0.5f));
-        // contour: 4 corner arcs (centres + outward normals)
+        if (inward) spread = MathF.Min(spread, MathF.Min(max.X - min.X, max.Y - min.Y) * 0.5f);
+        // Each contour is the shape offset by d (d < 0 = outside): the rounded rect grown / shrunk by |d| with corner
+        // radius max(radius - d, 0), so the contour at d = 0 is exactly the shape's edge — inward glows reach right
+        // into the rounded corners (a fixed inner radius left an unlit crescent there).
         const int arcSeg = 10;
-        Span<Vector2> centres = stackalloc Vector2[(arcSeg + 1) * 4];
-        Span<Vector2> normals = stackalloc Vector2[(arcSeg + 1) * 4];
-        var cs = new[] { new Vector2(max.X - radius, max.Y - radius), new Vector2(min.X + radius, max.Y - radius),
-                         new Vector2(min.X + radius, min.Y + radius), new Vector2(max.X - radius, min.Y + radius) };
-        var n = 0;
+        const int n = (arcSeg + 1) * 4;
+        Span<Vector2> corner = stackalloc Vector2[n];
+        Span<Vector2> sign = stackalloc Vector2[n];
+        Span<Vector2> normal = stackalloc Vector2[n];
+        var cps = new[] { (max, new Vector2(-1f, -1f)), (new Vector2(min.X, max.Y), new Vector2(1f, -1f)),
+                          (min, new Vector2(1f, 1f)), (new Vector2(max.X, min.Y), new Vector2(-1f, 1f)) };
+        var k0 = 0;
         for (var c = 0; c < 4; c++)
             for (var k = 0; k <= arcSeg; k++)
             {
                 var a = (c + k / (float)arcSeg) * MathF.PI * 0.5f;
-                centres[n] = cs[c];
-                normals[n++] = new Vector2(MathF.Cos(a), MathF.Sin(a));
+                corner[k0] = cps[c].Item1;
+                sign[k0] = cps[c].Item2;
+                normal[k0++] = new Vector2(MathF.Cos(a), MathF.Sin(a));
             }
-        // offsets from the rect edge and alpha at each (eased falloff)
+        static Vector2 P(Vector2 corner, Vector2 sign, Vector2 normal, float radius, float d)
+        {
+            var rd = MathF.Max(radius - d, 0f);
+            return corner + sign * (d + rd) + normal * rd;
+        }
+        // offsets as fractions of the spread (0 = the edge) and the alpha there (eased falloff)
         Span<float> off = [0f, 0.28f, 0.6f, 1f];
         Span<float> alp = [1f, 0.5f, 0.16f, 0f];
+        var dir = inward ? 1f : -1f;
         var uv = ImGui.GetFontTexUvWhitePixel();
         uint Col(float k) => ImGui.ColorConvertFloat4ToU32(color with { W = color.W * k });
         dl.PrimReserve(n * 6 * 3, n * 6 * 3);
         for (var b = 0; b < 3; b++)
         {
-            var r0 = radius + off[b] * spread; var r1 = radius + off[b + 1] * spread;
+            var d0 = dir * off[b] * spread; var d1 = dir * off[b + 1] * spread;
             var c0 = Col(alp[b]); var c1 = Col(alp[b + 1]);
             for (var i = 0; i < n; i++)
             {
                 var j = (i + 1) % n;
-                var i0 = centres[i] + normals[i] * r0; var i1 = centres[j] + normals[j] * r0;
-                var o0 = centres[i] + normals[i] * r1; var o1 = centres[j] + normals[j] * r1;
+                var i0 = P(corner[i], sign[i], normal[i], radius, d0); var i1 = P(corner[j], sign[j], normal[j], radius, d0);
+                var o0 = P(corner[i], sign[i], normal[i], radius, d1); var o1 = P(corner[j], sign[j], normal[j], radius, d1);
                 dl.PrimVtx(i0, uv, c0); dl.PrimVtx(o0, uv, c1); dl.PrimVtx(o1, uv, c1);
                 dl.PrimVtx(i0, uv, c0); dl.PrimVtx(o1, uv, c1); dl.PrimVtx(i1, uv, c0);
             }
@@ -221,10 +240,60 @@ public sealed class StageBackdropRenderer : IDisposable
     /// AddRectFilledMultiColor that respects the window's rounded corners (ImGui can't round gradients): the rect is
     /// cut along the corner-radius lines; corner cells become quarter-rounds, the rest keep the bilinear gradient.
     /// </summary>
+    /// <summary>
+    /// The window's 1 px gold border. It used to be ImGui's window border plus a gold hairline on the same path (two
+    /// 42% lines, ~66% together), both with ImGui's coarse fast arcs, which looked jagged at the corners: now one
+    /// line of the same strength with finely tessellated corners. ImGui's own border is transparent.
+    /// </summary>
+    public static void DrawWindowBorder(ImDrawListPtr dl, Vector2 min, Vector2 max)
+    {
+        var a = min + new Vector2(0.5f);
+        var b = max - new Vector2(0.5f);
+        var r = WindowCornerRadius;
+        dl.PathClear();
+        dl.PathArcTo(new Vector2(a.X + r, a.Y + r), r, MathF.PI, MathF.PI * 1.5f, 28);
+        dl.PathArcTo(new Vector2(b.X - r, a.Y + r), r, MathF.PI * 1.5f, MathF.PI * 2f, 28);
+        dl.PathArcTo(new Vector2(b.X - r, b.Y - r), r, 0f, MathF.PI * 0.5f, 28);
+        dl.PathArcTo(new Vector2(a.X + r, b.Y - r), r, MathF.PI * 0.5f, MathF.PI, 28);
+        dl.PathStroke(ImGui.ColorConvertFloat4ToU32(new Vector4(0.89f, 0.76f, 0.41f, 0.66f)), ImDrawFlags.Closed, 1f);
+    }
+
+    /// <summary>An image layer of the window: rounded normally, clipped to <see cref="WindowShape.Active"/> when a frame shapes the window.</summary>
+    public static void AddImageShaped(ImDrawListPtr dl, ImTextureID tex, Vector2 a, Vector2 b, Vector2 uv0, Vector2 uv1, uint col,
+        float rounding, ImDrawFlags flags = ImDrawFlags.RoundCornersAll)
+    {
+        if (rounding == WindowCornerRadius) rounding = WindowFillRadius;
+        if (WindowShape.Active is { } shape && !shape.InsideSafe(a, b))
+            shape.DrawImage(dl, tex, a, b, uv0, uv1, col);
+        else if (rounding > 0f)
+            dl.AddImageRounded(tex, a, b, uv0, uv1, col, rounding, flags);
+        else
+            dl.AddImage(tex, a, b, uv0, uv1, col);
+    }
+
+    /// <summary>Hides the vertices drawn since <paramref name="startVtx"/> that fall outside the shaped window (particles).</summary>
+    public static unsafe void HideOutsideShape(ImDrawListPtr dl, int startVtx)
+    {
+        if (WindowShape.Active is not { } shape) return;
+        var buf = dl.VtxBuffer;
+        var data = buf.Data;
+        if (data == null) return;
+        for (var i = Math.Max(0, startVtx); i < buf.Size; i++)
+        {
+            ref var v = ref data[i];
+            if (!shape.Contains(v.Pos)) v.Col &= 0x00FFFFFF;
+        }
+    }
+
     public static void AddGradientRectRoundSafe(
         ImDrawListPtr dl, Vector2 a, Vector2 b, uint cTL, uint cTR, uint cBR, uint cBL, Vector2 winMin, Vector2 winMax)
     {
-        var r = WindowCornerRadius;
+        if (WindowShape.Active is { } shape && !shape.InsideSafe(a, b))
+        {
+            shape.DrawGradient(dl, a, b, cTL, cTR, cBR, cBL);
+            return;
+        }
+        var r = WindowFillRadius;
         Span<float> xCuts = stackalloc float[4];
         Span<float> yCuts = stackalloc float[4];
         static int BuildCuts(Span<float> dst, float lo, float c1, float c2, float hi)
@@ -298,11 +367,13 @@ public sealed class StageBackdropRenderer : IDisposable
         // Soft edge scrims (top, bottom, subtle side framing) so the borderless text always reads.
         DrawEdgeScrims(dl, min, max);
 
+        var particleVtx = dl.VtxBuffer.Size;
         DrawParticles(dl, min, max, particlesOverride ?? config.GetEffectiveParticles(), config.Theme, config.ParticleDensity, 1f);
+        HideOutsideShape(dl, particleVtx);
 
-        // Crisp 1px burnished-gold outer window hairline
-        dl.AddRect(min + new Vector2(0.5f, 0.5f), max - new Vector2(0.5f, 0.5f),
-            ImGui.ColorConvertFloat4ToU32(new Vector4(0.84f, 0.70f, 0.38f, 0.42f)), WindowCornerRadius, ImDrawFlags.RoundCornersAll, 1.0f);
+        // the window's gold border (not on a shaped window: its frame draws the edge)
+        if (WindowShape.Active == null)
+            DrawWindowBorder(dl, min, max);
 
         dl.PopClipRect();
     }
@@ -872,7 +943,7 @@ public sealed class StageBackdropRenderer : IDisposable
             if (haze != null)
             {
                 var pulse = Math.Clamp((0.82f + 0.12f * MathF.Sin(t * 1.3f) + 0.06f * MathF.Sin(t * 3.7f + 1f)) * Math.Clamp(density, 0.6f, 1.2f), 0f, 1f);
-                dl.AddImageRounded(haze.Handle, hazeMin, max, Vector2.Zero, Vector2.One, PCol(Vector3.One, pulse),
+                AddImageShaped(dl, haze.Handle, hazeMin, max, Vector2.Zero, Vector2.One, PCol(Vector3.One, pulse),
                     scale >= 1f ? WindowCornerRadius : 6f, ImDrawFlags.RoundCornersBottom);
             }
         }

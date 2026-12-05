@@ -41,7 +41,7 @@ public sealed partial class ArmoryWindow
         var s = Math.Clamp(uiScale * 0.68f, 0.96f, 1.12f);
 
         // dim the stage behind (it is already blurred: DrawStageBlur right after the stage layer, under the UI)
-        dl.AddRectFilled(min, min + size, ImGui.ColorConvertFloat4ToU32(new Vector4(0.01f, 0.02f, 0.04f, 0.55f)), StageBackdropRenderer.WindowCornerRadius);
+        dl.AddRectFilled(min, min + size, ImGui.ColorConvertFloat4ToU32(new Vector4(0.01f, 0.02f, 0.04f, 0.55f)), StageBackdropRenderer.WindowFillRadius);
 
         // Combat groups in two sub-columns: tanks, healers, ranged | melee, casters (14 / 15 rows with every job),
         // so the 7 melee jobs don't stack under tanks + healers and run off the panel.

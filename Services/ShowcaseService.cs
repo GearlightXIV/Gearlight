@@ -28,6 +28,10 @@ public sealed class ShowcaseJob
     [JsonProperty("cam", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseCamera? Camera { get; set; }
     [JsonProperty("gaze", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseGaze? Gaze { get; set; }
     [JsonProperty("bg", NullValueHandling = NullValueHandling.Ignore)] public ShowcaseBackground? Background { get; set; }
+    /// <summary>
+    /// Window frame (<see cref="WindowFrameStyle"/>); only sent when it is unlocked for that job.
+    /// </summary>
+    [JsonProperty("frame", DefaultValueHandling = DefaultValueHandling.Ignore)] public int Frame { get; set; }
 }
 
 /// <summary>Camera framing shared for a job (yaw relative to front, pitch, distance ratio, lens zoom, pan).</summary>

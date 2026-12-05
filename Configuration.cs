@@ -17,6 +17,22 @@ public enum ParticleStyle
     Leaves = 8,
 }
 
+/// <summary>Decorative window frame (frame gallery, saved per job with the background). Values are stored: append only.</summary>
+public enum WindowFrameStyle
+{
+    Classic = 0,
+    Ornate = 1,
+    Crystal = 2,
+    JobColor = 3,
+    Minimal = 4,
+    Ember = 5,
+    Frost = 6,
+    GcMaelstrom = 7,
+    GcTwinAdder = 8,
+    GcImmortalFlames = 9,
+    Master = 10,
+}
+
 public enum StageTheme
 {
     DarkForest = 0,
@@ -95,6 +111,8 @@ public class Configuration : IPluginConfiguration
     public ParticleStyle ParticleStyle { get; set; } = ParticleStyle.Stardust;
     /// <summary>Particle amount multiplier (0.25 – 2).</summary>
     public float ParticleDensity { get; set; } = 1f;
+    /// <summary>Window frame picked in the frame gallery (per job through <c>JobBackgroundChoice</c>).</summary>
+    public WindowFrameStyle WindowFrame { get; set; } = WindowFrameStyle.Classic;
 
     /// <summary>The style actually drawn: None while particles are switched off.</summary>
     public ParticleStyle GetEffectiveParticles() => AnimateParticles ? ParticleStyle : ParticleStyle.None;

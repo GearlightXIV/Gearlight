@@ -751,6 +751,24 @@ public sealed class GameDataService
         return RegionBackgrounds.FirstOrDefault(r => r.RowId == regionId)?.Name ?? Loc.T("Região #{0}", regionId);
     }
 
+    /// <summary>The player's current Grand Company (1 Maelstrom, 2 Twin Adder, 3 Immortal Flames; 0 = none / not loaded).</summary>
+    public byte CurrentGrandCompanyId
+    {
+        get
+        {
+            try { return _playerState.IsLoaded ? (byte)_playerState.GrandCompany.RowId : (byte)0; }
+            catch { return 0; }
+        }
+    }
+
+    /// <summary>The job's signature colour (as on the Jobs list).</summary>
+    public Vector3 GetJobAccentColor(uint classJobId)
+    {
+        var role = _classJobs?.GetRowOrDefault(classJobId)?.Role ?? 0;
+        var c = GetJobColor(classJobId, GetRoleCategory(classJobId, role));
+        return new Vector3(c.X, c.Y, c.Z);
+    }
+
     public unsafe JobExpInfo? GetJobExpInfo(uint classJobId)
     {
         if (classJobId == 0) return null;

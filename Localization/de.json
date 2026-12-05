@@ -762,5 +762,20 @@
   "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.": "Rechtsklick auf ein Teil → Färben. Fahre über die Farben, um sie auf der Bühne zu sehen; ein Klick merkt die Farbe vor, und du kannst mehrere Teile färben. Die Leiste oben wendet alles über das Färbefenster des Spiels an (du bestätigst jedes Teil) oder macht es rückgängig. Die kleine goldene Ecke markiert Farbstoffe, die du besitzt.",
   "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.": "Teile die Szene jedes Jobs (Pose, Kamera, Licht, Hintergrund und Partikel): Andere Gearlight-Nutzer, die dich untersuchen, sehen deine Vitrine. Standardmäßig aus; einschalten unter Studio 3D → Einstellungen.",
   "JANELAS DO JOGO": "SPIELFENSTER",
-  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "Wenn ein Spielfenster (Inventar, Charakter, Färben...) über Gearlight geöffnet wird, wird Gearlight durchsichtig und lässt Klicks durch, bis das Fenster geschlossen ist. Abschaltbar unter Studio 3D → Einstellungen."
+  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "Wenn ein Spielfenster (Inventar, Charakter, Färben...) über Gearlight geöffnet wird, wird Gearlight durchsichtig und lässt Klicks durch, bis das Fenster geschlossen ist. Abschaltbar unter Studio 3D → Einstellungen.",
+  "MOLDURAS": "RAHMEN",
+  "Molduras": "Rahmen",
+  "Clássica": "Klassisch",
+  "Ornamentada": "Verziert",
+  "Cristal": "Kristall",
+  "Cor do job": "Jobfarbe",
+  "Geada": "Frost",
+  "Maelstrom": "Mahlstrom",
+  "Order of the Twin Adder": "Bruderschaft der Morgenviper",
+  "Immortal Flames": "Legion der Unsterblichen",
+  "Mestre": "Meister",
+  "Desbloqueia para quem é dessa Grand Company.": "Wird für Mitglieder dieser Staatlichen Gesellschaft freigeschaltet.",
+  "Desbloqueia com este job no nível máximo.": "Wird mit diesem Job auf der Höchststufe freigeschaltet.",
+  "Cada job lembra a sua moldura, junto com o fundo.": "Jeder Job merkt sich seinen Rahmen zusammen mit dem Hintergrund.",
+  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "Derselbe Rahmen für alle Jobs (siehe \"Eigener Hintergrund pro Job\" in der Hintergrundgalerie)."
 }

@@ -17,10 +17,13 @@ public class JobBackgroundChoice
     public float PanX { get; set; }
     /// <summary>Stage particles for this job (null = never picked: the classic stardust).</summary>
     public ParticleStyle? Particles { get; set; }
+    /// <summary>Window frame for this job (null = never picked: the classic one).</summary>
+    public WindowFrameStyle? Frame { get; set; }
 
     public static JobBackgroundChoice Capture(Configuration c) => new()
     {
         Particles = c.GetEffectiveParticles(),
+        Frame = c.WindowFrame,
         Theme = c.Theme,
         RegionId = c.SelectedRegionBgId,
         FollowCurrentZone = c.FollowCurrentZoneBg,
@@ -44,10 +47,11 @@ public class JobBackgroundChoice
         c.CustomBackgroundPath = CustomPath;
         c.BackgroundPanX = PanX;
         c.SetParticles(Particles ?? ParticleStyle.Stardust);
+        c.WindowFrame = Frame ?? WindowFrameStyle.Classic;
     }
 
-    public (StageTheme, ushort, bool, ushort, ushort, uint, uint, string, int, int) Key
-        => (Theme, RegionId, FollowCurrentZone, CharaCardId, BannerBgId, DutyId, SightseeingId, CustomPath, (int)MathF.Round(PanX * 100f), (int)(Particles ?? ParticleStyle.Stardust));
+    public (StageTheme, ushort, bool, ushort, ushort, uint, uint, string, int, int, int) Key
+        => (Theme, RegionId, FollowCurrentZone, CharaCardId, BannerBgId, DutyId, SightseeingId, CustomPath, (int)MathF.Round(PanX * 100f), (int)(Particles ?? ParticleStyle.Stardust), (int)(Frame ?? WindowFrameStyle.Classic));
 }
 
 /// <summary>

@@ -39,6 +39,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         ClassOverview = 13, // not a drawer: the full class overview panel (left menu "CLASSES")
         Wardrobe = 14,
         Cleanup = 15,
+        Frames = 16,
     }
 
     private readonly Configuration _config;
@@ -332,9 +333,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         ImGui.PushStyleVar(ImGuiStyleVar.ScrollbarRounding, 6f);
         ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(8, 6));
 
-        ImGui.PushStyleColor(ImGuiCol.WindowBg, new Vector4(0.03f, 0.04f, 0.06f, 0.98f));
+        // no ImGui window background: Draw paints its own (DrawOuterAtmosphere, same colour and rounding, first thing
+        // every frame). ImGui's anti-aliased fill sat ~0.5 px outside the gold border's curve and showed as a dark
+        // sliver at the rounded corners.
+        ImGui.PushStyleColor(ImGuiCol.WindowBg, Vector4.Zero);
         ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.042f, 0.050f, 0.072f, 0.94f));
-        ImGui.PushStyleColor(ImGuiCol.Border, ColGlassHairlineGold);
+        // no ImGui border: Draw draws one smooth gold line itself (StageBackdropRenderer.DrawWindowBorder)
+        ImGui.PushStyleColor(ImGuiCol.Border, Vector4.Zero); // the border is drawn by Draw (StageBackdropRenderer.DrawWindowBorder)
         ImGui.PushStyleColor(ImGuiCol.FrameBg, new Vector4(0.09f, 0.11f, 0.16f, 0.92f));
         ImGui.PushStyleColor(ImGuiCol.FrameBgHovered, new Vector4(0.14f, 0.17f, 0.24f, 0.96f));
         ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.12f, 0.15f, 0.21f, 0.86f));
@@ -359,6 +364,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         // Restore inner breathing room for all child tooltips, right-click popups, and overlays while keeping main window full-bleed
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(12f, 9f));
+        // drawers / popups keep the gold hairline even when the window frame hid the window's own border (PreDraw)
+        ImGui.PushStyleColor(ImGuiCol.Border, ColGlassHairlineGold);
         // Default text in the game's Axis font instead of Dalamud's (softer, looked low-res next to the game fonts).
         // Sized from the font Dalamud uses now, so a larger Dalamud font scale keeps larger text. Explicit font pushes
         // (Miedinger, Jupiter...) still win; tooltips and popups inherit this one.
@@ -444,9 +451,11 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var uiScale = Math.Clamp(MathF.Min(size.Y / 740f, size.X / 1300f), 0.9f, 1.75f);
         var dl = ImGui.GetWindowDrawList();
 
+        WindowShape.Active = null;
         if (!_clientState.IsLoggedIn)
         {
             _backdropRenderer.DrawOuterAtmosphere(dl, min, max, _config.Theme);
+            StageBackdropRenderer.DrawWindowBorder(dl, min, max);
             DrawCenteredMessage(dl, min, size, Loc.T("Entre com um personagem no FFXIV para usar a Gearlight."));
             DrawCornerCircleButtons(dl, min, max, uiScale);
             return;
@@ -467,6 +476,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         RevertDyePreviewWhenClosed();
 
         // === LAYER 1: FULL-BLEED 16:9 3D CHARACTER + OFFICIAL FFXIV MAP ARTWORK ===
+        // a shaped frame (burnt paper) clips every full-window layer up to the frame itself
+        WindowShape.Active = CurrentWindowShape(min, max);
         _backdropRenderer.DrawOuterAtmosphere(dl, min, max, _stageRenderer.EffectiveTheme);
         var stageAspect = size.X / Math.Max(1f, size.Y);
         _stageRenderer.SetStageAspectRatio(stageAspect);
@@ -487,8 +498,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         {
             if (_stageRenderer.FullBackgroundWrap is { } fullBgWrap)
             {
-                dl.AddImageRounded(fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
-                    StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+                StageBackdropRenderer.AddImageShaped(dl, fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One, 0xFFFFFFFF,
+                    StageBackdropRenderer.WindowCornerRadius);
                 _stageLayers.Add((fullBgWrap.Handle, min, max, Vector2.Zero, Vector2.One));
             }
 
@@ -505,11 +516,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                     _config.FxaaPasses,
                     featherHorizontalEdges: true);
                 var appear = StageAppearColor();
-                if (heroW >= size.X - 1f)
-                    dl.AddImageRounded(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, appear,
-                        StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
-                else
-                    dl.AddImage(texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, appear);
+                StageBackdropRenderer.AddImageShaped(dl, texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, appear,
+                    heroW >= size.X - 1f ? StageBackdropRenderer.WindowCornerRadius : 0f);
                 _stageLayers.Add((texId, heroMin, heroMax, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
                 if (_heldFade > 0f && !heldTex.IsNull)
                     DrawHeldStageFrame(dl, heldTex, heroMin, heroMax, heroW >= size.X - 1f, _heldFade / HeldFadeSeconds);
@@ -539,8 +547,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 _config.EnableFxaa,
                 _config.FxaaPasses,
                 featherHorizontalEdges: false);
-            dl.AddImageRounded(texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, StageAppearColor(),
-                StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+            StageBackdropRenderer.AddImageShaped(dl, texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1, StageAppearColor(),
+                StageBackdropRenderer.WindowCornerRadius);
             _stageLayers.Add((texId, min, max, _stageRenderer.DisplayUv.Uv0, _stageRenderer.DisplayUv.Uv1));
             if (_heldFade > 0f && !heldTex.IsNull)
                 DrawHeldStageFrame(dl, heldTex, min, max, true, _heldFade / HeldFadeSeconds);
@@ -567,6 +575,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             new Vector2(stageCenter.X + gearRingR * 0.66f, max.Y - size.Y * 0.11f));
 
         _backdropRenderer.DrawForegroundAtmosphere(dl, min, max, _config, _stageRenderer.InspectParticles);
+        DrawWindowFrame(dl, min, max, uiScale);
+        WindowShape.Active = null;
 
         // Pre-fetch BiS summary for the active/previewed job
         GearsetBisSummary? stageBis = null;
@@ -730,6 +740,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             TourRestoreMouse(); // never leave the mouse hidden for whatever draws after us
             ApplyPassThrough();
             baseFont.Dispose();
+            ImGui.PopStyleColor();
             ImGui.PopStyleVar();
         }
     }
@@ -1202,10 +1213,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         var col = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, Math.Clamp(alpha, 0f, 1f)));
         var uv = _stageRenderer.DisplayUv;
-        if (rounded)
-            dl.AddImageRounded(heldTex, a, b, uv.Uv0, uv.Uv1, col, StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
-        else
-            dl.AddImage(heldTex, a, b, uv.Uv0, uv.Uv1, col);
+        StageBackdropRenderer.AddImageShaped(dl, heldTex, a, b, uv.Uv0, uv.Uv1, col, rounded ? StageBackdropRenderer.WindowCornerRadius : 0f);
         if (alpha >= 0.999f) _stageLayers.Add((heldTex, a, b, uv.Uv0, uv.Uv1));
     }
 
@@ -2017,10 +2025,11 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         // Bottom-Left: background gallery (🖼)
         DrawBackgroundGalleryCornerButton(dl, min, max, cScale, r);
         DrawLightingGalleryCornerButton(dl, min, max, cScale, r);
+        if (FramesEnabled) DrawFrameGalleryCornerButton(dl, min, max, cScale);
         {
             var bsz = CornerButtonSize(cScale);
             var bc = new Vector2(min.X + 32f * cScale, max.Y - 30f * cScale);
-            TourAnchor("corners", new Vector2(bc.X - bsz * 0.5f, bc.Y - bsz - 8f * cScale - bsz * 0.5f), new Vector2(bc.X + bsz * 0.5f, bc.Y + bsz * 0.5f));
+            TourAnchor("corners", new Vector2(bc.X - bsz * 0.5f, bc.Y - (bsz + 8f * cScale) * (FramesEnabled ? 2f : 1f) - bsz * 0.5f), new Vector2(bc.X + bsz * 0.5f, bc.Y + bsz * 0.5f));
         }
 
         // Bottom-Right: Studio / Settings Gear Circle (⚙)
@@ -2040,7 +2049,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         var isLeft = drawer == OverlayDrawer.Jobs;
         var drawerW = isLeft
             ? Math.Clamp(size.X * 0.24f, MathF.Round(360f * dScale), MathF.Round(440f * dScale)) // job grid + hero card
-            : drawer is OverlayDrawer.Backgrounds or OverlayDrawer.Lighting or OverlayDrawer.Plates or OverlayDrawer.Wardrobe or OverlayDrawer.Cleanup
+            : drawer is OverlayDrawer.Backgrounds or OverlayDrawer.Lighting or OverlayDrawer.Frames or OverlayDrawer.Plates or OverlayDrawer.Wardrobe or OverlayDrawer.Cleanup
                 ? Math.Clamp(size.X * 0.30f, MathF.Round(420f * dScale), MathF.Round(560f * dScale)) // thumbnail grid
                 : Math.Clamp(size.X * 0.21f, MathF.Round(325f * dScale), MathF.Round(375f * dScale));
         // Both sides start below the nav menu / close ✕ row, so left and right drawers line up and the right one
@@ -2159,6 +2168,9 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                             break;
                         case OverlayDrawer.Lighting:
                             DrawLightingCameraGallery(dScale);
+                            break;
+                        case OverlayDrawer.Frames:
+                            DrawFrameGallery(dScale);
                             break;
                     }
                     if (appear < 1f) UiAnim.FadeWindowTree(ImGuiP.GetCurrentWindow(), appear); // content + its scroll areas
@@ -2860,8 +2872,8 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             var alpha = 1f / (k + 2); // base image = tap 0 (alpha 1), already drawn
             var col = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, alpha));
             foreach (var (tex, lMin, lMax, uv0, uv1) in _stageLayers)
-                dl.AddImageRounded(tex, lMin + taps[k], lMax + taps[k], uv0, uv1, col,
-                    StageBackdropRenderer.WindowCornerRadius, ImDrawFlags.RoundCornersAll);
+                StageBackdropRenderer.AddImageShaped(dl, tex, lMin + taps[k], lMax + taps[k], uv0, uv1, col,
+                    StageBackdropRenderer.WindowCornerRadius);
         }
         dl.PopClipRect();
     }
@@ -2947,6 +2959,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         static void TryDispose(Action action) { try { action(); } catch { /* best effort on unload */ } }
 
         TryDispose(() => Showcase?.Dispose());
+        TryDispose(() => _frameEffects?.Dispose());
         TryDispose(ReleasePadButtons);
         TryDispose(() => SetPadBlocking(false));
         TryDispose(() => _gearActions.OnActionCompleted -= OnGearActionCompleted);
