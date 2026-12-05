@@ -14,7 +14,7 @@ namespace Gearlight.Windows;
 public sealed partial class ArmoryWindow
 {
     /// <summary>Bump when the tour gets new steps worth showing again to people who saw the old one.</summary>
-    private const int TourVersion = 1;
+    private const int TourVersion = 2;
 
     private int _tourStep = -1;                 // -1 = not running
     private double _tourAutoStartAt = -1;       // first-run delay so the layout (anchors) exists before it starts
@@ -22,26 +22,42 @@ public sealed partial class ArmoryWindow
     private (Vector2 Min, Vector2 Max)? _tourSpot; // animated spotlight rect
     private float _tourCardH = 200f;
 
-    private static readonly (string? Anchor, string Title, string Body)[] TourSteps =
+    /// <summary>
+    /// Steps of the running tour: all of them on a first run / replay; only the "what's new" ones (Since &gt; the version
+    /// seen, plus the News intro and the closing card) for someone who already saw an older tour.
+    /// </summary>
+    private (string? Anchor, string Title, string Body)[] _tourActive = [];
+
+    private enum TourShow { Full, NewsOnly, Both }
+
+    private static readonly (string? Anchor, string Title, string Body, int Since, TourShow Show)[] AllTourSteps =
     [
+        (null, "NOVIDADES DA GEARLIGHT",
+            "Desde a última vez que você viu o tour, a Gearlight ganhou algumas coisas. Uma olhada rápida:", 2, TourShow.NewsOnly),
         (null, "BEM-VINDO À GEARLIGHT",
-            "Sua personagem em 3D, com o equipamento em volta. Este tour rápido mostra onde fica cada coisa. Dá para pular a qualquer momento."),
+            "Sua personagem em 3D, com o equipamento em volta. Este tour rápido mostra onde fica cada coisa. Dá para pular a qualquer momento.", 1, TourShow.Full),
         ("stage", "PALCO 3D",
-            "Arraste para girar a câmera, arraste com o botão direito para mover e use a roda do mouse para zoom. Duplo clique volta a câmera ao normal."),
+            "Arraste para girar a câmera, arraste com o botão direito para mover e use a roda do mouse para zoom. Duplo clique volta a câmera ao normal.", 1, TourShow.Full),
         ("slot", "SEUS EQUIPAMENTOS",
-            "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tintura, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade."),
+            "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tingir, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade. Uma peça brilhando tem matéria pronta para extrair, e com pouca durabilidade aparece o aviso REPARO no topo.", 1, TourShow.Full),
         ("nav", "MENU",
-            "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu."),
+            "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Repair (reparo, extração e meld de matérias), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu.", 1, TourShow.Full),
         ("hud", "SEU PERSONAGEM",
-            "Nome, job, nível e item level. Clique no ILV para ver o BiS do job. Quando houver uma peça melhor na bolsa, aparece o aviso BETTER GEAR: um clique equipa."),
+            "Nome, job, nível e item level. Clique no ILV para ver o BiS do job. Quando houver uma peça melhor na bolsa, aparece o aviso BETTER GEAR: um clique equipa.", 1, TourShow.Full),
         ("strip", "POSE E FOTO",
-            "Escolha poses, emotes e expressões, pause num quadro, defina para onde a personagem olha, salve câmeras e tire FOTO em alta resolução, sem a interface."),
+            "Escolha poses, emotes e expressões, pause num quadro, defina para onde a personagem olha, salve câmeras e tire FOTO em alta resolução, sem a interface.", 1, TourShow.Full),
         ("corners", "LUZ, FUNDO E PARTÍCULAS",
-            "Estes botões abrem as galerias de iluminação e de fundos; as partículas ficam na de fundos. Cada job lembra a sua escolha."),
+            "Estes botões abrem as galerias de iluminação e de fundos; as partículas ficam na de fundos. Cada job lembra a sua escolha.", 1, TourShow.Full),
         ("tryon", "PROVADOR E EXAMINE",
-            "No Try On, vista qualquer peça do jogo, com tinturas, e salve looks. Ao examinar alguém no jogo, a pessoa aparece aqui: dá para levar o glamour dela para o provador ou copiar como texto."),
+            "No Try On, vista qualquer peça do jogo, com tinturas, e salve looks. Ao examinar alguém no jogo, a pessoa aparece aqui: dá para levar o glamour dela para o provador ou copiar como texto.", 1, TourShow.Full),
+        ("slot", "TINGIR",
+            "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.", 2, TourShow.NewsOnly),
+        (null, "VITRINE (BETA)",
+            "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.", 2, TourShow.Both),
+        (null, "JANELAS DO JOGO",
+            "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.", 2, TourShow.Both),
         (null, "PRONTO!",
-            "Ctrl+Z desfaz mudanças no palco e /gearlight war abre direto num job. As configurações ficam no fim do Studio 3D (engrenagem, canto inferior direito), onde também dá para rever este tour."),
+            "Ctrl+Z desfaz mudanças no palco e /gearlight war abre direto num job. As configurações ficam no fim do Studio 3D (engrenagem, canto inferior direito), onde também dá para rever este tour.", 1, TourShow.Both),
     ];
 
     /// <summary>Records where a tour target was drawn this frame.</summary>
@@ -50,8 +66,14 @@ public sealed partial class ArmoryWindow
         if (_tourStep >= 0 && !_tourAnchors.ContainsKey(key)) _tourAnchors[key] = (min, max);
     }
 
-    private void StartTour()
+    private void StartTour(bool newsOnly = false)
     {
+        var seen = _config.TourVersionSeen;
+        _tourActive = AllTourSteps
+            .Where(t => newsOnly ? t.Show != TourShow.Full && (t.Since > seen || t.Show == TourShow.NewsOnly || t == AllTourSteps[^1]) : t.Show != TourShow.NewsOnly)
+            .Select(t => (t.Anchor, t.Title, t.Body))
+            .ToArray();
+        if (_tourActive.Length == 0) { EndTour(); return; }
         if (_tryOnMode) ExitTryOnMode();
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
@@ -91,7 +113,7 @@ public sealed partial class ArmoryWindow
         if (_tourStep < 0) return;
         var io = ImGui.GetIO();
         var m = io.MousePos;
-        var anchor = TourSteps[Math.Clamp(_tourStep, 0, TourSteps.Length - 1)].Anchor;
+        var anchor = _tourActive[Math.Clamp(_tourStep, 0, _tourActive.Length - 1)].Anchor;
         if (TourStepInteractive(anchor) && _tourSpot is { } sp && m.X >= sp.Min.X && m.Y >= sp.Min.Y && m.X <= sp.Max.X && m.Y <= sp.Max.Y)
             return;
         _tourRealMouse = m;
@@ -110,7 +132,7 @@ public sealed partial class ArmoryWindow
         if (_tourStep < 0) return;
         var max = min + size;
         // an interactive step leaves its spotlight free (e.g. the camera can be tried right away)
-        if (TourStepInteractive(TourSteps[Math.Clamp(_tourStep, 0, TourSteps.Length - 1)].Anchor) && _tourSpot is { } sp)
+        if (TourStepInteractive(_tourActive[Math.Clamp(_tourStep, 0, _tourActive.Length - 1)].Anchor) && _tourSpot is { } sp)
         {
             var sMin = Vector2.Clamp(sp.Min, min, max);
             var sMax = Vector2.Clamp(sp.Max, min, max);
@@ -137,7 +159,7 @@ public sealed partial class ArmoryWindow
         if (_tourStep >= 0 || _config.TourVersionSeen >= TourVersion || _inspect != null || _tryOnMode) return;
         var now = ImGui.GetTime();
         if (_tourAutoStartAt < 0) _tourAutoStartAt = now + 1.2;
-        else if (now >= _tourAutoStartAt) StartTour();
+        else if (now >= _tourAutoStartAt) StartTour(newsOnly: _config.TourVersionSeen > 0);
     }
 
     /// <summary>Last thing drawn in the window: the dimmed spotlight on the main draw list and the step card (modal).</summary>
@@ -145,7 +167,7 @@ public sealed partial class ArmoryWindow
     {
         if (_tourStep < 0) return;
         if (_inspect != null) { _tourStep = -1; return; } // an Examine took over: resume another time
-        var step = TourSteps[Math.Clamp(_tourStep, 0, TourSteps.Length - 1)];
+        var step = _tourActive[Math.Clamp(_tourStep, 0, _tourActive.Length - 1)];
         var s = Math.Clamp(uiScale, 0.9f, 1.3f);
         uint C(Vector4 v) => ImGui.ColorConvertFloat4ToU32(v);
 
@@ -214,7 +236,7 @@ public sealed partial class ArmoryWindow
                 ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse | ImGuiWindowFlags.AlwaysUseWindowPadding))
         {
             var cdl = ImGui.GetWindowDrawList();
-            var total = TourSteps.Length;
+            var total = _tourActive.Length;
 
             // step counter + progress dots
             using (_fonts.MiedingerSmall.Push())

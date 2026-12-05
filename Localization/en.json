@@ -636,9 +636,9 @@
   "PALCO 3D": "3D STAGE",
   "Arraste para girar a câmera, arraste com o botão direito para mover e use a roda do mouse para zoom. Duplo clique volta a câmera ao normal.": "Drag to rotate the camera, right-drag to move it and use the mouse wheel to zoom. Double-click resets the camera.",
   "SEUS EQUIPAMENTOS": "YOUR GEAR",
-  "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tintura, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade.": "Click a piece to swap it for another from your bags or Armoury, with the stat difference shown. Right-click: dye, try on, materia and repair. The diamonds are materia; the small bar is durability.",
+  "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tingir, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade. Uma peça brilhando tem matéria pronta para extrair, e com pouca durabilidade aparece o aviso REPARO no topo.": "Click a piece to swap it for another from your bags or Armoury, with the stat difference shown. Right-click: dye, try on, materia and repair. The diamonds are materia; the small bar is durability. A glowing piece has materia ready to extract, and low durability shows a REPAIR warning at the top.",
   "MENU": "MENU",
-  "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu.": "Jobs (preview and switch jobs), Classes (every level), Glamour (plates), Try On (fitting room), Cleanup (tidy the Armoury), Status and Profile. With the Jobs list open, the mouse wheel scrolls this menu.",
+  "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Repair (reparo, extração e meld de matérias), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu.": "Jobs (preview and switch jobs), Classes (every level), Glamour (plates), Try On (fitting room), Cleanup (tidy the Armoury), Repair (repair, materia extraction and melding), Status and Profile. With the Jobs list open, the mouse wheel scrolls this menu.",
   "SEU PERSONAGEM": "YOUR CHARACTER",
   "Nome, job, nível e item level. Clique no ILV para ver o BiS do job. Quando houver uma peça melhor na bolsa, aparece o aviso BETTER GEAR: um clique equipa.": "Name, job, level and item level. Click the ILV to see the job's BiS. When a better piece is in your bags, a BETTER GEAR notice shows up: one click equips it.",
   "POSE E FOTO": "POSE AND PHOTO",
@@ -755,5 +755,12 @@
   "{0} peça(s) com tinta nova": "{0} piece(s) with a new dye",
   "canto dourado = você tem essa tintura": "gold corner = you have this dye",
   "falta {0} tintura(s)": "{0} dye(s) missing",
-  "{0} (você não tem)": "{0} (you don't have it)"
+  "{0} (você não tem)": "{0} (you don't have it)",
+  "NOVIDADES DA GEARLIGHT": "WHAT'S NEW IN GEARLIGHT",
+  "Desde a última vez que você viu o tour, a Gearlight ganhou algumas coisas. Uma olhada rápida:": "Gearlight has picked up a few things since you last saw the tour. A quick look:",
+  "TINGIR": "DYE",
+  "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.": "Right-click a piece → Dye. Hover the colours to see them on the stage; a click keeps the colour pending, and you can paint several pieces. The bar at the top applies everything through the game's dye window (you confirm each piece) or undoes it. The little gold corner marks the dyes you own.",
+  "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.": "Share each job's scene (pose, camera, lighting, background and particles): other Gearlight users who examine you see your showcase. It starts off; turn it on in Studio 3D → Settings.",
+  "JANELAS DO JOGO": "GAME WINDOWS",
+  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "When a game window (inventory, character, dye...) opens over Gearlight, Gearlight turns see-through and lets clicks pass until that window closes. You can turn this off in Studio 3D → Settings."
 }

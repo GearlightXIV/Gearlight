@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.49
+
+- Guided tour: if you already saw it, a short "What's new" version shows once (Dye, Showcase, see-through under game menus). The full tour (Settings → replay) now also covers materia extraction, melding and Repair.
+- Showcase lighting on the Examine view now checks itself after game patches and switches off safely if the game changed.
+
 ## 0.1.48
 
 - Dye: right-click a piece → "Dye". Hover a colour to preview it; click to paint the piece. The colour stays after the palette closes, so you can paint several pieces, then Apply or Undo each one, or use the bar at the top to Apply all / Undo all. Applying opens the game's own dye window on each piece in turn, where you confirm the colour.

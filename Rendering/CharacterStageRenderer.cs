@@ -3458,6 +3458,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private (Vector3 DirColor, float DirBrightness, short DirVertical, short DirHorizontal, Vector3 AmbColor, float AmbBrightness)? _showcaseCustomLight;
     private nint _lightShim;          // fake CharaViewPortrait: only +0x18 (CameraManager) and +0x354..+0x35F are touched
     private bool _gameInspectLightLogged;
+    private int _lightShimChecked;    // 0 = not yet, 1 = setters look as expected, -1 = disabled this session
 
     /// <summary>
     /// The shared lighting on the game's own Examine CharaView. Only CharaViewPortrait has lighting setters, but they
@@ -3469,6 +3470,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private void ApplyShowcaseLightingTo(CharaView* cv)
     {
         if (ShowcaseLightValues is not { } v || cv == null || cv->CameraManager == 0) return;
+        if (!LightShimSafe()) return;
+        var slot = *(int*)(cv->CameraManager + 0x10);
+        if (slot < 0 || slot > 15)
+        {
+            _lightShimChecked = -1;
+            _log.Warning($"[Gearlight] Vitrine: iluminação no Examine desativada nesta sessão (slot inesperado {slot}).");
+            return;
+        }
         if (_lightShim == 0)
         {
             _lightShim = System.Runtime.InteropServices.Marshal.AllocHGlobal(0x400);
@@ -3485,8 +3494,47 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         if (!_gameInspectLightLogged)
         {
             _gameInspectLightLogged = true;
-            _log.Information($"[Gearlight] Vitrine: iluminação aplicada no Examine do jogo (slot {*(int*)(cv->CameraManager + 0x10)}, custom={_showcaseCustomLight != null}, preset={_showcaseLighting}).");
+            _log.Information($"[Gearlight] Vitrine: iluminação aplicada no Examine do jogo (slot {slot}, custom={_showcaseCustomLight != null}, preset={_showcaseLighting}).");
         }
+    }
+
+    /// <summary>
+    /// Patch guard for the stand-in block: each lighting setter must still store into the 0x340..0x3F0 range (inside our
+    /// 0x400 bytes) and then load the CameraManager from +0x18 (<c>mov rcx, [rcx+18h]</c>). If a game patch changes that,
+    /// the shim could write past our block or forward a wrong pointer, so showcase lighting on Examine turns itself off.
+    /// </summary>
+    private static readonly byte[] MovRcxCameraManager = [0x48, 0x8B, 0x49, 0x18]; // mov rcx, [rcx+18h]
+    private bool LightShimSafe()
+    {
+        if (_lightShimChecked != 0) return _lightShimChecked > 0;
+        var ok = true;
+        try
+        {
+            foreach (var a in new[]
+            {
+                CharaViewPortrait.Addresses.SetDirectionalLightingColor.Value, CharaViewPortrait.Addresses.SetDirectionalLightingBrightness.Value,
+                CharaViewPortrait.Addresses.SetDirectionalLightingAngle.Value, CharaViewPortrait.Addresses.SetAmbientLightingColor.Value,
+                CharaViewPortrait.Addresses.SetAmbientLightingBrightness.Value,
+            })
+            {
+                if (a == 0) { ok = false; break; }
+                var code = new ReadOnlySpan<byte>((void*)a, 0x20);
+                var mov = code.IndexOf(MovRcxCameraManager);
+                if (mov < 4) { ok = false; break; }
+                var stores = 0;
+                for (var i = 0; i + 4 <= mov; i++)
+                {
+                    var d = BitConverter.ToUInt32(code.Slice(i, 4));
+                    if (d >= 0x340 && d < 0x3F0) stores++;
+                    else if (d >= 0x3F0 && d < 0x10000) { ok = false; break; }
+                }
+                if (!ok || stores == 0) { ok = false; break; }
+            }
+        }
+        catch { ok = false; }
+        _lightShimChecked = ok ? 1 : -1;
+        if (!ok) _log.Warning("[Gearlight] Vitrine: iluminação no Examine desativada nesta sessão (funções de luz do jogo mudaram).");
+        return ok;
     }
     private Configuration? _showcaseBgConfig;  // their background while it is shown (never saved)
     private Configuration? _inspectDefaultBgConfig;

@@ -636,9 +636,9 @@
   "PALCO 3D": "3Dステージ",
   "Arraste para girar a câmera, arraste com o botão direito para mover e use a roda do mouse para zoom. Duplo clique volta a câmera ao normal.": "ドラッグでカメラを回転、右ドラッグで移動、マウスホイールでズーム。ダブルクリックでカメラをリセットします。",
   "SEUS EQUIPAMENTOS": "あなたの装備",
-  "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tintura, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade.": "装備をクリックすると、所持品やアーマリーチェストの別の装備と交換できます（能力値の差を表示）。右クリック：染色・試着・マテリア・修理。ひし形はマテリア、小さなバーは耐久度です。",
+  "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tingir, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade. Uma peça brilhando tem matéria pronta para extrair, e com pouca durabilidade aparece o aviso REPARO no topo.": "装備をクリックすると、所持品やアーマリーチェストの別の装備と交換できます（能力値の差を表示）。右クリック：染色・試着・マテリア・修理。ひし形はマテリア、小さなバーは耐久度です。光っている装備はマテリア精製が可能で、耐久度が低いと上部に修理の警告が出ます。",
   "MENU": "メニュー",
-  "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu.": "ジョブ（プレビューと切り替え）、クラス（全レベル）、ミラプリ（プレート）、試着、整理（アーマリーチェスト）、ステータス、プロフィール。ジョブ一覧を開いている間は、マウスホイールでこのメニューをスクロールできます。",
+  "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Repair (reparo, extração e meld de matérias), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu.": "ジョブ（プレビューと切り替え）、クラス（全レベル）、ミラプリ（プレート）、試着、整理（アーマリーチェスト）、修理（修理・マテリア精製・装着）、ステータス、プロフィール。ジョブ一覧を開いている間は、マウスホイールでこのメニューをスクロールできます。",
   "SEU PERSONAGEM": "あなたのキャラクター",
   "Nome, job, nível e item level. Clique no ILV para ver o BiS do job. Quando houver uma peça melhor na bolsa, aparece o aviso BETTER GEAR: um clique equipa.": "名前、ジョブ、レベル、アイテムレベル。ILVをクリックするとジョブのBiSを表示。所持品により良い装備があると通知が表示され、クリックひとつで装備できます。",
   "POSE E FOTO": "ポーズと写真",
@@ -755,5 +755,12 @@
   "{0} peça(s) com tinta nova": "新しい色の装備：{0}",
   "canto dourado = você tem essa tintura": "金色の角 = 所持しているカララント",
   "falta {0} tintura(s)": "カララント不足：{0}",
-  "{0} (você não tem)": "{0}（未所持）"
+  "{0} (você não tem)": "{0}（未所持）",
+  "NOVIDADES DA GEARLIGHT": "GEARLIGHTの新機能",
+  "Desde a última vez que você viu o tour, a Gearlight ganhou algumas coisas. Uma olhada rápida:": "前回ツアーを見てから、Gearlightにいくつか新機能が増えました。さっと紹介します。",
+  "TINGIR": "染色",
+  "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.": "装備を右クリック → 染色。色にカーソルを合わせるとステージでプレビューでき、クリックするとその色が保留になります。複数の装備を塗れます。上のバーから、ゲームの染色ウィンドウでまとめて適用（各装備を確認）または元に戻せます。金色の角は所持しているカララントの印です。",
+  "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.": "ジョブごとのシーン（ポーズ、カメラ、ライト、背景、パーティクル）を共有できます。Gearlightを使っている人があなたを調べると、あなたのショーケースが表示されます。初期状態はオフです。Studio 3D → 設定でオンにしてください。",
+  "JANELAS DO JOGO": "ゲームのウィンドウ",
+  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "ゲームのウィンドウ（所持品、キャラクター、染色など）がGearlightの上に開くと、Gearlightは半透明になり、そのウィンドウが閉じるまでクリックを通します。Studio 3D → 設定でオフにできます。"
 }

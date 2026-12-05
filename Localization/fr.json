@@ -636,9 +636,9 @@
   "PALCO 3D": "SCÈNE 3D",
   "Arraste para girar a câmera, arraste com o botão direito para mover e use a roda do mouse para zoom. Duplo clique volta a câmera ao normal.": "Faites glisser pour tourner la caméra, avec le clic droit pour la déplacer, et zoomez avec la molette. Un double-clic réinitialise la caméra.",
   "SEUS EQUIPAMENTOS": "VOTRE ÉQUIPEMENT",
-  "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tintura, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade.": "Cliquez sur une pièce pour l'échanger contre une autre de l'inventaire ou de l'Arsenal, avec la différence d'attributs. Clic droit : teinture, essayage, matérias et réparation. Les losanges sont les matérias ; la petite barre, l'usure.",
+  "Clique numa peça para trocá-la por outra da bolsa ou do Armoury, vendo a diferença de atributos. Clique direito: tingir, experimentar, matérias e reparo. Os losangos são as matérias; a barrinha, a durabilidade. Uma peça brilhando tem matéria pronta para extrair, e com pouca durabilidade aparece o aviso REPARO no topo.": "Cliquez sur une pièce pour l'échanger contre une autre de l'inventaire ou de l'Arsenal, avec la différence d'attributs. Clic droit : teinture, essayage, matérias et réparation. Les losanges sont les matérias ; la petite barre, l'usure. Une pièce qui brille a une matéria prête à être extraite, et une usure élevée affiche l'alerte RÉPARATION en haut.",
   "MENU": "MENU",
-  "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu.": "Jobs (aperçu et changement de job), Classes (tous les niveaux), Mirage (plaques), Essayage, Rangement (Arsenal), Statut et Profil. Avec la liste des jobs ouverte, la molette fait défiler ce menu.",
+  "Jobs (prévia e troca de job), Classes (todos os níveis), Glamour (placas), Try On (provador), Cleanup (arrumar o Armoury), Repair (reparo, extração e meld de matérias), Status e Profile. Com a lista de Jobs aberta, a roda do mouse rola este menu.": "Jobs (aperçu et changement de job), Classes (tous les niveaux), Mirage (plaques), Essayage, Rangement (Arsenal), Réparer (réparation, extraction et sertissage de matérias), Statut et Profil. Avec la liste des jobs ouverte, la molette fait défiler ce menu.",
   "SEU PERSONAGEM": "VOTRE PERSONNAGE",
   "Nome, job, nível e item level. Clique no ILV para ver o BiS do job. Quando houver uma peça melhor na bolsa, aparece o aviso BETTER GEAR: um clique equipa.": "Nom, job, niveau et niveau d'objet. Cliquez sur l'ILV pour voir le BiS du job. Quand une meilleure pièce est dans l'inventaire, un avis apparaît : un clic l'équipe.",
   "POSE E FOTO": "POSE ET PHOTO",
@@ -755,5 +755,12 @@
   "{0} peça(s) com tinta nova": "{0} pièce(s) avec une nouvelle teinture",
   "canto dourado = você tem essa tintura": "coin doré = vous avez cette teinture",
   "falta {0} tintura(s)": "{0} teinture(s) manquante(s)",
-  "{0} (você não tem)": "{0} (vous n'en avez pas)"
+  "{0} (você não tem)": "{0} (vous n'en avez pas)",
+  "NOVIDADES DA GEARLIGHT": "NOUVEAUTÉS DE GEARLIGHT",
+  "Desde a última vez que você viu o tour, a Gearlight ganhou algumas coisas. Uma olhada rápida:": "Gearlight s'est enrichi depuis la dernière fois que vous avez vu la visite. Petit aperçu :",
+  "TINGIR": "TEINDRE",
+  "Clique direito numa peça → Tingir. Passe o mouse nas cores para ver no palco; um clique deixa a cor pendente, e dá para pintar várias peças. A barra no topo aplica tudo pela janela de tintura do jogo (você confirma cada peça) ou desfaz. O cantinho dourado marca as tintas que você tem.": "Clic droit sur une pièce → Teindre. Survolez les couleurs pour les voir sur la scène ; un clic met la couleur en attente, et vous pouvez teindre plusieurs pièces. La barre du haut applique tout via la fenêtre de teinture du jeu (vous confirmez chaque pièce) ou annule. Le petit coin doré indique les teintures que vous possédez.",
+  "Compartilhe a cena de cada job (pose, câmera, luz, fundo e partículas): quem também usa a Gearlight e examinar você vê a sua vitrine. Vem desligada; ative em Studio 3D → Configurações.": "Partagez la scène de chaque job (pose, caméra, éclairage, fond et particules) : les autres utilisateurs de Gearlight qui vous examinent voient votre vitrine. Désactivée par défaut ; activez-la dans Studio 3D → Paramètres.",
+  "JANELAS DO JOGO": "FENÊTRES DU JEU",
+  "Quando uma janela do jogo (inventário, personagem, tintura...) abre por cima da Gearlight, ela fica transparente e deixa os cliques passarem até a janela fechar. Dá para desligar em Studio 3D → Configurações.": "Quand une fenêtre du jeu (inventaire, personnage, teinture...) s'ouvre par-dessus Gearlight, Gearlight devient transparent et laisse passer les clics jusqu'à sa fermeture. Désactivable dans Studio 3D → Paramètres."
 }
