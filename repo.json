@@ -3,7 +3,7 @@
     "Author": "SyntheticG",
     "Name": "Gearlight",
     "InternalName": "Gearlight",
-    "AssemblyVersion": "0.1.55.0",
+    "AssemblyVersion": "0.1.56.0",
     "Punchline": "Cinematic 3D armory: pose and photograph your character, manage gearsets and gear, preview glamours, dyes and BiS.",
     "Description": "A 3D character and armory viewer inspired by modern RPG showcases.\n\n- Pose your character: portrait poses, emotes, facial expressions, gaze control and custom .pose files (Brio / Ktisis / Anamnesis).\n- Lighting and camera presets, region artwork backdrops, saved scenes per job, scene lock padlock, stage undo (Ctrl+Z) and a PHOTO button for high-resolution PNGs without the UI.\n- Gearsets and jobs: preview, equip and save gearsets, create one for a new job, swap any piece straight from the stage, and equip a stored soul crystal in one click.\n- Gear at a glance: materia and durability on every slot, a \"better gear\" button, facewear picker, Glamour Plates, live dye preview on the stage, and Try On (including building looks onto an open Glamour Plate or applying via Glamourer).\n- CLASSES screen with every job of the account (click one to switch to it), and a Status page with crit/direct hit/GCD values and stat tier hints.\n- BiS tracking (The Balance / XivGear / Etro for combat jobs, toggleable in Settings; local game-data best gear for DoH/DoL) with stat comparison and where you already own each piece.\n- Examine opens in Gearlight: the inspected player in 3D with their gear and their own synced mods.\n- Showcase (beta, opt-in): share your per-job stage scene (pose/emote, expression, gaze, camera, lighting, background & particles) with Gearlight users who examine you, preview how others see you, and see theirs. Uses the project's own server; off until you turn it on.\n- Materia, extraction and repair panels, gear-care warnings, live HP/MP, profile and allied society reputation.\n- Native supersampling for jaggy-free characters. Works with Penumbra, Glamourer, Customize+ and Honorific.\n\nOpen with /gearlight; /gearlight <job> opens straight on a job. Optional keyboard shortcut (Shift+C by default) in Settings. UI in English, Japanese, German, French and Brazilian Portuguese.",
     "ApplicableVersion": "any",
@@ -25,7 +25,7 @@
     "DownloadLinkTesting": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "IsTestingExclusive": false,
     "IconUrl": "https://raw.githubusercontent.com/GearlightXIV/Gearlight/main/images/icon.png",
-    "LastUpdate": 1796573889,
-    "Changelog": "- Emotes: fixed non-Portrait one-shot emotes (such as *Blown Away*) that previously got cancelled by the stage portrait pose and twitched instead of playing, and prevented the emote enforcer from overriding active Portrait emotes."
+    "LastUpdate": 1796574408,
+    "Changelog": "- Try On: exiting Try On now holds the frame briefly while restoring your pose and facial expression, eliminating the brief expression flash on the standing pose."
   }
 ]
