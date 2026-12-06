@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.54
+
+- Favorites: right-click poses, emotes, or Try On wardrobe items to star them, and filter by favorites with one click.
+- Studio Presets: new **Presets** tab in Lighting & Camera to save and apply background + lighting + camera combinations across any job without changing your pose.
+- Shareable Look codes (`GL1:...`): copy a compact look code from Try On or Examine to share on Discord, and import codes from your clipboard straight into Try On.
+- Market Board prices (Universalis): shows the lowest Data Center price and world on missing dyes (with estimated total) and tradable items in Try On and Examine. Can be toggled in Settings.
+- Item actions: added **Link in chat** plus Garland Tools / Teamcraft links to equipped gear and Examine right-click menus.
+- Polish: QuickPose popup auto-sizes so tabs never clip in any language, and closing the window after a single-slot "Try On on stage" cleanly restores your real appearance without flashing the tried-on piece on reopen.
+
 ## 0.1.53
 
 - Stability: switching jobs from Gearlight now runs on the framework tick instead of during UI rendering, preventing intermittent crashes when changing gearsets.

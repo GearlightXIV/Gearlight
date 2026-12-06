@@ -133,8 +133,12 @@ public class Configuration : IPluginConfiguration
     public bool TurntableReverse { get; set; } = false;
     // Try On wardrobe: looks put together on the stage (any item, owned or not)
     public List<WardrobeLook> WardrobeLooks { get; set; } = new();
+    /// <summary>Named studio presets (background + lighting + camera), reusable on any job.</summary>
+    public List<StudioPreset> StudioPresets { get; set; } = new();
     // opt-in: ask Garland Tools where an item drops (dungeon loot isn't in the game files); off = no network for this
     public bool FetchOnlineItemSources { get; set; } = false;
+    /// <summary>Show Market Board minimum prices via Universalis (Data Center + item ID only) on tradable items and missing dyes.</summary>
+    public bool ShowMarketPrices { get; set; } = true;
     /// <summary>Showcase (Vitrine): share my stage scene with Gearlight users who examine me.</summary>
     public bool ShowcaseShare { get; set; }
     /// <summary>Showcase: show the shared scene of players I examine.</summary>
@@ -215,6 +219,9 @@ public class Configuration : IPluginConfiguration
     public Dictionary<uint, ushort> PreferredPoseByJob { get; set; } = new();
     public Dictionary<uint, string> PreferredCustomPosePathByJob { get; set; } = new();
     public Dictionary<uint, ushort> PreferredEmoteTimelineByJob { get; set; } = new();
+    public HashSet<ushort> FavoritePoses { get; set; } = new();
+    public HashSet<ushort> FavoriteEmotes { get; set; } = new();
+    public HashSet<uint> FavoriteTryOnItems { get; set; } = new();
     public string CustomPoseFolder { get; set; } = string.Empty;
     public bool CustomPoseApplyPosition { get; set; } = false;
     public bool CustomPoseApplyScale { get; set; } = false;
@@ -246,4 +253,38 @@ public sealed class WardrobePiece
     public uint GlamourId { get; set; }
     public byte Stain0 { get; set; }
     public byte Stain1 { get; set; }
+}
+
+/// <summary>Named studio preset (background + lighting + camera), applicable to any job without changing pose/emote.</summary>
+[Serializable]
+public sealed class StudioPreset
+{
+    public string Name { get; set; } = string.Empty;
+
+    // Background
+    public StageTheme Theme { get; set; } = StageTheme.FfxivRegion;
+    public bool FollowCurrentZoneBg { get; set; }
+    public ushort SelectedRegionBgId { get; set; } = 18;
+    public ushort SelectedCharaCardBgId { get; set; } = 54;
+    public uint SelectedDutyBgId { get; set; }
+    public uint SelectedSightseeingBgId { get; set; }
+    public float BackgroundPanX { get; set; }
+    public float BackgroundBrightness { get; set; } = 0.88f;
+    public int BackgroundBlurRadius { get; set; } = 6;
+    public bool AnimateParticles { get; set; } = true;
+    public ParticleStyle ParticleStyle { get; set; } = ParticleStyle.Stardust;
+    public float ParticleDensity { get; set; } = 1f;
+
+    // Lighting
+    public LightingPreset Lighting { get; set; } = LightingPreset.NaturalStudio;
+    public Vector3 CustomDirLightColor { get; set; } = new(1.0f, 0.86f, 0.65f);
+    public float CustomDirLightBrightness { get; set; } = 1.0f;
+    public int CustomDirLightVerticalAngle { get; set; } = 22;
+    public int CustomDirLightHorizontalAngle { get; set; } = -35;
+    public Vector3 CustomAmbLightColor { get; set; } = new(0.28f, 0.56f, 0.52f);
+    public float CustomAmbLightBrightness { get; set; } = 0.75f;
+
+    // Camera
+    public CameraPreset CameraPreset { get; set; } = CameraPreset.HeroicFullBody;
+    public StageSceneSnapshot? Camera { get; set; }
 }

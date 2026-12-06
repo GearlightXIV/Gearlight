@@ -16,6 +16,7 @@ public sealed class Plugin : IDalamudPlugin
     public const string CommandAlias = "/armory";
 
     public static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
+    public static IChatGui? ChatGui { get; private set; }
 
     private readonly ICommandManager _commandManager;
     private readonly IFramework _framework;
@@ -49,9 +50,11 @@ public sealed class Plugin : IDalamudPlugin
         IGamepadState gamepadState,
         ICondition condition,
         IToastGui toastGui,
+        IChatGui chatGui,
         IPluginLog pluginLog)
     {
         PluginInterface = pluginInterface;
+        ChatGui = chatGui;
         _commandManager = commandManager;
         _framework = framework;
         _clientState = clientState;

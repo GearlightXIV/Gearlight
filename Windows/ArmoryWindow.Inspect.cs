@@ -104,7 +104,7 @@ public sealed partial class ArmoryWindow
             return;
         }
 
-        // "copy as text": a quiet link beside the button
+        // "copy as text" + "copy code": quiet links beside the button
         using (_fonts.MiedingerSmall.Push())
         {
             var label = Loc.T("Copiar lista").ToUpperInvariant();
@@ -120,6 +120,22 @@ public sealed partial class ArmoryWindow
                 ImGui.SetTooltip(Loc.T("Copia as peças e tinturas de {0} como texto, para colar no Discord.", ins.Name));
             }
             if (clicked) CopyGlamourText(ins.Name, InspectPieces(ins));
+
+            var sepX = lp.X + ts.X + 8f * s;
+            dl.AddText(new Vector2(MathF.Round(sepX), lp.Y), ImGui.ColorConvertFloat4ToU32(ColTextDim), "·");
+            var codeLabel = Loc.T("Copiar código").ToUpperInvariant();
+            var cs = ImGui.CalcTextSize(codeLabel);
+            var cp = new Vector2(MathF.Round(sepX + 12f * s), lp.Y);
+            ImGui.SetCursorScreenPos(cp - new Vector2(2f, 2f));
+            var codeClicked = ImGui.InvisibleButton("##InspectCopyCode", cs + new Vector2(4f, 4f));
+            var codeHov = ImGui.IsItemHovered();
+            dl.AddText(cp, ImGui.ColorConvertFloat4ToU32(codeHov ? ColGold : ColIvory with { W = 0.75f }), codeLabel);
+            if (codeHov)
+            {
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                ImGui.SetTooltip(Loc.T("Copia um código de look (GL1:...) de {0} para compartilhar no Discord e importar no Try On.", ins.Name));
+            }
+            if (codeClicked) CopyLookCode(ins.Name, InspectPieces(ins));
         }
         y += copyH + 10f * s;
         DrawInspectShowcaseTag(dl, new Vector2(x, y), ins.Name, s);

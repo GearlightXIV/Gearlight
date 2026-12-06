@@ -1874,6 +1874,45 @@ public sealed class GameDataService
         return n;
     }
 
+    /// <summary>True when the item can be sold/bought on the Market Board.</summary>
+    public bool IsItemTradable(uint itemId)
+    {
+        var baseId = itemId % 1_000_000;
+        if (baseId == 0 || _items == null) return false;
+        var row = _items.GetRowOrDefault(baseId);
+        return row != null && !row.Value.IsUntradable;
+    }
+
+    /// <summary>First Market Board-tradable dye item ID for a stain (or 0 if untradable/unknown).</summary>
+    public uint GetTradableDyeItemId(byte stainId)
+    {
+        EnsureDyeMap();
+        if (!_dyeItemsByStain!.TryGetValue(stainId, out var items)) return 0;
+        // Prefer tradable single-colour dye first, then tradable Spectrum dye
+        foreach (var id in items)
+            if ((_spectrumDyeItems == null || !_spectrumDyeItems.Contains(id)) && IsItemTradable(id))
+                return id;
+        foreach (var id in items)
+            if (IsItemTradable(id))
+                return id;
+        return 0;
+    }
+
+    /// <summary>Home (or current) World name for Universalis aggregated lookups, e.g. "Behemoth".</summary>
+    public string GetPlayerMarketWorldName()
+    {
+        var w = _playerState.HomeWorld.ValueNullable?.Name.ExtractText();
+        if (!string.IsNullOrWhiteSpace(w)) return w;
+        return _playerState.CurrentWorld.ValueNullable?.Name.ExtractText() ?? string.Empty;
+    }
+
+    /// <summary>Resolves a World row ID (returned by Universalis) to its readable name.</summary>
+    public string GetWorldName(uint worldId)
+    {
+        if (worldId == 0) return string.Empty;
+        return _dataManager.GetExcelSheet<Lumina.Excel.Sheets.World>()?.GetRowOrDefault(worldId)?.Name.ExtractText() ?? string.Empty;
+    }
+
     /// <summary>
     /// Checks a batch of needed dyes (stainId -> count) against the player's real inventory without double-counting
     /// shared Spectrum dye bottles across different colours. Returns the deficit per stainId (only stains with deficit > 0).

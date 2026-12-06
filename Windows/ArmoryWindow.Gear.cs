@@ -102,6 +102,8 @@ public sealed partial class ArmoryWindow
             ShowToast(Loc.T("Copiado: {0}", slot.ItemName));
         }
 
+        DrawItemLinksMenu(slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId);
+
         if (!isEquipped && selectedGearset != null && _inspect == null)
         {
             ImGui.Separator();
@@ -524,13 +526,13 @@ public sealed partial class ArmoryWindow
 
         // the new colours, one swatch per changed channel (max 8)
         var palette = _gameData.GetStainPalette();
-        var swatches = new List<(Vector4 Col, string Name, bool Missing)>();
+        var swatches = new List<(byte Id, Vector4 Col, string Name, bool Missing)>();
         void AddSwatch(byte id)
         {
             var opt = palette.FirstOrDefault(x => x.Id == id);
             swatches.Add(id == 0
-                ? (new Vector4(0.25f, 0.25f, 0.28f, 1f), Loc.T("Sem tintura"), false)
-                : (opt?.Color ?? Vector4.One, opt?.Name ?? $"#{id}", missingMap.ContainsKey(id)));
+                ? ((byte)0, new Vector4(0.25f, 0.25f, 0.28f, 1f), Loc.T("Sem tintura"), false)
+                : (id, opt?.Color ?? Vector4.One, opt?.Name ?? $"#{id}", missingMap.ContainsKey(id)));
         }
         foreach (var (_, st) in pending)
         {
@@ -567,7 +569,7 @@ public sealed partial class ArmoryWindow
 
         var cy = MathF.Round(min.Y + h * 0.5f);
         var x = min.X + pad;
-        foreach (var (c, name, miss) in swatches)
+        foreach (var (id, c, name, miss) in swatches)
         {
             var smin = new Vector2(MathF.Round(x), MathF.Round(cy - sw * 0.5f));
             var smax = smin + new Vector2(sw);
@@ -575,7 +577,15 @@ public sealed partial class ArmoryWindow
             dl.AddRect(smin - new Vector2(0.5f), smax + new Vector2(0.5f),
                 U(miss ? new Vector4(1f, 0.45f, 0.38f, 1f) : new Vector4(1f, 1f, 1f, 0.35f)), 3f, ImDrawFlags.None, miss ? 2f : 1f);
             if (ImGui.IsMouseHoveringRect(smin, smax))
-                ImGui.SetTooltip(miss ? Loc.T("{0} (você não tem)", name) : name);
+            {
+                var tip = miss ? Loc.T("{0} (você não tem)", name) : name;
+                if (miss)
+                {
+                    var mp = FormatDyeMarketPrice(id, out _);
+                    if (!string.IsNullOrEmpty(mp)) tip += "\n" + mp;
+                }
+                ImGui.SetTooltip(tip);
+            }
             x += sw + 4f;
         }
         x -= 1f;
@@ -588,7 +598,22 @@ public sealed partial class ArmoryWindow
             var mp = new Vector2(MathF.Round(x), MathF.Round(cy - ms.Y * 0.5f));
             dl.AddText(mp, U(new Vector4(1f, 0.6f, 0.45f, 1f)), missText);
             if (ImGui.IsMouseHoveringRect(mp, mp + ms))
-                ImGui.SetTooltip(Loc.T("Você não tem: {0}", string.Join(", ", missing)));
+            {
+                var lines = new List<string> { Loc.T("Você não tem:") };
+                long totalGil = 0;
+                var pricedCount = 0;
+                foreach (var (stainId, deficit) in missingMap)
+                {
+                    var nm = palette.FirstOrDefault(x => x.Id == stainId)?.Name ?? $"#{stainId}";
+                    var qty = deficit > 1 ? $"{nm} ×{deficit}" : nm;
+                    var priceText = FormatDyeMarketPrice(stainId, out var unit);
+                    if (unit > 0) { totalGil += (long)unit * deficit; pricedCount++; }
+                    lines.Add(string.IsNullOrEmpty(priceText) ? $"• {qty}" : $"• {qty} — {priceText}");
+                }
+                if (pricedCount > 0 && missingMap.Count > 1)
+                    lines.Add(Loc.T("Total estimado: ~{0} gil", totalGil.ToString("N0")));
+                ImGui.SetTooltip(string.Join("\n", lines));
+            }
         }
 
         var by = MathF.Round(cy - bh * 0.5f);
@@ -998,6 +1023,8 @@ public sealed partial class ArmoryWindow
             else if (sbPct > 0)
                 ImGui.TextColored(ColTextDim, $"Spiritbond: {sbPct}%");
         }
+
+        DrawMarketPriceLine(slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId);
 
         ImGui.Spacing();
         if (isEquipped && _inspect == null)

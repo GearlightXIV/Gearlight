@@ -244,7 +244,15 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _activeDrawer = OverlayDrawer.None;
         _jobsOpen = false;
         _classOverviewOpen = false;
+        var hadTryOn = _tryOnMode || _stageRenderer.TryOnCount > 0;
         if (_tryOnMode) ExitTryOnMode(); // leaving Try On undoes the tried pieces
+        else if (_stageRenderer.TryOnCount > 0) _stageRenderer.RevertAllTryOn();
+        if (hadTryOn)
+        {
+            // drop the hibernated render target (which still shows the tried-on piece) so reopening fades in clean
+            _reloadLocalOnOpen = true;
+            _stageRenderer.ReleaseView();
+        }
         if (_inspect != null)
         {
             _inspect = null;
@@ -2975,6 +2983,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         TryDispose(() => SetPadBlocking(false));
         TryDispose(() => _gearActions.OnActionCompleted -= OnGearActionCompleted);
         TryDispose(_onlineSources.Dispose);
+        TryDispose(_marketPrices.Dispose);
         TryDispose(_fxaa.Dispose);
         TryDispose(_iconCutouts.Dispose);
         // Unloaded (plugin reload / game exit) while in Try On: its standing pose, framing and anything picked there

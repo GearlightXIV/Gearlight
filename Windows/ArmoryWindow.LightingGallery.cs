@@ -10,7 +10,8 @@ namespace Gearlight.Windows;
 /// </summary>
 public sealed partial class ArmoryWindow
 {
-    private int _lightingTab; // 0 = Lighting, 1 = Camera
+    private int _lightingTab; // 0 = Lighting, 1 = Camera, 2 = Studio Presets
+    private string _studioPresetName = string.Empty;
 
     private static readonly (LightingPreset Preset, string Name)[] LightingCards =
     [
@@ -33,16 +34,197 @@ public sealed partial class ArmoryWindow
     private void DrawLightingCameraGallery(float dScale)
     {
         DrawFf80DrawerHeader(Loc.T("ILUMINAÇÃO & CÂMERA"), dScale);
-        DrawUnderlineTabs("lightTab", [Loc.T("Iluminação"), Loc.T("Câmera")], ref _lightingTab, dScale);
+        DrawUnderlineTabs("lightTab", [Loc.T("Iluminação"), Loc.T("Câmera"), Loc.T("Presets")], ref _lightingTab, dScale);
 
         ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
         if (ImGui.BeginChild("##LightingGalleryGrid", Vector2.Zero, false))
         {
             if (_lightingTab == 0) DrawLightingCards(dScale);
-            else DrawCameraCards(dScale);
+            else if (_lightingTab == 1) DrawCameraCards(dScale);
+            else DrawStudioPresetsTab(dScale);
         }
         ImGui.EndChild();
         ImGui.PopStyleColor();
+    }
+
+    // ---------- studio presets (background + lighting + camera) ----------
+
+    private void DrawStudioPresetsTab(float dScale)
+    {
+        ImGui.TextWrapped(Loc.T("Salve combinações de fundo, iluminação e câmera para aplicar em qualquer job com 1 clique (sem mudar a pose)."));
+        ImGui.Spacing();
+
+        var saveLabel = Loc.T("Salvar preset");
+        var btnW = MathF.Round(ImGui.CalcTextSize(saveLabel).X + ImGui.GetStyle().FramePadding.X * 2f + 10f * dScale);
+        ImGui.SetNextItemWidth(MathF.Max(80f, ImGui.GetContentRegionAvail().X - btnW - ImGui.GetStyle().ItemSpacing.X));
+        ImGui.InputTextWithHint("##StudioPresetName", Loc.T("Nome do preset..."), ref _studioPresetName, 40);
+        ImGui.SameLine();
+        if (DrawFf80MiedingerButton("##SaveStudioPreset", saveLabel, new Vector2(btnW, ImGui.GetFrameHeight()), primaryGold: true, dScale: dScale))
+        {
+            var name = _studioPresetName.Trim();
+            if (string.IsNullOrEmpty(name))
+                name = Loc.T("Estúdio {0}", _config.StudioPresets.Count + 1);
+            var existing = _config.StudioPresets.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            var snap = CaptureStudioPreset(name);
+            if (existing != null)
+            {
+                var idx = _config.StudioPresets.IndexOf(existing);
+                _config.StudioPresets[idx] = snap;
+                ShowToast(Loc.T("Preset \"{0}\" atualizado.", name));
+            }
+            else
+            {
+                _config.StudioPresets.Add(snap);
+                ShowToast(Loc.T("Preset \"{0}\" salvo.", name));
+            }
+            _studioPresetName = string.Empty;
+            _config.Save();
+        }
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        if (_config.StudioPresets.Count == 0)
+        {
+            ImGui.TextColored(ColTextDim, Loc.T("Nenhum preset salvo ainda."));
+            return;
+        }
+
+        StudioPreset? remove = null;
+        var rowH = MathF.Round(42f * dScale);
+        var dl = ImGui.GetWindowDrawList();
+        for (var i = 0; i < _config.StudioPresets.Count; i++)
+        {
+            var p = _config.StudioPresets[i];
+            var availW = ImGui.GetContentRegionAvail().X;
+            var pos = ImGui.GetCursorScreenPos();
+            var clicked = ImGui.InvisibleButton($"##studioPreset_{i}", new Vector2(availW, rowH));
+            var hov = ImGui.IsItemHovered();
+            var max = pos + new Vector2(availW, rowH);
+
+            dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(hov
+                ? new Vector4(0.24f, 0.20f, 0.12f, 0.60f)
+                : new Vector4(0.08f, 0.10f, 0.14f, 0.55f)), 6f * dScale);
+            dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(hov ? ColGold : new Vector4(0.92f, 0.85f, 0.66f, 0.18f)), 6f * dScale);
+
+            // Mini lighting preview swatch on the left
+            var swW = MathF.Round(44f * dScale);
+            var swMin = pos + new Vector2(5f * dScale, 5f * dScale);
+            var swMax = new Vector2(swMin.X + swW, max.Y - 5f * dScale);
+            var lv = p.Lighting == LightingPreset.Custom
+                ? (DirColor: p.CustomDirLightColor, DirBrightness: p.CustomDirLightBrightness,
+                   DirVertical: (short)p.CustomDirLightVerticalAngle, DirHorizontal: (short)p.CustomDirLightHorizontalAngle,
+                   AmbColor: p.CustomAmbLightColor, AmbBrightness: p.CustomAmbLightBrightness)
+                : _stageRenderer.GetLightingValues(p.Lighting);
+            dl.PushClipRect(swMin, swMax, true);
+            DrawLightingPreview(dl, swMin, swMax, lv.DirColor, lv.DirBrightness, lv.DirVertical, lv.DirHorizontal, lv.AmbColor, lv.AmbBrightness);
+            dl.PopClipRect();
+            dl.AddRect(swMin, swMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.85f, 0.66f, 0.30f)), 3f * dScale);
+
+            var tx = swMax.X + 9f * dScale;
+            var lineH = ImGui.GetTextLineHeight();
+            var nameY = MathF.Round(pos.Y + rowH * 0.5f - lineH + 1f * dScale);
+            dl.PushClipRect(new Vector2(tx, pos.Y), max - new Vector2(6f * dScale, 0f), true);
+            dl.AddText(new Vector2(MathF.Round(tx), nameY), ImGui.ColorConvertFloat4ToU32(hov ? ColGold : ColIvory), p.Name);
+            var lightLabel = LightingCards.FirstOrDefault(c => c.Preset == p.Lighting).Name;
+            var camLabel = CameraCards.FirstOrDefault(c => c.Preset == p.CameraPreset).Name;
+            var sub = $"{Loc.T(lightLabel ?? "Estúdio Natural")} · {Loc.T(camLabel ?? "Corpo Inteiro")}";
+            dl.AddText(new Vector2(MathF.Round(tx), nameY + lineH), ImGui.ColorConvertFloat4ToU32(ColTextDim), sub);
+            dl.PopClipRect();
+
+            if (hov)
+            {
+                ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                ImGui.SetTooltip(Loc.T("Clique para aplicar fundo, iluminação e câmera. Botão direito: atualizar ou excluir."));
+            }
+            if (clicked) ApplyStudioPreset(p);
+
+            if (ImGui.BeginPopupContextItem($"##studioPresetCtx_{i}"))
+            {
+                if (ImGui.MenuItem(Loc.T("Aplicar preset"))) ApplyStudioPreset(p);
+                if (ImGui.MenuItem(Loc.T("Atualizar com o estúdio atual")))
+                {
+                    _config.StudioPresets[i] = CaptureStudioPreset(p.Name);
+                    _config.Save();
+                    ShowToast(Loc.T("Preset \"{0}\" atualizado.", p.Name));
+                }
+                if (ImGui.MenuItem(Loc.T("Excluir"))) remove = p;
+                ImGui.EndPopup();
+            }
+            ImGui.Spacing();
+        }
+        if (remove != null)
+        {
+            _config.StudioPresets.Remove(remove);
+            _config.Save();
+        }
+    }
+
+    private StudioPreset CaptureStudioPreset(string name) => new()
+    {
+        Name = name,
+        Theme = _config.Theme,
+        FollowCurrentZoneBg = _config.FollowCurrentZoneBg,
+        SelectedRegionBgId = _config.SelectedRegionBgId,
+        SelectedCharaCardBgId = _config.SelectedCharaCardBgId,
+        SelectedDutyBgId = _config.SelectedDutyBgId,
+        SelectedSightseeingBgId = _config.SelectedSightseeingBgId,
+        BackgroundPanX = _config.BackgroundPanX,
+        BackgroundBrightness = _config.BackgroundBrightness,
+        BackgroundBlurRadius = _config.BackgroundBlurRadius,
+        AnimateParticles = _config.AnimateParticles,
+        ParticleStyle = _config.ParticleStyle,
+        ParticleDensity = _config.ParticleDensity,
+        Lighting = _config.Lighting,
+        CustomDirLightColor = _config.CustomDirLightColor,
+        CustomDirLightBrightness = _config.CustomDirLightBrightness,
+        CustomDirLightVerticalAngle = _config.CustomDirLightVerticalAngle,
+        CustomDirLightHorizontalAngle = _config.CustomDirLightHorizontalAngle,
+        CustomAmbLightColor = _config.CustomAmbLightColor,
+        CustomAmbLightBrightness = _config.CustomAmbLightBrightness,
+        CameraPreset = _config.CameraPreset,
+        Camera = _stageRenderer.CaptureLiveCamera(),
+    };
+
+    private void ApplyStudioPreset(StudioPreset p)
+    {
+        if (StageLocked)
+        {
+            ShowToast(Loc.T("Cena travada: destrave no cadeado da barra de baixo para aplicar um preset."));
+            return;
+        }
+        _config.Theme = p.Theme;
+        _config.FollowCurrentZoneBg = p.FollowCurrentZoneBg;
+        _config.SelectedRegionBgId = p.SelectedRegionBgId;
+        _config.SelectedCharaCardBgId = p.SelectedCharaCardBgId;
+        _config.SelectedDutyBgId = p.SelectedDutyBgId;
+        _config.SelectedSightseeingBgId = p.SelectedSightseeingBgId;
+        _config.BackgroundPanX = p.BackgroundPanX;
+        _config.BackgroundBrightness = p.BackgroundBrightness;
+        _config.BackgroundBlurRadius = p.BackgroundBlurRadius;
+        _config.AnimateParticles = p.AnimateParticles;
+        _config.ParticleStyle = p.ParticleStyle;
+        _config.ParticleDensity = p.ParticleDensity;
+
+        _config.Lighting = p.Lighting;
+        if (p.Lighting == LightingPreset.Custom)
+        {
+            _config.CustomDirLightColor = p.CustomDirLightColor;
+            _config.CustomDirLightBrightness = p.CustomDirLightBrightness;
+            _config.CustomDirLightVerticalAngle = p.CustomDirLightVerticalAngle;
+            _config.CustomDirLightHorizontalAngle = p.CustomDirLightHorizontalAngle;
+            _config.CustomAmbLightColor = p.CustomAmbLightColor;
+            _config.CustomAmbLightBrightness = p.CustomAmbLightBrightness;
+        }
+        _config.CameraPreset = p.CameraPreset;
+        _config.Save();
+
+        _stageRenderer.RefreshBackground();
+        _stageRenderer.ApplyLighting();
+        if (p.Camera != null) _stageRenderer.ApplyLiveCamera(p.Camera);
+        else _stageRenderer.ApplyCameraPreset(p.CameraPreset);
+        ShowToast(Loc.T("Preset \"{0}\" aplicado.", p.Name));
     }
 
     // ---------- lighting ----------

@@ -2558,6 +2558,14 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public StageSceneSnapshot? CaptureLiveCamera()
         => !InspectMode && _charaView != null && _isSetup && _cameraCalibrated ? CaptureCamera() : null;
 
+    /// <summary>Applies a saved camera snapshot immediately onto the active stage.</summary>
+    public void ApplyLiveCamera(StageSceneSnapshot snap)
+    {
+        if (InspectMode || _charaView == null || !_isSetup || !_cameraCalibrated) return;
+        ApplyCameraSnapshot(snap);
+        _userCamera = CaptureCamera();
+    }
+
     /// <summary>Canonical camera snapshot for one of the four built-in presets.</summary>
     public static StageSceneSnapshot PresetToCameraSnapshot(CameraPreset preset) => preset switch
     {

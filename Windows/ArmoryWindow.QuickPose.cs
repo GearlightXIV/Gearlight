@@ -16,6 +16,7 @@ public sealed partial class ArmoryWindow
     private const string QuickPosePopupId = "##QuickPosePopup";
     private string _quickPoseSearch = string.Empty;
     private int _quickPoseTab; // 0 = poses, 1 = emotes, 2 = facial expressions
+    private bool _quickPoseFavOnly;
 
     private void DrawQuickPosePicker(List<PoseOption> poses, PoseOption? activePose, EmoteTimelineOption? activeEmote, float width, float height, float uiScale)
     {
@@ -60,8 +61,18 @@ public sealed partial class ArmoryWindow
             ImGui.OpenPopup(QuickPosePopupId);
         }
 
-        // Popup grid, anchored right above the strip.
-        var popupSize = new Vector2(MathF.Round(452f * uiScale), MathF.Round(392f * uiScale));
+        // Popup grid, anchored right above the strip (wide enough so all 3 tabs never clip in any language).
+        var dScale = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        float tabsMinW;
+        using (_fonts.MiedingerSmall.Push())
+        {
+            string[] tabLabels = [Loc.T("Poses de Retrato"), Loc.T("Emotes"), Loc.T("Expressões")];
+            tabsMinW = tabLabels.Sum(t => ImGui.CalcTextSize(t.ToUpperInvariant()).X)
+                       + MathF.Round(10f * dScale) * 2f * tabLabels.Length
+                       + MathF.Round(5f * dScale) * (tabLabels.Length - 1)
+                       + MathF.Round(24f * uiScale);
+        }
+        var popupSize = new Vector2(MathF.Round(MathF.Max(452f * uiScale, tabsMinW)), MathF.Round(392f * uiScale));
         ImGui.SetNextWindowPos(new Vector2(pos.X + width * 0.5f, pos.Y - 10f * uiScale), ImGuiCond.Always, new Vector2(0.5f, 1f));
         ImGui.SetNextWindowSize(popupSize, ImGuiCond.Always);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 12f);
@@ -82,9 +93,27 @@ public sealed partial class ArmoryWindow
         var dScale = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
         DrawUnderlineTabs("qpTab", [Loc.T("Poses de Retrato"), Loc.T("Emotes"), Loc.T("Expressões")], ref _quickPoseTab, dScale);
 
-        ImGui.SetNextItemWidth(-1);
+        var favBtnW = _quickPoseTab != 2 ? MathF.Round(ImGui.GetFrameHeight() + 6f * uiScale) : 0f;
+        ImGui.SetNextItemWidth(favBtnW > 0f ? -(favBtnW + 4f * uiScale) : -1f);
         if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
         ImGui.InputTextWithHint("##QuickPoseSearch", Loc.T("Buscar pose ou emote (/dance, /sit)..."), ref _quickPoseSearch, 48);
+        if (favBtnW > 0f)
+        {
+            ImGui.SameLine(0, 4f * uiScale);
+            var fPos = ImGui.GetCursorScreenPos();
+            var fSize = new Vector2(favBtnW, ImGui.GetFrameHeight());
+            if (ImGui.InvisibleButton("##QuickPoseFavOnly", fSize))
+                _quickPoseFavOnly = !_quickPoseFavOnly;
+            var fHov = ImGui.IsItemHovered();
+            var fdl = ImGui.GetWindowDrawList();
+            fdl.AddRectFilled(fPos, fPos + fSize, ImGui.ColorConvertFloat4ToU32(_quickPoseFavOnly
+                ? new Vector4(0.32f, 0.25f, 0.10f, 0.90f)
+                : fHov ? new Vector4(0.18f, 0.20f, 0.26f, 0.85f) : new Vector4(0.10f, 0.12f, 0.16f, 0.85f)), 6f);
+            fdl.AddRect(fPos, fPos + fSize, ImGui.ColorConvertFloat4ToU32(_quickPoseFavOnly ? ColGold : new Vector4(0.92f, 0.85f, 0.66f, fHov ? 0.45f : 0.20f)), 6f);
+            DrawStarGlyph(fdl, fPos + fSize * 0.5f, 6f * uiScale, ImGui.ColorConvertFloat4ToU32(_quickPoseFavOnly ? ColGold : ColTextDim));
+            if (fHov)
+                ImGui.SetTooltip(_quickPoseFavOnly ? Loc.T("Mostrando só favoritos (clique para ver todos)") : Loc.T("Filtrar só favoritos"));
+        }
         var q = _quickPoseSearch.Trim();
         bool Match(string a, string b = "") =>
             q.Length == 0 || a.Contains(q, StringComparison.OrdinalIgnoreCase) || b.Contains(q, StringComparison.OrdinalIgnoreCase);
@@ -100,22 +129,29 @@ public sealed partial class ArmoryWindow
         var cols = Math.Max(1, (int)((ImGui.GetContentRegionAvail().X + gap) / (cell + gap)));
         var col = 0;
 
-        void Cell(string id, string name, string command, uint icon, bool selected, Action onPick, bool hasVfx = false)
+        void Cell(string id, string name, string command, uint icon, bool selected, Action onPick, bool hasVfx = false, bool isFavorite = false, Action? onToggleFavorite = null)
         {
             if (col > 0) ImGui.SameLine(0, gap);
-            if (DrawIconCell(id, name, command, icon, selected, cell, hasVfx)) onPick();
+            if (DrawIconCell(id, name, command, icon, selected, cell, hasVfx, isFavorite, onToggleFavorite)) onPick();
             col = (col + 1) % cols;
         }
 
         if (_quickPoseTab == 0)
         {
-            foreach (var p in poses.Where(p => Match(p.Name)))
+            var shownCount = 0;
+            foreach (var p in poses.Where(p => Match(p.Name) && (!_quickPoseFavOnly || _config.FavoritePoses.Contains(p.RowId))))
             {
+                shownCount++;
                 var rowId = p.RowId;
+                var fav = _config.FavoritePoses.Contains(rowId);
                 Cell($"##qp_{p.RowId}", p.Name, string.Empty, p.IconId,
                     activeEmote == null && !_customPose.HasActivePose && p.RowId == activePose?.RowId,
-                    () => _stageRenderer.SetPose(rowId));
+                    () => _stageRenderer.SetPose(rowId),
+                    isFavorite: fav,
+                    onToggleFavorite: () => { if (!_config.FavoritePoses.Add(rowId)) _config.FavoritePoses.Remove(rowId); _config.Save(); });
             }
+            if (shownCount == 0 && _quickPoseFavOnly)
+                ImGui.TextWrapped(Loc.T("Nenhum favorito ainda (clique direito em um ícone para favoritar)."));
         }
         else if (_quickPoseTab == 2)
         {
@@ -144,14 +180,21 @@ public sealed partial class ArmoryWindow
         }
         else
         {
-            foreach (var e in _gameData.EmoteTimelines.Where(e => Match(e.Name, e.Command)))
+            var shownCount = 0;
+            foreach (var e in _gameData.EmoteTimelines.Where(e => Match(e.Name, e.Command) && (!_quickPoseFavOnly || _config.FavoriteEmotes.Contains(e.TimelineId))))
             {
+                shownCount++;
                 var tl = e.TimelineId;
+                var fav = _config.FavoriteEmotes.Contains(tl);
                 Cell($"##qe_{e.TimelineId}", e.Name, e.Command, e.IconId,
                     e.TimelineId == activeEmote?.TimelineId,
                     () => _stageRenderer.SetEmoteTimeline(tl),
-                    _gameData.EmoteHasVfx(e.TimelineId));
+                    _gameData.EmoteHasVfx(e.TimelineId),
+                    isFavorite: fav,
+                    onToggleFavorite: () => { if (!_config.FavoriteEmotes.Add(tl)) _config.FavoriteEmotes.Remove(tl); _config.Save(); });
             }
+            if (shownCount == 0 && _quickPoseFavOnly)
+                ImGui.TextWrapped(Loc.T("Nenhum favorito ainda (clique direito em um ícone para favoritar)."));
         }
 
         ImGui.EndChild();
@@ -161,11 +204,13 @@ public sealed partial class ArmoryWindow
     private const uint NoneIconSentinel = uint.MaxValue;
 
     /// <summary>One icon tile: game icon (or initials), gold outline when selected, hover lift + tooltip.</summary>
-    private bool DrawIconCell(string id, string name, string command, uint iconId, bool selected, float size, bool hasVfx = false)
+    private bool DrawIconCell(string id, string name, string command, uint iconId, bool selected, float size, bool hasVfx = false, bool isFavorite = false, Action? onToggleFavorite = null)
     {
         var pos = ImGui.GetCursorScreenPos();
         var clicked = ImGui.InvisibleButton(id, new Vector2(size));
         var hov = ImGui.IsItemHovered();
+        if (onToggleFavorite != null && ImGui.IsItemClicked(ImGuiMouseButton.Right))
+            onToggleFavorite();
         var max = pos + new Vector2(size);
         if (!ImGui.IsRectVisible(pos, max)) return clicked;
 
@@ -200,6 +245,13 @@ public sealed partial class ArmoryWindow
         var border = selected ? ColGold : hov ? new Vector4(0.97f, 0.97f, 0.95f, 0.70f) : new Vector4(0.92f, 0.85f, 0.66f, 0.18f);
         dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(border), round, ImDrawFlags.None, selected ? 2.2f : 1f);
 
+        if (isFavorite)
+        {
+            var c = new Vector2(pos.X + 7f, pos.Y + 7f);
+            dl.AddCircleFilled(c, 6f, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, 0.85f)), 12);
+            DrawStarGlyph(dl, c, 4.6f, ImGui.ColorConvertFloat4ToU32(ColGold));
+        }
+
         if (hasVfx)
         {
             // ✦ corner badge: this emote has visual effects the 3D stage can't show
@@ -212,6 +264,8 @@ public sealed partial class ArmoryWindow
         {
             var tip = string.IsNullOrWhiteSpace(command) ? name : $"{name}\n{command}";
             if (hasVfx) tip += "\n" + Loc.T("Os efeitos visuais deste emote não aparecem no palco 3D.");
+            if (onToggleFavorite != null)
+                tip += "\n" + (isFavorite ? Loc.T("Clique direito: remover dos favoritos") : Loc.T("Clique direito: favoritar"));
             ImGui.SetTooltip(tip);
         }
         return clicked;

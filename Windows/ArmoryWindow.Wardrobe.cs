@@ -322,6 +322,12 @@ public sealed partial class ArmoryWindow
         if (ImGui.Selectable(Loc.T("Copiar lista do look (texto)"), false, ImGuiSelectableFlags.DontClosePopups, new Vector2(w, 0f)))
             CopyGlamourText(string.IsNullOrWhiteSpace(_wardrobeLookName) ? Loc.T("Look") : _wardrobeLookName, CaptureWardrobePieces());
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Copia as peças e tinturas do palco como texto, para colar no Discord."));
+        if (ImGui.Selectable(Loc.T("Copiar código do look (Gearlight)"), false, ImGuiSelectableFlags.DontClosePopups, new Vector2(w, 0f)))
+            CopyLookCode(string.IsNullOrWhiteSpace(_wardrobeLookName) ? Loc.T("Look") : _wardrobeLookName, CaptureWardrobePieces());
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Copia um código curto (GL1:...) para mandar no Discord e outra pessoa importar direto no Try On."));
+        if (ImGui.Selectable(Loc.T("Importar código do look"), false, ImGuiSelectableFlags.DontClosePopups, new Vector2(w, 0f)))
+            ImportLookCodeFromClipboard(jobId);
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Loc.T("Lê um código de look (GL1:...) da área de transferência e veste na sua personagem agora."));
         ImGui.Separator();
 
         if (_config.WardrobeLooks.Count == 0)
@@ -342,6 +348,7 @@ public sealed partial class ArmoryWindow
                     ShowToast(Loc.T("Look \"{0}\" atualizado.", look.Name));
                 }
                 if (ImGui.MenuItem(Loc.T("Copiar lista do look (texto)"))) CopyGlamourText(look.Name, look.Pieces);
+                if (ImGui.MenuItem(Loc.T("Copiar código do look (Gearlight)"))) CopyLookCode(look.Name, look.Pieces);
                 if (ImGui.MenuItem(Loc.T("Excluir"))) remove = look;
                 ImGui.EndPopup();
             }
@@ -420,7 +427,7 @@ public sealed partial class ArmoryWindow
 
                     var sex = _gameData.GetLocalSex();
                     var owned = _filterOwned ? _gameData.GetOwnedItemIds() : null;
-                    var key = $"{_wardrobePickerSearch}|{slot}|{jobId}|{sex}|{index.Count}|{_filterOwned}|{_filterDyeable}|{_filterMyJob}|{_wardrobeSort}|{owned?.Count}";
+                    var key = $"{_wardrobePickerSearch}|{slot}|{jobId}|{sex}|{index.Count}|{_filterOwned}|{_filterDyeable}|{_filterMyJob}|{_filterFavorite}|{_config.FavoriteTryOnItems.Count}|{_wardrobeSort}|{owned?.Count}";
                     if (key != _wardrobeResultsKey)
                     {
                         _wardrobeResultsKey = key;
@@ -433,6 +440,7 @@ public sealed partial class ArmoryWindow
                                 && (it.Slot > 1 || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
                                 && (!_filterDyeable || it.DyeCount > 0)
                                 && (!_filterMyJob || jobId == 0 || _gameData.IsJobInCategoryRow(it.ClassJobCategory, jobId))
+                                && (!_filterFavorite || _config.FavoriteTryOnItems.Contains(it.Id))
                                 && (owned == null || owned.Contains(it.Id)));
                         query = _wardrobeSort switch
                         {
@@ -477,9 +485,10 @@ public sealed partial class ArmoryWindow
     private bool _filterOwned;
     private bool _filterDyeable;
     private bool _filterMyJob;
+    private bool _filterFavorite;
     private int _wardrobeSort; // 0 = newest, 1 = item level, 2 = name
 
-    /// <summary>Filter chips (owned / dyeable / my job) and the sort order, under the search box.</summary>
+    /// <summary>Filter chips (owned / dyeable / my job / favorites) and the sort order, under the search box.</summary>
     private void DrawWardrobeFilters(float s)
     {
         var chipH = MathF.Round(ImGui.GetFrameHeight() * 0.9f);
@@ -499,6 +508,8 @@ public sealed partial class ArmoryWindow
             _filterDyeable = !_filterDyeable;
         if (Chip("##fJob", Loc.T("Meu job"), _filterMyJob, Loc.T("Só o que o job atual pode vestir (o jogo só aplica glamour com peças que o job usa).")))
             _filterMyJob = !_filterMyJob;
+        if (Chip("##fFav", Loc.T("Favoritos"), _filterFavorite, Loc.T("Só itens favoritados (clique direito em um item para favoritar).")))
+            _filterFavorite = !_filterFavorite;
 
         string[] sorts = [Loc.T("Mais novos"), Loc.T("ILV"), Loc.T("Nome")];
         if (ImGui.GetContentRegionAvail().X < 90f * s) ImGui.NewLine(); // no room beside the chips (long translations)
@@ -564,11 +575,18 @@ public sealed partial class ArmoryWindow
         var hov = ImGui.IsItemHovered();
         var onStage = _stageRenderer.GetTriedItem(slot) is { } cur && cur.Item == it.Id;
 
+        var isFav = _config.FavoriteTryOnItems.Contains(it.Id);
         if (clicked) WardrobeTryOn(it, slot);
         if (ImGui.BeginPopupContextItem($"##wardrobeCtx{it.Id}_{rowIndex}"))
         {
             if (ImGui.MenuItem(Loc.T("Experimentar"))) WardrobeTryOn(it, slot);
-            DrawItemLinksMenu(it.Id);
+            if (ImGui.MenuItem(isFav ? Loc.T("Remover dos favoritos") : Loc.T("Favoritar")))
+            {
+                if (isFav) _config.FavoriteTryOnItems.Remove(it.Id);
+                else _config.FavoriteTryOnItems.Add(it.Id);
+                _config.Save();
+            }
+            DrawItemLinksMenu(it.Id, it.Name);
             ImGui.EndPopup();
         }
 
@@ -581,6 +599,12 @@ public sealed partial class ArmoryWindow
         if (_textureProvider.TryGetIcon(it.Icon, false, false) is { } icon)
             dl.AddImageRounded(icon.Handle, iMin, iMin + new Vector2(iconSz), Vector2.Zero, Vector2.One, 0xFFFFFFFF, 3f * dScale, ImDrawFlags.RoundCornersAll);
         dl.AddRect(iMin, iMin + new Vector2(iconSz), ImGui.ColorConvertFloat4ToU32(rarityCol with { W = 0.7f }), 3f * dScale);
+        if (isFav)
+        {
+            var fc = new Vector2(iMin.X + 5f * dScale, iMin.Y + 5f * dScale);
+            dl.AddCircleFilled(fc, 5f * dScale, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.08f, 0.85f)), 10);
+            DrawStarGlyph(dl, fc, 3.8f * dScale, ImGui.ColorConvertFloat4ToU32(ColGold));
+        }
 
         var tx = iMin.X + iconSz + 8f * dScale;
         var lineH = ImGui.GetTextLineHeight();
@@ -1017,6 +1041,7 @@ public sealed partial class ArmoryWindow
         }
         else
             foreach (var line in sources) ImGui.TextColored(ColGoldMuted, line);
+        DrawMarketPriceLine(itemId);
         var askable = sources is { Count: 0 } && !_config.FetchOnlineItemSources && !_onlineAsked.Contains(itemId % 1_000_000);
         ImGui.TextColored(ColTextDim, askable
             ? Loc.T("Botão direito: buscar a origem online ou abrir no Garland Tools / Teamcraft")
@@ -1025,9 +1050,58 @@ public sealed partial class ArmoryWindow
     }
 
     private readonly OnlineItemSourceService _onlineSources = new();
+    private readonly MarketPriceService _marketPrices = new();
     private readonly HashSet<uint> _onlineAsked = []; // items looked up online on request (right-click), this session
 
-    /// <summary>Opt-in checkbox (Settings): always ask Garland Tools where items drop (otherwise only on request).</summary>
+    /// <summary>Draws a compact Universalis Market Board minimum price line inside an open ImGui tooltip for tradable items.</summary>
+    private void DrawMarketPriceLine(uint itemId)
+    {
+        if (!_config.ShowMarketPrices || itemId == 0 || !_gameData.IsItemTradable(itemId)) return;
+        var world = _gameData.GetPlayerMarketWorldName();
+        if (string.IsNullOrWhiteSpace(world)) return;
+        var (state, info) = _marketPrices.Get(world, itemId);
+        switch (state)
+        {
+            case MarketPriceService.State.Done when info != null:
+                var priceStr = info.MinPrice.ToString("N0");
+                var bestWorld = info.WorldId > 0 ? _gameData.GetWorldName(info.WorldId) : world;
+                var line = string.IsNullOrWhiteSpace(bestWorld)
+                    ? Loc.T("Market Board: {0} gil", priceStr)
+                    : Loc.T("Market Board: {0} gil ({1})", priceStr, bestWorld);
+                ImGui.TextColored(ColGold, line);
+                break;
+            case MarketPriceService.State.Loading:
+                ImGui.TextColored(ColTextDim, Loc.T("Market Board: buscando..."));
+                break;
+            case MarketPriceService.State.NoListings:
+                ImGui.TextColored(ColTextDim, Loc.T("Market Board: sem anúncios"));
+                break;
+        }
+    }
+
+    /// <summary>Formats a short Market Board price suffix for a missing dye stain, or empty when disabled/untradable.</summary>
+    private string FormatDyeMarketPrice(byte stainId, out int unitPrice)
+    {
+        unitPrice = 0;
+        if (!_config.ShowMarketPrices || stainId == 0) return string.Empty;
+        var dyeItemId = _gameData.GetTradableDyeItemId(stainId);
+        if (dyeItemId == 0) return string.Empty;
+        var world = _gameData.GetPlayerMarketWorldName();
+        if (string.IsNullOrWhiteSpace(world)) return string.Empty;
+        var (state, info) = _marketPrices.Get(world, dyeItemId);
+        if (state == MarketPriceService.State.Done && info != null)
+        {
+            unitPrice = info.MinPrice;
+            var priceStr = info.MinPrice.ToString("N0");
+            var bestWorld = info.WorldId > 0 ? _gameData.GetWorldName(info.WorldId) : world;
+            return string.IsNullOrWhiteSpace(bestWorld)
+                ? Loc.T("Market Board: {0} gil", priceStr)
+                : Loc.T("Market Board: {0} gil ({1})", priceStr, bestWorld);
+        }
+        return state == MarketPriceService.State.Loading ? Loc.T("Market Board: buscando...") : string.Empty;
+    }
+
+    /// <summary>Opt-in checkboxes (Settings): online drop sources (Garland Tools) and Market Board prices (Universalis).</summary>
     private void DrawOnlineSourcesToggle()
     {
         var on = _config.FetchOnlineItemSources;
@@ -1038,17 +1112,133 @@ public sealed partial class ArmoryWindow
         }
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Loc.T("Os drops de dungeon/raid não estão nos arquivos do jogo. Com esta opção, ao passar o mouse num item sem origem conhecida, a Gearlight consulta o Garland Tools (garlandtools.org) — só o número do item é enviado. A lista de itens da Mog Station vem dos dados públicos do Teamcraft (GitHub)."));
+
+        var mp = _config.ShowMarketPrices;
+        if (ImGui.Checkbox(Loc.T("Mostrar preços do Market Board (Universalis)"), ref mp))
+        {
+            _config.ShowMarketPrices = mp;
+            _config.Save();
+        }
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Loc.T("Mostra o menor preço no seu Data Center (via universalis.app) em tinturas faltantes e itens negociáveis no Try On / Examinar. Só o Data Center e o ID do item são enviados."));
     }
 
-    /// <summary>Context-menu entries opening the item's page on Garland Tools / Teamcraft (drops, NPCs, Mog Station).</summary>
-    private void DrawItemLinksMenu(uint itemId)
+    /// <summary>Encodes a look's pieces and dyes as a compact shareable string (GL1:base64url) for Discord.</summary>
+    private static string EncodeLookCode(string name, List<WardrobePiece> pieces)
+    {
+        var cleanName = (name ?? string.Empty).Trim();
+        if (cleanName.Length > 40) cleanName = cleanName[..40];
+        var rows = new List<uint[]>();
+        foreach (var p in pieces)
+        {
+            var id = (p.GlamourId != 0 ? p.GlamourId : p.ItemId) % 1_000_000;
+            if (p.Slot < 0 || p.Slot > 12 || id == 0) continue;
+            rows.Add([(uint)p.Slot, id, p.Stain0, p.Stain1]);
+        }
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(new { v = 1, n = cleanName, p = rows });
+        var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return "GL1:" + b64;
+    }
+
+    /// <summary>Decodes a GL1:... look code (even if pasted with surrounding text/spaces).</summary>
+    private static bool TryDecodeLookCode(string? raw, out WardrobeLook look)
+    {
+        look = new WardrobeLook();
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var idx = raw.IndexOf("GL1:", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return false;
+        var span = raw[(idx + 4)..].Trim();
+        var end = 0;
+        while (end < span.Length && (char.IsLetterOrDigit(span[end]) || span[end] is '-' or '_' or '+' or '/' or '='))
+            end++;
+        if (end < 8 || end > 4096) return false;
+        try
+        {
+            var b64 = span[..end].Replace('-', '+').Replace('_', '/');
+            var pad = b64.Length % 4;
+            if (pad == 2) b64 += "==";
+            else if (pad == 3) b64 += "=";
+            else if (pad == 1) return false;
+            var json = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+            var obj = Newtonsoft.Json.Linq.JObject.Parse(json);
+            if ((int?)obj["v"] != 1) return false;
+            var name = ((string?)obj["n"] ?? string.Empty).Trim();
+            if (name.Length > 40) name = name[..40];
+            if (obj["p"] is not Newtonsoft.Json.Linq.JArray arr || arr.Count == 0 || arr.Count > 16) return false;
+            var pieces = new List<WardrobePiece>();
+            var seenSlots = new HashSet<int>();
+            foreach (var entry in arr)
+            {
+                if (entry is not Newtonsoft.Json.Linq.JArray row || row.Count < 2) continue;
+                var slot = (int)row[0];
+                var id = (uint)row[1];
+                if (slot < 0 || slot > 12 || id == 0 || id >= 1_000_000 || !seenSlots.Add(slot)) continue;
+                var s0 = row.Count > 2 ? (byte)Math.Clamp((int)row[2], 0, 255) : (byte)0;
+                var s1 = row.Count > 3 ? (byte)Math.Clamp((int)row[3], 0, 255) : (byte)0;
+                pieces.Add(new WardrobePiece { Slot = slot, ItemId = id, Stain0 = s0, Stain1 = s1 });
+            }
+            if (pieces.Count == 0) return false;
+            look = new WardrobeLook { Name = name, Pieces = pieces };
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void CopyLookCode(string name, List<WardrobePiece> pieces)
+    {
+        if (pieces.Count == 0)
+        {
+            ShowToast(Loc.T("Nenhuma peça no palco para exportar."));
+            return;
+        }
+        ImGui.SetClipboardText(EncodeLookCode(name, pieces));
+        ShowToast(Loc.T("Código do look copiado! Cole no Discord para compartilhar."));
+    }
+
+    private void ImportLookCodeFromClipboard(uint jobId)
+    {
+        string clip;
+        try { clip = ImGui.GetClipboardText() ?? string.Empty; }
+        catch { clip = string.Empty; }
+        if (!TryDecodeLookCode(clip, out var look))
+        {
+            ShowToast(Loc.T("Copie um código de look válido (GL1:...) antes de importar."));
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(look.Name))
+            _wardrobeLookName = look.Name;
+        ApplyWardrobeLook(look, jobId);
+        ShowToast(Loc.T("Look \"{0}\" importado ({1} peças).", string.IsNullOrWhiteSpace(look.Name) ? Loc.T("Look") : look.Name, look.Pieces.Count));
+    }
+
+    /// <summary>Context-menu entries: link in chat, copy name, online drop sources, Garland Tools / Teamcraft.</summary>
+    private void DrawItemLinksMenu(uint itemId, string? itemName = null)
     {
         if (itemId == 0) return;
+        var baseId = itemId % 1_000_000;
+        var isHq = itemId >= 1_000_000 && itemId < 2_000_000;
         ImGui.Separator();
+        if (Plugin.ChatGui != null && ImGui.MenuItem(Loc.T("Linkar no chat")))
+        {
+            var msg = new Dalamud.Game.Text.SeStringHandling.SeStringBuilder()
+                .AddItemLink(baseId, isHq)
+                .BuiltString;
+            Plugin.ChatGui.Print(msg);
+            ShowToast(Loc.T("Link enviado para o chat."));
+        }
+        if (!string.IsNullOrWhiteSpace(itemName) && ImGui.MenuItem(Loc.T("Copiar Nome do Item")))
+        {
+            ImGui.SetClipboardText(itemName);
+            ShowToast(Loc.T("Copiado: {0}", itemName));
+        }
         // drops aren't in the game files: look this piece up online right here (only its number is sent)
         if (_gameData.GetItemSources(itemId) is { Count: 0 })
         {
-            var id = itemId % 1_000_000;
+            var id = baseId;
             if (!_config.FetchOnlineItemSources && !_onlineAsked.Contains(id))
             {
                 if (ImGui.MenuItem(Loc.T("Buscar onde conseguir (online)")))
@@ -1069,8 +1259,8 @@ public sealed partial class ArmoryWindow
                 ImGui.SetTooltip(Loc.T("Ao passar o mouse numa peça sem origem nos dados do jogo, consulta o Garland Tools sozinho."));
         }
         if (ImGui.MenuItem(Loc.T("Ver no Garland Tools")))
-            Dalamud.Utility.Util.OpenLink($"https://www.garlandtools.org/db/#item/{itemId}");
+            Dalamud.Utility.Util.OpenLink($"https://www.garlandtools.org/db/#item/{baseId}");
         if (ImGui.MenuItem(Loc.T("Ver no Teamcraft")))
-            Dalamud.Utility.Util.OpenLink($"https://ffxivteamcraft.com/db/en/item/{itemId}");
+            Dalamud.Utility.Util.OpenLink($"https://ffxivteamcraft.com/db/en/item/{baseId}");
     }
 }
