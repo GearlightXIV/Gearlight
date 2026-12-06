@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.55
+
+- Emotes: fixed non-Portrait one-shot emotes (such as *Blown Away*) that previously got cancelled by the stage portrait pose and twitched instead of playing, and prevented the emote enforcer from overriding active Portrait emotes.
+
 ## 0.1.54
 
 - Favorites: right-click poses, emotes, or Try On wardrobe items to star them, and filter by favorites with one click.

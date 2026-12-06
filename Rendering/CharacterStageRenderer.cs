@@ -1977,6 +1977,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _emoteSlot = -1;
         _emoteReplayCooldown = 0;
         _emotePlayedFrames = 0;
+        _emoteCtrlAttempted = false;
         if (_emoteBannerPose != 0)
         {
             _emoteViaController = false;
@@ -1999,7 +2000,9 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         {
             // Already in neutral Standing 1 from the previous controller emote: switch directly without re-running SetPose(1).
             _emoteViaController = true;
-            _emoteReplayCooldown = emoteId != 0 && PlayEmoteById(ch, (ushort)emoteId) ? 10 : 1;
+            var ok = emoteId != 0 && PlayEmoteById(ch, (ushort)emoteId);
+            _emoteCtrlAttempted = ok;
+            _emoteReplayCooldown = ok ? 10 : 1;
             return;
         }
         // Coming from a banner emote (e.g. Drink Tea) or animated pose (e.g. Battle Stance): put CharaViewPortrait into
@@ -2039,6 +2042,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         {
             ch->Timeline.BaseOverride = 0;
             _emoteViaController = true;
+            _emoteCtrlAttempted = true;
             return;
         }
 
@@ -2049,6 +2053,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private int _emoteSlot = -1;
     private int _emoteReplayCooldown;
     private int _emotePlayedFrames;
+    private bool _emoteCtrlAttempted;
 
 
     /// <summary>
@@ -2059,7 +2064,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private void EnforceBodyEmote(Character* ch)
     {
         var id = _activeEmoteTimelineId;
-        if (id == 0 || (_isPaused && _restoreEmoteRemaining <= 0f)) return;
+        if (id == 0 || _emoteBannerPose != 0 || (_isPaused && _restoreEmoteRemaining <= 0f)) return;
 
         if (_emoteViaController)
         {
@@ -2076,7 +2081,8 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 var cur = (ushort)seqCtrl->GetSlotTimeline(s);
                 if (cur != 0 && tlSet.Contains(cur)) { ours = true; break; }
             }
-            if (ch->EmoteController.IsEmoting() && ours)
+            var wantEmoteId = _gameData.GetEmoteIdForTimeline(id);
+            if (ch->EmoteController.IsEmoting() && (ours || (wantEmoteId != 0 && ch->EmoteController.EmoteId == wantEmoteId)))
             {
                 _emotePlayedFrames++;
                 _emoteReplayCooldown = 0;
@@ -2084,7 +2090,20 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             }
             // Ended after really playing: replay at once (no pose flash). Cut off right away / refused: wait a bit.
             var endedNaturally = _emotePlayedFrames > 10;
+            var cancelledImmediately = _emoteCtrlAttempted && _emotePlayedFrames <= 3 && ch->Mode == CharacterModes.Normal;
             _emotePlayedFrames = 0;
+            if (cancelledImmediately)
+            {
+                // CharaViewPortrait's Pose 1 cancels one-shot emotes when Mode == Normal (e.g. Blown Away):
+                // switch to EmoteLoop + BaseOverride + PlayTimeline so CharaViewPortrait stops resetting slot 0 to idle.
+                _emoteCtrlAttempted = false;
+                _emoteViaController = false;
+                ch->SetMode(CharacterModes.EmoteLoop, 0);
+                ch->Timeline.BaseOverride = id;
+                ch->Timeline.TimelineSequencer.PlayTimeline(id, null);
+                _emoteReplayCooldown = 15;
+                return;
+            }
             if (!endedNaturally && _emoteReplayCooldown > 0) { _emoteReplayCooldown--; return; }
 
             StartBodyEmote(ch, id);
