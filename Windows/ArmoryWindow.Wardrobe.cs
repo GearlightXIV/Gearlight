@@ -58,6 +58,7 @@ public sealed partial class ArmoryWindow
 
     private void EnterTryOnMode()
     {
+        ClearPendingDyes();
         _tryOnMode = true;
         _tryOnEnteredAt = ImGui.GetTime();
         // the slots only show on the clean stage

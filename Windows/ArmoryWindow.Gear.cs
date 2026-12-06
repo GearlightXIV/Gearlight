@@ -13,8 +13,19 @@ namespace Gearlight.Windows;
 /// <summary>Gear helpers shared by the stage slots: equip, item context menu and slot tooltip.</summary>
 public sealed partial class ArmoryWindow
 {
+    private GearsetInfo? _pendingEquipGearset;
+
     private void EquipAndSelect(GearsetInfo gs)
     {
+        // Defer native EquipGearset + CharaView reload from ImGui Draw() (DX11 Present) to Framework.Update.
+        _pendingEquipGearset = gs;
+    }
+
+    private void TickPendingEquip()
+    {
+        if (_pendingEquipGearset is not { } gs) return;
+        _pendingEquipGearset = null;
+        if (!IsOpen) return;
         if (_gameData.EquipGearset(gs.Id, gs.GlamourPlateLink))
         {
             // job switched: close the menus so the new job is shown on a clean stage
@@ -22,6 +33,7 @@ public sealed partial class ArmoryWindow
             _activeDrawer = OverlayDrawer.None;
             _classOverviewOpen = false;
             _selectedGearsetId = gs.Id;
+            ClearPendingDyes();
             RefreshData();
             _stageRenderer.LoadLocalPlayer();
         }
@@ -59,9 +71,9 @@ public sealed partial class ArmoryWindow
         }
 
         // the palette opens in its own popup beside the slot (as in Try On): a submenu always opened to the right of
-        // this menu, i.e. over the character
+        // this menu, i.e. over the character. Only on the player's own equipped gear (not Examine / unequipped / plates).
         var dyeShown = slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId;
-        if (_gameData.GetItemDyeCount(dyeShown) > 0 && ImGui.MenuItem(Loc.T("Tingir")))
+        if (_inspect == null && isEquipped && _previewingPlateNumber == 0 && _gameData.GetItemDyeCount(dyeShown) > 0 && ImGui.MenuItem(Loc.T("Tingir")))
         {
             _gearDyeSlot = slot.SlotIndex;
             _gearDyeEquipped = isEquipped;
@@ -283,12 +295,34 @@ public sealed partial class ArmoryWindow
         }
     }
 
+    /// <summary>Drops all pending dyes and cancels any queued "Apply all" batch (leaving mode, switching jobs, closing).</summary>
+    private void ClearPendingDyes()
+    {
+        if (!_tryOnMode && _inspect == null)
+        {
+            foreach (var (slot, st) in _dyePreview)
+                if ((st.Shown0, st.Shown1) != (st.Orig0, st.Orig1))
+                    _stageRenderer.PreviewDye(slot, st.Item, st.Orig0, st.Orig1);
+        }
+        _dyePreview.Clear();
+        _dyeApplyQueue.Clear();
+        _dyeApplyTotal = 0;
+        _gearDyeSlot = -1;
+        _openGearDyeNextFrame = false;
+    }
+
     /// <summary>
     /// Call every frame. With the dye popup closed every piece shows its picked colour (a hover preview goes back to the
     /// pick), pieces with nothing picked are dropped, and after a stage rebuild the pending colours are put back.
     /// </summary>
     private void RevertDyePreviewWhenClosed()
     {
+        if (_inspect != null || _tryOnMode)
+        {
+            if (_dyePreview.Count > 0 || _dyeApplyTotal > 0) ClearPendingDyes();
+            _dyeReadySerial = _stageRenderer.StageReadySerial;
+            return;
+        }
         TickDyeApplyQueue();
         if (_dyePreview.Count == 0) { _dyeReadySerial = _stageRenderer.StageReadySerial; return; }
         var rebuilt = _dyeReadySerial != _stageRenderer.StageReadySerial;
@@ -339,16 +373,35 @@ public sealed partial class ArmoryWindow
         return need;
     }
 
+    private Dictionary<byte, int> _dyeBatchMissing = new();
+    private string _dyeBatchMissingKey = string.Empty;
+    private double _dyeBatchMissingAt = -10;
+
+    private Dictionary<byte, int> ComputeMissingCached(IReadOnlyDictionary<byte, int> needs)
+    {
+        if (needs.Count == 0) return new Dictionary<byte, int>();
+        var key = string.Join(",", needs.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}:{kv.Value}"));
+        var now = ImGui.GetTime();
+        if (key != _dyeBatchMissingKey || now - _dyeBatchMissingAt > 1.0)
+        {
+            _dyeBatchMissing = _gameData.ComputeMissingDyeBatch(needs);
+            _dyeBatchMissingKey = key;
+            _dyeBatchMissingAt = now;
+        }
+        return _dyeBatchMissing;
+    }
+
     /// <summary>Names of the dyes the inventory doesn't hold enough of for these pieces ("Name (x2)" when two are needed).</summary>
     private List<string> MissingDyeNames(IEnumerable<DyePreviewState> states)
     {
         var palette = _gameData.GetStainPalette();
+        var needs = DyeNeeds(states);
+        var deficits = ComputeMissingCached(needs);
         var list = new List<string>();
-        foreach (var (id, n) in DyeNeeds(states))
+        foreach (var (id, deficit) in deficits)
         {
-            if (_gameData.CountDyeItems(id) >= n) continue;
             var name = palette.FirstOrDefault(x => x.Id == id)?.Name ?? $"#{id}";
-            list.Add(n > 1 ? $"{name} (x{n})" : name);
+            list.Add(deficit > 1 ? $"{name} (x{deficit})" : name);
         }
         return list;
     }
@@ -415,16 +468,31 @@ public sealed partial class ArmoryWindow
     private unsafe void TickDyeApplyQueue()
     {
         if (_dyeApplyTotal == 0) return;
+        if (!IsOpen || _inspect != null || _tryOnMode || _previewingPlateNumber > 0)
+        {
+            _dyeApplyQueue.Clear();
+            _dyeApplyTotal = 0;
+            return;
+        }
         var colorant = FFXIVClientStructs.FFXIV.Client.UI.Agent.AgentColorant.Instance();
         var gameWindowOpen = colorant != null && colorant->AgentInterface.IsAgentActive();
         var now = ImGui.GetTime();
         if (gameWindowOpen) { _dyeApplyNextAt = now + 0.6; return; } // wait for the player to finish in the game
         if (now < _dyeApplyNextAt) return;
-        // next piece that still needs it
+        // next piece that still needs it (verify the currently equipped item still matches st.Item)
+        var invMgr = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance();
+        var eqContainer = invMgr != null ? invMgr->GetInventoryContainer(FFXIVClientStructs.FFXIV.Client.Game.InventoryType.EquippedItems) : null;
         while (_dyeApplyQueue.Count > 0)
         {
             var slot = _dyeApplyQueue.Dequeue();
             if (!_dyePreview.TryGetValue(slot, out var st) || !st.Pending) continue;
+            if (eqContainer != null && slot >= 0 && slot < eqContainer->Size)
+            {
+                var eq = eqContainer->GetInventorySlot(slot);
+                if (eq == null || eq->ItemId == 0) continue;
+                var liveShown = (eq->GlamourId != 0 ? eq->GlamourId : eq->ItemId) % 1_000_000;
+                if (liveShown != st.Item % 1_000_000) continue;
+            }
             if (MissingDyeNames(st).Count > 0) continue;
             if (_gearActions.OpenDyeWindow(slot, _gameData.GetDyeMenuLabels()))
             {
@@ -446,7 +514,9 @@ public sealed partial class ArmoryWindow
         if (_inspect != null || _tryOnMode) return;
         var pending = _dyePreview.Where(kv => kv.Value.Pending).OrderBy(kv => kv.Key).ToList();
         if (pending.Count == 0) return;
-        var missing = MissingDyeNames(pending.Select(kv => kv.Value));
+        var pendingStates = pending.Select(kv => kv.Value).ToList();
+        var missingMap = ComputeMissingCached(DyeNeeds(pendingStates));
+        var missing = MissingDyeNames(pendingStates);
         var canApply = missing.Count == 0 && !DyeApplyRunning;
         var dl = ImGui.GetWindowDrawList();
         var s = uiScale;
@@ -460,7 +530,7 @@ public sealed partial class ArmoryWindow
             var opt = palette.FirstOrDefault(x => x.Id == id);
             swatches.Add(id == 0
                 ? (new Vector4(0.25f, 0.25f, 0.28f, 1f), Loc.T("Sem tintura"), false)
-                : (opt?.Color ?? Vector4.One, opt?.Name ?? $"#{id}", OwnedDye(id) <= 0));
+                : (opt?.Color ?? Vector4.One, opt?.Name ?? $"#{id}", missingMap.ContainsKey(id)));
         }
         foreach (var (_, st) in pending)
         {

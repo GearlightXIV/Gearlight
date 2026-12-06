@@ -208,11 +208,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     }
     public bool WeaponDrawn => InspectMode ? _inspectWeaponDrawn : _weaponDrawn;
     public bool WeaponHidden => InspectMode ? _inspectWeaponHidden : _weaponHidden;
-    // without Gearlight's own toggle the headgear follows the gearset / Glamourer: report what the stage was built with
+    // without Gearlight's own toggle the headgear / visor follows the gearset / Glamourer: report what the stage was built with
     public bool EffectiveHeadgearHidden => InspectMode ? _inspectHelmHidden
         : _config.UseHeadgearOverride ? _config.HideHeadgearOverride : _builtHeadgearHidden;
     private bool _builtHeadgearHidden;
-    public bool EffectiveVisorClosed => InspectMode ? _inspectVisorClosed : _config.CloseVisorOverride;
+    private bool _builtVisorClosed;
+    public bool EffectiveVisorClosed => InspectMode ? _inspectVisorClosed : (_config.CloseVisorOverride || _builtVisorClosed);
     public int? PreviewingGearsetId => _previewingGearsetId;
 
     /// <summary>True while a CharaView scene exists (also while hibernating with the window closed).</summary>
@@ -497,7 +498,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                         {
                             // SetPose inside restarts the animation from 0: put a paused frame back where it was
                             var keepTime = _currentAnimTime;
-                            ForceWeaponAndPoseState(logDiag: true);
+                            ForceWeaponAndPoseState(logDiag: true, resetWeaponDraw: true);
                             if (NeedsPausedEmotePropWarmup)
                             {
                                 _currentAnimTime = keepTime;
@@ -1203,7 +1204,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 _triedItems[wslot] = w;
             }
 
-            if (!inspect) _builtHeadgearHidden = data->HeadgearHidden;
+            if (!inspect)
+            {
+                _builtHeadgearHidden = data->HeadgearHidden;
+                _builtVisorClosed = data->VisorClosed;
+            }
             var itemsDiag = string.Join(",", itemIds.ToArray());
             _log.Information($"[Gearlight] BuildCleanCharacterData(Job={classJobId}, GS={gearsetId}, active={_previewingGearsetId == null}): Items=[{itemsDiag}] Gl=[{glasses0},{glasses1}]");
 
@@ -1308,7 +1313,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 WeaponHidden,
                 EffectiveVisorClosed,
                 false);
-            _charaView->ToggleDrawWeapon(WeaponDrawn);
+            _charaView->ToggleDrawWeapon(WeaponDrawnNow);
 
             var poseToApply = !InspectMode && _tryOnStanding ? (ushort)1 : _activePoseId;
             if (poseToApply > 0)
@@ -1661,7 +1666,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
     }
 
-    private void ForceWeaponAndPoseState(bool logDiag = false, bool reapplyPose = true)
+    private void ForceWeaponAndPoseState(bool logDiag = false, bool reapplyPose = true, bool resetWeaponDraw = false)
     {
         if (_charaView == null || !_isSetup) return;
 
@@ -1686,8 +1691,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         }
         else if (WeaponDrawnNow)
         {
-            // Toggle false -> true so CharaViewPortrait cleanly draws & attaches the weapon into hands!
-            _charaView->ToggleDrawWeapon(false);
+            // On initial scene settle, toggle false -> true so CharaViewPortrait cleanly attaches the weapon into hands.
+            // On live pose switches, skip the false pulse so the character doesn't briefly play the draw-weapon motion.
+            if (resetWeaponDraw)
+                _charaView->ToggleDrawWeapon(false);
             _charaView->ToggleDrawWeapon(true);
         }
         else
@@ -1879,9 +1886,10 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var ch = _charaView->GetCharacter();
             if (ch != null)
             {
+                var wasController = _emoteViaController && _emoteBannerPose == 0;
                 if (prevEmote != 0 || ch->Mode is CharacterModes.EmoteLoop or CharacterModes.InPositionLoop || ch->EmoteController.IsEmoting())
                     StopBodyEmote(ch, prevEmote);
-                BeginBodyEmote(ch, actionTimelineId);
+                BeginBodyEmote(ch, actionTimelineId, wasController);
             }
         }
     }
@@ -1943,10 +1951,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private ushort _emoteBannerPose; // portrait pose playing the active emote (0 = emote controller path)
     private bool _emoteDrawsWeapon;  // the active emote draws the weapon (Emote.DrawsWeapon): keep it drawn meanwhile
 
-    /// <summary>Weapon drawn on the stage: the user's choice, or forced while a weapon-drawing emote plays.</summary>
-    private bool WeaponDrawnNow => InspectMode
-        ? (_inspectWeaponDrawn || (_activeEmoteTimelineId != 0 && _emoteBannerPose != 0 && _emoteDrawsWeapon))
-        : (_weaponDrawn || (_activeEmoteTimelineId != 0 && _emoteBannerPose != 0 && _emoteDrawsWeapon));
+    /// <summary>Weapon drawn on the stage: the user's choice for poses that allow weapons, or whether the emote itself draws the weapon.</summary>
+    private bool WeaponDrawnNow => _activeEmoteTimelineId != 0
+        ? _emoteDrawsWeapon
+        : (InspectMode ? _inspectWeaponDrawn : _weaponDrawn)
+          && (_activePoseId == 0 || _gameData.BannerPoseAllowsWeaponDraw(_activePoseId));
 
     /// <summary>Portrait pose currently driving the body: the emote's own pose while one is active, else the chosen pose.</summary>
     private ushort CurrentPortraitPose => InspectMode && _inspectShowcaseActive
@@ -1960,11 +1969,11 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     /// with SetPose: the portrait system loops them natively. Driving them through EmoteController on the stage actor
     /// fought the portrait pose (one-shots were cancelled on the next frame). The rest use the emote controller.
     /// </summary>
-    private void BeginBodyEmote(Character* ch, ushort timelineId)
+    private void BeginBodyEmote(Character* ch, ushort timelineId, bool wasController = false)
     {
         var emoteId = _gameData.GetEmoteIdForTimeline(timelineId);
         _emoteBannerPose = emoteId != 0 ? _gameData.GetBannerPoseForEmote(emoteId) : (ushort)0;
-        _emoteDrawsWeapon = false;
+        _emoteDrawsWeapon = emoteId != 0 && _gameData.EmoteDrawsWeapon(emoteId);
         _emoteSlot = -1;
         _emoteReplayCooldown = 0;
         _emotePlayedFrames = 0;
@@ -1972,18 +1981,29 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         {
             _emoteViaController = false;
             ch->Timeline.BaseOverride = 0;
+            if (!_weaponHidden && !_emoteDrawsWeapon)
+                _charaView->ToggleDrawWeapon(false);
             _charaView->SetPose(_emoteBannerPose);
             // Emotes that draw the weapon (e.g. Draw Weapon) loop a draw animation: with the stage's weapon sheathed
             // the preview put it away again mid-loop (battle_end), restarting the emote over and over.
-            _emoteDrawsWeapon = _gameData.EmoteDrawsWeapon(emoteId);
             if (!_weaponHidden && _emoteDrawsWeapon)
                 _charaView->ToggleDrawWeapon(true);
             return;
         }
-        // Non-banner body emote (played via EmoteController / TimelineSequencer): always put CharaViewPortrait into
-        // neutral Standing 1 first so a previous banner emote (e.g. Drink Tea) or animated pose (e.g. Happy, Battle
-        // Stance) doesn't keep looping over it or respawning props, then launch cleanly 2 frames later.
+        // Non-banner body emote (played via EmoteController / TimelineSequencer): sheath the weapon first when the
+        // emote doesn't draw it so Standing 1 doesn't flash a brief weapon-draw reach before PlayEmote takes over.
         ch->Timeline.BaseOverride = 0;
+        if (!_emoteDrawsWeapon)
+            _charaView->ToggleDrawWeapon(false);
+        if (wasController)
+        {
+            // Already in neutral Standing 1 from the previous controller emote: switch directly without re-running SetPose(1).
+            _emoteViaController = true;
+            _emoteReplayCooldown = emoteId != 0 && PlayEmoteById(ch, (ushort)emoteId) ? 10 : 1;
+            return;
+        }
+        // Coming from a banner emote (e.g. Drink Tea) or animated pose (e.g. Battle Stance): put CharaViewPortrait into
+        // neutral Standing 1 first so the old pose doesn't keep looping over it or respawning props, then launch 2 frames later.
         _charaView->SetPose(1);
         _emoteViaController = true;
         _emoteReplayCooldown = 2;
@@ -2708,7 +2728,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _reapplyTryOns = null;
             // a stage that is showing a finished frame keeps showing it while the new one loads; a reload that
             // comes while one is still loading (a job change reloads twice in a row) keeps the frame already held
-            var holdingNow = IsHoldingTryOnFrame;
+            var holdingNow = _tryOnHoldingFrame && DateTime.UtcNow - _tryOnHoldStartedUtc < HoldLimit;
             _tryOnHoldingFrame = !InspectMode && (holdingNow
                 || (_charaView != null && _isSetup && IsReady && _sceneSettled && !_stylePending && _cameraCalibrated && !HoldingForPause));
             _holdIsTryOn = false;
@@ -2718,6 +2738,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                 // change...) instead of starting over; a second reload in a row keeps the time already taken
                 if (!holdingNow)
                 {
+                    _tryOnHoldStartedUtc = DateTime.UtcNow;
                     _tryOnResumeTime = !_isPaused && _charaView != null && IsReady && CurrentPortraitPose > 0 && !_customPose.HasActivePose
                         ? _charaView->GetAnimationTime()
                         : null;
@@ -3413,6 +3434,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             var cv = (CharaView*)&agent->CharaView;
             var ch = cv->State >= 6 ? cv->GetCharacter() : null;
             if (ch != null && _showcaseChEmoteTriggered) ch->Timeline.BaseOverride = 0;
+            if (_gameInspectLightApplied) RestoreGameInspectLighting(cv);
             if (_gameInspectPerspActive && cv->Camera != null && cv->Camera->RenderCamera != null)
             {
                 var rc = cv->Camera->RenderCamera;
@@ -3458,6 +3480,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     private (Vector3 DirColor, float DirBrightness, short DirVertical, short DirHorizontal, Vector3 AmbColor, float AmbBrightness)? _showcaseCustomLight;
     private nint _lightShim;          // fake CharaViewPortrait: only +0x18 (CameraManager) and +0x354..+0x35F are touched
     private bool _gameInspectLightLogged;
+    private bool _gameInspectLightApplied;
     private int _lightShimChecked;    // 0 = not yet, 1 = setters look as expected, -1 = disabled this session
 
     /// <summary>
@@ -3483,7 +3506,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             _lightShim = System.Runtime.InteropServices.Marshal.AllocHGlobal(0x400);
             new Span<byte>((void*)_lightShim, 0x400).Clear();
         }
-        *(nint*)(_lightShim + 0x18) = cv->CameraManager;
+        ((CharaView*)_lightShim)->CameraManager = cv->CameraManager;
         var p = (CharaViewPortrait*)_lightShim;
         static uint C(float f) => (uint)Math.Clamp((int)(f * 255f), 0, 255);
         p->SetDirectionalLightingColor(C(v.DirColor.X), C(v.DirColor.Y), C(v.DirColor.Z));
@@ -3491,11 +3514,26 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         p->SetDirectionalLightingAngle(v.DirVertical, v.DirHorizontal);
         p->SetAmbientLightingColor(C(v.AmbColor.X), C(v.AmbColor.Y), C(v.AmbColor.Z));
         p->SetAmbientLightingBrightness((byte)Math.Clamp((int)(v.AmbBrightness * 100f), 0, 100));
+        _gameInspectLightApplied = true;
         if (!_gameInspectLightLogged)
         {
             _gameInspectLightLogged = true;
             _log.Information($"[Gearlight] Vitrine: iluminação aplicada no Examine do jogo (slot {slot}, custom={_showcaseCustomLight != null}, preset={_showcaseLighting}).");
         }
+    }
+
+    /// <summary>Resets Examine's per-slot lighting back to neutral white when leaving a Showcase so it never bleeds into the next player.</summary>
+    private void RestoreGameInspectLighting(CharaView* cv)
+    {
+        _gameInspectLightApplied = false;
+        if (cv == null || cv->CameraManager == 0 || _lightShim == 0 || !LightShimSafe()) return;
+        ((CharaView*)_lightShim)->CameraManager = cv->CameraManager;
+        var p = (CharaViewPortrait*)_lightShim;
+        p->SetDirectionalLightingColor(255, 255, 255);
+        p->SetDirectionalLightingBrightness(100);
+        p->SetDirectionalLightingAngle(0, 0);
+        p->SetAmbientLightingColor(255, 255, 255);
+        p->SetAmbientLightingBrightness(100);
     }
 
     /// <summary>
@@ -3770,14 +3808,19 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         _inspectShowcasePose = 0;
         _showcasePaused = false;
         _showcaseTime = 0f;
-        if (_showcaseChEmoteTriggered)
+        if (_showcaseChEmoteTriggered || _gameInspectLightApplied)
         {
             var agent = AgentInspect.Instance();
             if (agent != null && agent->AgentInterface.IsAgentActive())
             {
                 var cv = (CharaView*)&agent->CharaView;
                 var ch = cv->State >= 6 ? cv->GetCharacter() : null;
-                if (ch != null) ch->Timeline.BaseOverride = 0;
+                if (ch != null && _showcaseChEmoteTriggered) ch->Timeline.BaseOverride = 0;
+                if (_gameInspectLightApplied) RestoreGameInspectLighting(cv);
+            }
+            else
+            {
+                _gameInspectLightApplied = false;
             }
         }
         _showcaseCameraSnap = null;

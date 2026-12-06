@@ -22,16 +22,17 @@ public sealed partial class ArmoryWindow
     // Examine and plate windows moved off-screen) never count
     private static readonly string[] PassThroughIgnored =
     [
-        "ChatLog", "MateriaAttach", "Materializ", "SelectYesno", "SelectOk", "CharacterInspect", "MiragePrismMiragePlate",
+        "ChatLog", "MateriaAttach", "Materializ", "SelectYesno", "SelectOk", "MiragePrismMiragePlate",
         "Tooltip", "ItemDetail", "ActionDetail", "NowLoading", "Fade", "ScreenFrame", "Hud", "NamePlate",
     ];
 
     /// <summary>Name of a visible game window (one the player can focus) overlapping the rectangle, or null.</summary>
-    private static unsafe string? GameMenuOver(Vector2 min, Vector2 max)
+    private unsafe string? GameMenuOver(Vector2 min, Vector2 max)
     {
         var mgr = RaptureAtkUnitManager.Instance();
         if (mgr == null) return null;
         var origin = ImGui.GetMainViewport().Pos;
+        var ignoreInspect = _config.UseGearlightInspect || _inspect != null;
         ref var list = ref mgr->AtkUnitManager.FocusedUnitsList;
         var entries = list.Entries;
         for (var i = 0; i < list.Count && i < entries.Length; i++)
@@ -42,6 +43,7 @@ public sealed partial class ArmoryWindow
             // part: the main part's own box can be tiny; the note shows a readable name (FriendlyGameWindowName)
             var name = u->NameString;
             if (string.IsNullOrEmpty(name) || name.StartsWith('_')) continue;
+            if (ignoreInspect && name.StartsWith("CharacterInspect", StringComparison.Ordinal)) continue;
             var ignored = false;
             foreach (var p in PassThroughIgnored)
                 if (name.StartsWith(p, StringComparison.Ordinal)) { ignored = true; break; }
@@ -61,11 +63,12 @@ public sealed partial class ArmoryWindow
     /// <summary>Readable name for the note at the top (the game's internal window names otherwise).</summary>
     private static string FriendlyGameWindowName(string addon) => addon switch
     {
-        _ when addon.StartsWith("Inventory", StringComparison.Ordinal) => "Inventory",
-        "ArmouryBoard" => "Armoury Chest",
-        "Character" or "CharacterStatus" or "CharacterProfile" or "CharacterClass" or "CharacterRepute" => "Character",
-        "ContextMenu" or "AddonContextSub" => "Menu",
-        "ColorantColoring" or "ColorantEquipment" => "Dye",
+        _ when addon.StartsWith("Inventory", StringComparison.Ordinal) => Loc.T("Inventário"),
+        "ArmouryBoard" => Loc.T("Baú de Armaria"),
+        "Character" or "CharacterStatus" or "CharacterProfile" or "CharacterClass" or "CharacterRepute" => Loc.T("Personagem"),
+        "CharacterInspect" => Loc.T("Examinar"),
+        "ContextMenu" or "AddonContextSub" => Loc.T("Menu"),
+        "ColorantColoring" or "ColorantEquipment" => Loc.T("Tintura"),
         _ => addon,
     };
 
@@ -99,6 +102,7 @@ public sealed partial class ArmoryWindow
         UiAnim.FadeWindowTree(window, _passAlpha);
         if (!_passThrough) return;
         BlockChildInputs(window);
+        CloseOwnedPopups(window);
         // small note at the top so it's clear why the window is a ghost (and which game window does it)
         var dl = ImGui.GetWindowDrawList();
         var text = Loc.T("Gearlight transparente enquanto a janela do jogo \"{0}\" estiver aberta", _passThroughBy ?? "");
@@ -118,6 +122,24 @@ public sealed partial class ArmoryWindow
             var c = children[i];
             c.Flags |= ImGuiWindowFlags.NoInputs;
             BlockChildInputs(c);
+        }
+    }
+
+    // close any popup opened from this window (or one of its child drawers) so it doesn't sit opaque over the game menu
+    private static unsafe void CloseOwnedPopups(ImGuiWindowPtr window)
+    {
+        var ctx = ImGui.GetCurrentContext();
+        if (ctx.IsNull) return;
+        var stack = ctx.OpenPopupStack;
+        for (var i = 0; i < stack.Size; i++)
+        {
+            var w = stack[i].Window;
+            var parent = w != null ? w->ParentWindow : null;
+            if (parent != null && parent->RootWindow == window.Handle)
+            {
+                ImGuiP.ClosePopupToLevel(i, false);
+                return;
+            }
         }
     }
 }

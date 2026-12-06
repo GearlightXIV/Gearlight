@@ -198,17 +198,31 @@ public sealed class StageBackdropRenderer : IDisposable
         Span<Vector2> corner = stackalloc Vector2[n];
         Span<Vector2> sign = stackalloc Vector2[n];
         Span<Vector2> normal = stackalloc Vector2[n];
-        var cps = new[] { (max, new Vector2(-1f, -1f)), (new Vector2(min.X, max.Y), new Vector2(1f, -1f)),
-                          (min, new Vector2(1f, 1f)), (new Vector2(max.X, min.Y), new Vector2(-1f, 1f)) };
         var k0 = 0;
         for (var c = 0; c < 4; c++)
+        {
+            var cp = c switch
+            {
+                0 => max,
+                1 => new Vector2(min.X, max.Y),
+                2 => min,
+                _ => new Vector2(max.X, min.Y),
+            };
+            var cs = c switch
+            {
+                0 => new Vector2(-1f, -1f),
+                1 => new Vector2(1f, -1f),
+                2 => new Vector2(1f, 1f),
+                _ => new Vector2(-1f, 1f),
+            };
             for (var k = 0; k <= arcSeg; k++)
             {
                 var a = (c + k / (float)arcSeg) * MathF.PI * 0.5f;
-                corner[k0] = cps[c].Item1;
-                sign[k0] = cps[c].Item2;
+                corner[k0] = cp;
+                sign[k0] = cs;
                 normal[k0++] = new Vector2(MathF.Cos(a), MathF.Sin(a));
             }
+        }
         static Vector2 P(Vector2 corner, Vector2 sign, Vector2 normal, float radius, float d)
         {
             var rd = MathF.Max(radius - d, 0f);
@@ -236,10 +250,6 @@ public sealed class StageBackdropRenderer : IDisposable
         }
     }
 
-    /// <summary>
-    /// AddRectFilledMultiColor that respects the window's rounded corners (ImGui can't round gradients): the rect is
-    /// cut along the corner-radius lines; corner cells become quarter-rounds, the rest keep the bilinear gradient.
-    /// </summary>
     /// <summary>
     /// The window's 1 px gold border. It used to be ImGui's window border plus a gold hairline on the same path (two
     /// 42% lines, ~66% together), both with ImGui's coarse fast arcs, which looked jagged at the corners: now one

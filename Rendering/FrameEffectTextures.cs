@@ -21,6 +21,7 @@ public sealed class FrameEffectTextures : IDisposable
         public (int W, int H) Size;
         public Task<(int W, int H, byte[] Base, byte[] Glow, WindowShape.Polar? Shape)>? Build;
         public WindowShape.Polar? Shape;
+        public DateTime RetryAfterUtc;
     }
 
     private const int ThumbW = 384, ThumbH = 240;
@@ -44,19 +45,31 @@ public sealed class FrameEffectTextures : IDisposable
             if (done.IsCompletedSuccessfully)
             {
                 var (bw, bh, pb, pg, shape) = done.Result;
+                IDalamudTextureWrap? b = null;
+                IDalamudTextureWrap? g = null;
                 try
                 {
-                    var b = _textureProvider.CreateFromRaw(RawImageSpecification.Rgba32(bw, bh), pb, $"Gearlight_{effect}Base");
-                    var g = _textureProvider.CreateFromRaw(RawImageSpecification.Rgba32(bw, bh), pg, $"Gearlight_{effect}Glow");
+                    b = _textureProvider.CreateFromRaw(RawImageSpecification.Rgba32(bw, bh), pb, $"Gearlight_{effect}Base");
+                    g = _textureProvider.CreateFromRaw(RawImageSpecification.Rgba32(bw, bh), pg, $"Gearlight_{effect}Glow");
                     slot.Base?.Dispose(); slot.Glow?.Dispose();
                     slot.Base = b; slot.Glow = g; slot.Size = (bw, bh); slot.Shape = shape;
+                    slot.RetryAfterUtc = DateTime.MinValue;
                 }
-                catch { /* keep the old one */ }
+                catch
+                {
+                    b?.Dispose();
+                    g?.Dispose();
+                    slot.RetryAfterUtc = DateTime.UtcNow.AddSeconds(5);
+                }
+            }
+            else
+            {
+                slot.RetryAfterUtc = DateTime.UtcNow.AddSeconds(5);
             }
         }
 
         var fits = slot.Base != null && Math.Abs(slot.Size.W - w) <= 2 && Math.Abs(slot.Size.H - h) <= 2;
-        if (!fits && slot.Build == null)
+        if (!fits && slot.Build == null && DateTime.UtcNow >= slot.RetryAfterUtc)
             slot.Build = Task.Run(() => BuildBurn(w, h));
         // a stale size still draws (stretched) until the new one is ready
         return slot.Base != null && slot.Glow != null ? (slot.Base, slot.Glow, slot.Shape) : null;

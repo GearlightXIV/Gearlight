@@ -1834,38 +1834,96 @@ public sealed class GameDataService
     /// rest) and the older one-colour dyes (Dye category items whose AdditionalData is the stain id, e.g. "Snow White
     /// Dye", "General-purpose Pure White Dye"), which players still have.
     /// </summary>
+    private HashSet<uint>? _spectrumDyeItems;
+
+    private void EnsureDyeMap()
+    {
+        if (_dyeItemsByStain != null) return;
+        var map = new Dictionary<byte, List<uint>>();
+        void Add(uint stain, uint item)
+        {
+            if (stain is 0 or > 255 || item == 0) return;
+            if (!map.TryGetValue((byte)stain, out var l)) map[(byte)stain] = l = new List<uint>();
+            if (!l.Contains(item)) l.Add(item);
+        }
+        var spectrum = new HashSet<uint>();
+        if (_stains != null)
+            foreach (var row in _stains)
+                foreach (var it in row.Item)
+                {
+                    Add(row.RowId, it.RowId);
+                    if (it.RowId != 0) spectrum.Add(it.RowId);
+                }
+        if (_items != null)
+            foreach (var item in _items)
+                if (item.ItemUICategory.RowId == 55 && !spectrum.Contains(item.RowId))
+                    Add(item.AdditionalData.RowId, item.RowId);
+        _spectrumDyeItems = spectrum;
+        _dyeItemsByStain = map;
+    }
+
     public unsafe int CountDyeItems(byte stainId)
     {
-        if (_dyeItemsByStain == null)
-        {
-            var map = new Dictionary<byte, List<uint>>();
-            void Add(uint stain, uint item)
-            {
-                if (stain is 0 or > 255 || item == 0) return;
-                if (!map.TryGetValue((byte)stain, out var l)) map[(byte)stain] = l = new List<uint>();
-                if (!l.Contains(item)) l.Add(item);
-            }
-            var spectrum = new HashSet<uint>();
-            if (_stains != null)
-                foreach (var row in _stains)
-                    foreach (var it in row.Item)
-                    {
-                        Add(row.RowId, it.RowId);
-                        if (it.RowId != 0) spectrum.Add(it.RowId);
-                    }
-            if (_items != null)
-                foreach (var item in _items)
-                    if (item.ItemUICategory.RowId == 55 && !spectrum.Contains(item.RowId))
-                        Add(item.AdditionalData.RowId, item.RowId);
-            _dyeItemsByStain = map;
-        }
-        if (!_dyeItemsByStain.TryGetValue(stainId, out var items)) return -1;
+        EnsureDyeMap();
+        if (!_dyeItemsByStain!.TryGetValue(stainId, out var items)) return -1;
         var inv = InventoryManager.Instance();
         if (inv == null) return 0;
         var n = 0;
         foreach (var id in items)
             n += inv->GetInventoryItemCount(id, false, false, false, 0) + inv->GetInventoryItemCount(id, true, false, false, 0);
         return n;
+    }
+
+    /// <summary>
+    /// Checks a batch of needed dyes (stainId -> count) against the player's real inventory without double-counting
+    /// shared Spectrum dye bottles across different colours. Returns the deficit per stainId (only stains with deficit > 0).
+    /// </summary>
+    public unsafe Dictionary<byte, int> ComputeMissingDyeBatch(IReadOnlyDictionary<byte, int> needed)
+    {
+        var missing = new Dictionary<byte, int>();
+        if (needed.Count == 0) return missing;
+        EnsureDyeMap();
+        var inv = InventoryManager.Instance();
+        if (inv == null) return missing;
+
+        var remainingItemStock = new Dictionary<uint, int>();
+        int GetStock(uint itemId)
+        {
+            if (remainingItemStock.TryGetValue(itemId, out var s)) return s;
+            s = inv->GetInventoryItemCount(itemId, false, false, false, 0) + inv->GetInventoryItemCount(itemId, true, false, false, 0);
+            remainingItemStock[itemId] = s;
+            return s;
+        }
+
+        // Consume single-colour legacy dyes first so shared Spectrum bottles stay available for colours without legacy dyes.
+        foreach (var (stainId, count) in needed)
+        {
+            if (count <= 0 || !_dyeItemsByStain!.TryGetValue(stainId, out var items)) continue;
+            var rem = count;
+            foreach (var id in items)
+            {
+                if (_spectrumDyeItems != null && _spectrumDyeItems.Contains(id)) continue;
+                var avail = GetStock(id);
+                var take = Math.Min(rem, avail);
+                remainingItemStock[id] = avail - take;
+                rem -= take;
+                if (rem <= 0) break;
+            }
+            if (rem > 0)
+            {
+                foreach (var id in items)
+                {
+                    if (_spectrumDyeItems == null || !_spectrumDyeItems.Contains(id)) continue;
+                    var avail = GetStock(id);
+                    var take = Math.Min(rem, avail);
+                    remainingItemStock[id] = avail - take;
+                    rem -= take;
+                    if (rem <= 0) break;
+                }
+            }
+            if (rem > 0) missing[stainId] = rem;
+        }
+        return missing;
     }
 
     /// <summary>Every dye the game offers (Stain sheet rows with a name), ordered by shade group like the game's dye window.</summary>
@@ -2391,13 +2449,24 @@ public sealed class GameDataService
             var b = bytes[i];
             if (b == 0x02 && i + 2 < bytes.Length)
             {
-                // payload: 02 <type> <len…> … 03 (len is 1 byte below 0xF0; longer forms are skipped to the 03)
+                // SeString payload: 02 <type> <packed-len> <data...> 03
+                // Single-byte packed lengths 0x01..0xEF encode length = (byte - 1); scanning directly for 0x03 would
+                // stop early on a length-2 payload (len byte = 0x03) or embedded 0x03 bytes inside Auto-Translate IDs.
                 hadPayload = true;
                 Flush();
                 var type = bytes[i + 1];
                 if (type == 0x10) sb.Append('\n');
-                var end = bytes[(i + 1)..].IndexOf((byte)0x03);
-                i = end < 0 ? bytes.Length : i + 1 + end;
+                var lenByte = bytes[i + 2];
+                if (lenByte >= 1 && lenByte < 0xF0)
+                {
+                    var endIdx = i + 2 + lenByte; // points at the terminating 0x03 (lenByte - 1 data bytes + 0x03)
+                    i = endIdx < bytes.Length ? endIdx : bytes.Length;
+                }
+                else
+                {
+                    var end = bytes[(i + 3)..].IndexOf((byte)0x03);
+                    i = end < 0 ? bytes.Length : i + 3 + end;
+                }
                 continue;
             }
             if (b == (byte)'\r') { Flush(); sb.Append('\n'); if (i + 1 < bytes.Length && bytes[i + 1] == (byte)'\n') i++; continue; }
@@ -2409,7 +2478,9 @@ public sealed class GameDataService
         if ((hadPayload || text.Contains('\n')) && text != _lastLoggedGameText)
         {
             _lastLoggedGameText = text;
-            _log.Information($"[Gearlight] {what}: bytes {Convert.ToHexString(bytes)}");
+            var nul = bytes.IndexOf((byte)0);
+            var slice = nul >= 0 ? bytes[..nul] : bytes;
+            _log.Debug($"[Gearlight] {what}: bytes {Convert.ToHexString(slice)}");
         }
         return text;
     }
@@ -2417,6 +2488,22 @@ public sealed class GameDataService
 
     /// <summary>Longest Search Info comment the plugin sends (the game's own field limit).</summary>
     public const int SearchCommentMaxChars = 60;
+
+    /// <summary>Trims text to at most <paramref name="maxRunes"/> Unicode scalar values without splitting surrogate pairs.</summary>
+    public static string TruncateRunes(string text, int maxRunes)
+    {
+        if (string.IsNullOrEmpty(text) || maxRunes <= 0) return string.Empty;
+        var count = 0;
+        var idx = 0;
+        while (idx < text.Length)
+        {
+            var step = char.IsHighSurrogate(text[idx]) && idx + 1 < text.Length && char.IsLowSurrogate(text[idx + 1]) ? 2 : 1;
+            if (count >= maxRunes) return text[..idx];
+            count++;
+            idx += step;
+        }
+        return text;
+    }
 
     /// <summary>
     /// Changes the player's Search Info comment through the game's own text command (/searchcomment), so the game
@@ -2426,21 +2513,37 @@ public sealed class GameDataService
     {
         try
         {
-            // line breaks: the game's NewLine payload (02 10 01 03), as its own Search Info box stores them (experimental:
-            // a chat command normally has no line breaks; the bytes sent and read back are logged)
-            var clean = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim();
-            if (clean.Length > SearchCommentMaxChars) clean = clean[..SearchCommentMaxChars];
+            // Strip raw control characters (especially 0x02/0x03 SeString markers) before building the chat command,
+            // and enforce both the 60-character limit (by Unicode rune) and the 192-byte InfoProxyDetail UTF-8 buffer cap.
+            var normalized = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+            var sbClean = new System.Text.StringBuilder(normalized.Length);
+            foreach (var ch in normalized)
+                if (ch == '\n' || ch >= ' ') sbClean.Append(ch);
+            var clean = TruncateRunes(sbClean.ToString().Trim(), SearchCommentMaxChars);
             var lines = clean.Split('\n').Select(l => l.TrimEnd()).ToArray();
             var body = string.Join("\u0002\u0010\u0001\u0003", lines);
+            while (System.Text.Encoding.UTF8.GetByteCount(body) > 188 && clean.Length > 0)
+            {
+                clean = TruncateRunes(clean, clean.EnumerateRunes().Count() - 1);
+                lines = clean.Split('\n').Select(l => l.TrimEnd()).ToArray();
+                body = string.Join("\u0002\u0010\u0001\u0003", lines);
+            }
             var command = body.Length > 0 ? "/searchcomment " + body : "/searchcomment";
             if (lines.Length > 1)
-                _log.Information($"[Gearlight] Search Info com {lines.Length} linhas: comando {Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(command))}");
+                _log.Debug($"[Gearlight] Search Info com {lines.Length} linhas: comando {Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(command))}");
             var ui = FFXIVClientStructs.FFXIV.Client.UI.UIModule.Instance();
             if (ui == null) return false;
             var str = FFXIVClientStructs.FFXIV.Client.System.String.Utf8String.FromString(command);
-            ui->ProcessChatBoxEntry(str, IntPtr.Zero, false);
-            str->Dtor(true);
-            _log.Information($"[Gearlight] Search Info alterada pelo /searchcomment ({clean.Length} caracteres).");
+            if (str == null) return false;
+            try
+            {
+                ui->ProcessChatBoxEntry(str, IntPtr.Zero, false);
+            }
+            finally
+            {
+                str->Dtor(true);
+            }
+            _log.Information($"[Gearlight] Search Info alterada pelo /searchcomment ({clean.EnumerateRunes().Count()} caracteres).");
             return true;
         }
         catch (Exception ex)

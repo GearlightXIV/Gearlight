@@ -212,7 +212,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     /// </summary>
     public bool HandleEscape()
     {
-        if (!IsOpen || _popupOpenLastFrame) return false;
+        if (!IsOpen || _popupOpenLastFrame || _passThrough) return false;
         if (_tourStep >= 0) { EndTour(); return true; }
         if (_classOverviewOpen) { _classOverviewOpen = false; return true; }
         if (_activeDrawer != OverlayDrawer.None) { _activeDrawer = OverlayDrawer.None; return true; }
@@ -226,6 +226,14 @@ public sealed partial class ArmoryWindow : Window, IDisposable
     {
         ShowcaseOnWindowClosed();
         _gearActions.RestoreGamePrompt();
+        ClearPendingDyes();
+        _pendingEquipGearset = null;
+        _passThrough = false;
+        _passThroughBy = null;
+        _passAlpha = 1f;
+        Flags &= ~ImGuiWindowFlags.NoInputs;
+        _searchEditing = false;
+        _searchDraft = string.Empty;
         _pendingTryOnLook = null;
         if (_tryOnReturnInspect != null)
         {
@@ -663,6 +671,10 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         if (selectedGearset != null && _activeDrawer == OverlayDrawer.None && !_tryOnMode && !_classOverviewOpen)
         {
             DrawFf80RightColumnHud(dl, min, max, selectedGearset, stageBis, uiScale);
+        }
+        if (selectedGearset is { IsEquipped: true } && !_tryOnMode && !_classOverviewOpen)
+        {
+            DrawPendingDyeBar(min, max, uiScale);
         }
 
         // === LAYER 8: BOTTOM JOB EXP BAR (only while the job can still level; hidden at max level) ===
@@ -1166,7 +1178,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         else
         {
             DrawGearCareChips(dl, uiScale);
-            DrawPendingDyeBar(min, max, uiScale);
         }
     }
 
@@ -1789,7 +1800,6 @@ public sealed partial class ArmoryWindow : Window, IDisposable
 
         var sMin = new Vector2(MathF.Round(min.X + (size.X - stripW) * 0.5f), max.Y - stripH - MathF.Round(14f * Math.Min(uiScale, 1.2f)));
         var sMax = sMin + new Vector2(stripW, stripH);
-        TourAnchor("strip", sMin, sMax);
 
         // hide/show eye, like the HP/MP one: right of the strip; when hidden it only shows while the mouse is there
         {
@@ -1810,6 +1820,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
             }
             if (!shown) return;
         }
+        TourAnchor("strip", sMin, sMax);
 
         dl.AddRectFilled(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.04f, 0.05f, 0.075f, 0.60f)), radius);
         dl.AddRect(sMin, sMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.92f, 0.84f, 0.58f, 0.34f)), radius, ImDrawFlags.None, 1.0f);

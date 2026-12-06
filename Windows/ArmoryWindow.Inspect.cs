@@ -21,6 +21,7 @@ public sealed partial class ArmoryWindow
 
     private void ShowInspect(InspectSnapshot snapshot, bool remember, bool selfPreview = false)
     {
+        ClearPendingDyes();
         if (_tryOnMode) ExitTryOnMode();
         if (remember)
         {

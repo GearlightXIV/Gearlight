@@ -156,7 +156,7 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 foreach (var (key, _, _) in EquipmentSlotMap)
                     if (eq[key] is JObject s)
                         h.Add($"{key}={s["ItemId"]}/{s["Stain"]}/{s["Stain2"]}");
-            h.Add($"hat={state["Equipment"]?["Hat"]?["Show"]}/visor={state["Equipment"]?["Visor"]?["IsToggled"]}");
+            h.Add($"hat={state["Equipment"]?["Hat"]?["Show"]}/visor={state["Equipment"]?["Visor"]?["IsToggled"]}/gl={state["Bonus"]?["Glasses"]?["BonusId"]}");
             return h.ToHashCode() | 1; // never 0
         }
         catch
@@ -209,6 +209,8 @@ public sealed unsafe class ModIntegrationService : IDisposable
                 if (meta["Hat"] is JObject hat) hat["Apply"] = true;
                 if (meta["Visor"] is JObject visor) visor["Apply"] = true;
             }
+            if (state["Bonus"] is JObject bonus && bonus["Glasses"] is JObject glasses)
+                glasses["Apply"] = true;
             return state;
         }
         catch (Exception ex)

@@ -67,7 +67,7 @@ public sealed partial class ArmoryWindow
 
             var hasStatus = p.IsMentor || p.MentorIconId > 0; // mentor crown, or the sprout / Returner badge
             var mentorLbl = !string.IsNullOrWhiteSpace(p.MentorName) ? p.MentorName
-                : p.IsBattleMentor ? "Mentor PvE" : p.IsTradeMentor ? "Mentor DoH/L" : "Mentor";
+                : p.IsBattleMentor ? Loc.T("Mentor PvE") : p.IsTradeMentor ? Loc.T("Mentor DoH/L") : Loc.T("Mentor");
             var nameX = cardPos.X + pad;
             using (_fonts.MiedingerMedium.Push())
             {
@@ -82,7 +82,11 @@ public sealed partial class ArmoryWindow
             y += lineH + 3f;
 
             var worldSub = string.IsNullOrWhiteSpace(p.HomeWorld) ? Loc.T("Servidor Desconhecido") : Loc.T("Mundo: {0}", p.HomeWorld);
-            dl.AddText(new Vector2(cardPos.X + pad, y), ImGui.ColorConvertFloat4ToU32(ColTextDim), worldSub);
+            var chipW = hasStatus ? MathF.Round(ImGui.CalcTextSize(mentorLbl).X + 16f * dScale) + 8f * dScale : 0f;
+            var worldMaxW = MathF.Max(40f, cardW - pad * 2f - chipW);
+            var worldFit = TruncateText(worldSub, worldMaxW, "...");
+            dl.AddText(new Vector2(cardPos.X + pad, y), ImGui.ColorConvertFloat4ToU32(ColTextDim), worldFit);
+            if (worldFit != worldSub) ShowFullTextOnHover(new Vector2(cardPos.X + pad, y), ImGui.CalcTextSize(worldFit), worldSub);
             if (hasStatus)
                 DrawStatusChip(dl, p.MentorIconId, mentorLbl, cardPos.X + cardW - pad, y + lineH * 0.5f, dScale);
             ImGui.Dummy(new Vector2(cardW, heroH + 3f));
@@ -167,8 +171,8 @@ public sealed partial class ArmoryWindow
         var tint = (Vector4 col, float a) => ImGui.ColorConvertFloat4ToU32(new Vector4(col.X, col.Y, col.Z, a));
         var ts = ImGui.CalcTextSize(label);
         var h = MathF.Round(ts.Y + 6f * dScale);
-        var iconSlot = MathF.Round(8f * dScale);
-        var w = MathF.Round(iconSlot + ts.X + 9f * dScale);
+        var padX = MathF.Round(8f * dScale);
+        var w = MathF.Round(ts.X + padX * 2f);
         var max = new Vector2(MathF.Round(right), MathF.Round(centerY + h * 0.5f));
         var min = max - new Vector2(w, h);
         // small rounding like the other badges: a full capsule with a 1 px translucent outline looked broken (AA gaps)
@@ -178,7 +182,7 @@ public sealed partial class ArmoryWindow
         dl.AddRectFilled(min, max, tint(accent, 0.12f), r);
         dl.AddRect(min + new Vector2(0.5f, 0.5f), max - new Vector2(0.5f, 0.5f), tint(accent, 0.80f), r, ImDrawFlags.None, 1f);
 
-        dl.AddText(new Vector2(MathF.Round(min.X + iconSlot + 2f * dScale), MathF.Round(min.Y + (h - ts.Y) * 0.5f)), tint(accent, 1f), label);
+        dl.AddText(new Vector2(MathF.Round(min.X + padX), MathF.Round(min.Y + (h - ts.Y) * 0.5f)), tint(accent, 1f), label);
         if (ImGui.IsMouseHoveringRect(min, max))
             ImGui.SetTooltip(label);
     }
@@ -216,12 +220,18 @@ public sealed partial class ArmoryWindow
         {
             // multi-line like the game's own box: Enter starts a new line
             ImGui.InputTextMultiline("##searchDraft", ref _searchDraft, 512, new Vector2(wrapW, inputH));
-            if (_searchDraft.Length == 0 && !ImGui.IsItemActive())
+            var active = ImGui.IsItemActive();
+            if (_searchDraft.Length == 0 && !active)
                 dl.AddText(ImGui.GetItemRectMin() + ImGui.GetStyle().FramePadding, ImGui.ColorConvertFloat4ToU32(ColTextDim), Loc.T("Escreva sua Search Info..."));
-            if (_searchDraft.Length > GameDataService.SearchCommentMaxChars)
-                _searchDraft = _searchDraft[..GameDataService.SearchCommentMaxChars];
+            var runeCount = _searchDraft.EnumerateRunes().Count();
+            if (!active && runeCount > GameDataService.SearchCommentMaxChars)
+            {
+                _searchDraft = GameDataService.TruncateRunes(_searchDraft, GameDataService.SearchCommentMaxChars);
+                runeCount = GameDataService.SearchCommentMaxChars;
+            }
             ImGui.SetCursorScreenPos(new Vector2(pos.X + padX, ImGui.GetCursorScreenPos().Y + 2f));
-            ImGui.TextColored(ColTextDim, $"{_searchDraft.Length}/{GameDataService.SearchCommentMaxChars}");
+            var countCol = runeCount > GameDataService.SearchCommentMaxChars ? new Vector4(0.95f, 0.45f, 0.40f, 1f) : ColTextDim;
+            ImGui.TextColored(countCol, $"{runeCount}/{GameDataService.SearchCommentMaxChars}");
         }
         else
         {
@@ -357,7 +367,7 @@ public sealed partial class ArmoryWindow
                 ? Loc.T("Rank {0}/{1} • Máx", tr.Rank, tr.MaxRank)
                 : tr.NeededReputation > 0
                     ? $"{tr.CurrentReputation}/{tr.NeededReputation}"
-                    : $"Rank {tr.Rank}/{tr.MaxRank}";
+                    : Loc.T("Rank {0}/{1}", tr.Rank, tr.MaxRank);
 
         var rDim = ImGui.CalcTextSize(repRight);
         var rankCol = !tr.IsUnlocked ? ColTextDim : isMaxed ? new Vector4(0.40f, 0.94f, 0.58f, 1f) : ColGold;

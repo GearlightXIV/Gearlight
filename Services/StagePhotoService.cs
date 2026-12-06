@@ -68,14 +68,14 @@ public sealed class StagePhotoService
             return;
         }
 
-        var source = new BorrowedTextureWrap(handle, (int)size.X, (int)size.Y);
-        var safeLabel = string.Concat(label.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == ' ' ? '_' : c));
-        var folder = PhotoFolder;
-        var path = Path.Combine(folder, $"Gearlight_{safeLabel}_{DateTime.Now:yyyyMMdd_HHmmss}.png");
-
         Task<IDalamudTextureWrap> copyTask;
+        string folder;
+        string path;
         try
         {
+            var source = new BorrowedTextureWrap(handle, (int)size.X, (int)size.Y);
+            folder = PhotoFolder;
+            path = UniquePhotoPath(folder, label);
             // Kick off the GPU copy synchronously on the main/UI thread while the borrowed SRV handle is live.
             copyTask = _textureProvider.CreateFromExistingTextureAsync(
                 source, new TextureModificationArgs { MakeOpaque = true }, leaveWrapOpen: true, debugName: "Gearlight_Photo");
@@ -92,8 +92,8 @@ public sealed class StagePhotoService
         {
             try
             {
-                Directory.CreateDirectory(folder);
                 using var copy = await copyTask.ConfigureAwait(false);
+                Directory.CreateDirectory(folder);
                 await _readback.SaveToFileAsync(copy, PngContainer, path, leaveWrapOpen: true).ConfigureAwait(false);
                 _log.Information($"[Gearlight] Foto do palco salva: {path} ({copy.Width}x{copy.Height})");
                 done(path);
@@ -123,13 +123,13 @@ public sealed class StagePhotoService
             return;
         }
 
-        var safeLabel = string.Concat(label.Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == ' ' ? '_' : c));
-        var folder = PhotoFolder;
-        var path = Path.Combine(folder, $"Gearlight_{safeLabel}_{DateTime.Now:yyyyMMdd_HHmmss}.png");
-
         Task<IDalamudTextureWrap> shotTask;
+        string folder;
+        string path;
         try
         {
+            folder = PhotoFolder;
+            path = UniquePhotoPath(folder, label);
             var vp = ImGui.GetWindowViewport();
             var vpSize = new Vector2(MathF.Max(1f, vp.Size.X), MathF.Max(1f, vp.Size.Y));
             var uv0 = Vector2.Clamp((min - vp.Pos) / vpSize, Vector2.Zero, Vector2.One);
@@ -151,8 +151,8 @@ public sealed class StagePhotoService
         {
             try
             {
-                Directory.CreateDirectory(folder);
                 using var shot = await shotTask.ConfigureAwait(false);
+                Directory.CreateDirectory(folder);
                 // BGRA8 so the corner mask below knows where alpha is
                 var (spec, data) = await _readback.GetRawImageAsync(
                     shot, new TextureModificationArgs { DxgiFormat = 87, MakeOpaque = true }, leaveWrapOpen: true).ConfigureAwait(false);
@@ -173,6 +173,16 @@ public sealed class StagePhotoService
                 Volatile.Write(ref _busy, 0);
             }
         });
+    }
+
+    private static string UniquePhotoPath(string folder, string label)
+    {
+        var safeLabel = string.Concat((label ?? "stage").Select(c => Path.GetInvalidFileNameChars().Contains(c) || c == ' ' ? '_' : c));
+        var stem = $"Gearlight_{safeLabel}_{DateTime.Now:yyyyMMdd_HHmmss}";
+        var path = Path.Combine(folder, $"{stem}.png");
+        for (var i = 2; File.Exists(path); i++)
+            path = Path.Combine(folder, $"{stem}_{i}.png");
+        return path;
     }
 
     /// <summary>Outside the window's rounded corners the capture shows the game behind it: make those pixels transparent (anti-aliased edge).</summary>

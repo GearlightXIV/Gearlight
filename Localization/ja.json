@@ -777,5 +777,14 @@
   "Desbloqueia para quem é dessa Grand Company.": "このグランドカンパニーの所属者に解放されます。",
   "Desbloqueia com este job no nível máximo.": "このジョブが最大レベルになると解放されます。",
   "Cada job lembra a sua moldura, junto com o fundo.": "ジョブごとに背景と一緒にフレームを記憶します。",
-  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "すべてのジョブで同じフレーム（背景ギャラリーの「ジョブごとに背景を変える」を参照）。"
+  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "すべてのジョブで同じフレーム（背景ギャラリーの「ジョブごとに背景を変える」を参照）。",
+  "Baú de Armaria": "アーマリーチェスト",
+  "Personagem": "キャラクター",
+  "Examinar": "調べる",
+  "Menu": "メニュー",
+  "Tintura": "染色",
+  "Mentor PvE": "バトルメンター",
+  "Mentor DoH/L": "ギャザクラメンター",
+  "Mentor": "メンター",
+  "Rank {0}/{1}": "ランク {0}/{1}"
 }

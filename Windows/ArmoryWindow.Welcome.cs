@@ -70,7 +70,7 @@ public sealed partial class ArmoryWindow
     {
         var seen = _config.TourVersionSeen;
         _tourActive = AllTourSteps
-            .Where(t => newsOnly ? t.Show != TourShow.Full && (t.Since > seen || t.Show == TourShow.NewsOnly || t == AllTourSteps[^1]) : t.Show != TourShow.NewsOnly)
+            .Where(t => newsOnly ? t.Show != TourShow.Full && (t.Since > seen || t == AllTourSteps[^1]) : t.Show != TourShow.NewsOnly)
             .Select(t => (t.Anchor, t.Title, t.Body))
             .ToArray();
         if (_tourActive.Length == 0) { EndTour(); return; }
@@ -114,7 +114,8 @@ public sealed partial class ArmoryWindow
         var io = ImGui.GetIO();
         var m = io.MousePos;
         var anchor = _tourActive[Math.Clamp(_tourStep, 0, _tourActive.Length - 1)].Anchor;
-        if (TourStepInteractive(anchor) && _tourSpot is { } sp && m.X >= sp.Min.X && m.Y >= sp.Min.Y && m.X <= sp.Max.X && m.Y <= sp.Max.Y)
+        if (TourStepInteractive(anchor) && (ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId)
+            || (_tourSpot is { } sp && m.X >= sp.Min.X && m.Y >= sp.Min.Y && m.X <= sp.Max.X && m.Y <= sp.Max.Y)))
             return;
         _tourRealMouse = m;
         io.MousePos = new Vector2(-100000f, -100000f);
@@ -307,8 +308,11 @@ public sealed partial class ArmoryWindow
             ImGui.SetCursorScreenPos(new Vector2(left, rowY + btnH));
             ImGui.Dummy(new Vector2(1f, 1f));
 
-            if (ImGui.IsKeyPressed(ImGuiKey.RightArrow) || ImGui.IsKeyPressed(ImGuiKey.Enter)) next = true;
-            if (ImGui.IsKeyPressed(ImGuiKey.LeftArrow) && _tourStep > 0) _tourStep--;
+            if (!_passThrough && !ImGui.GetIO().WantTextInput)
+            {
+                if (ImGui.IsKeyPressed(ImGuiKey.RightArrow) || ImGui.IsKeyPressed(ImGuiKey.Enter)) next = true;
+                if (ImGui.IsKeyPressed(ImGuiKey.LeftArrow) && _tourStep > 0) _tourStep--;
+            }
             if (next)
             {
                 if (finished) EndTour();

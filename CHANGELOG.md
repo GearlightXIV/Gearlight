@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.53
+
+- Stability: switching jobs from Gearlight now runs on the framework tick instead of during UI rendering, preventing intermittent crashes when changing gearsets.
+- Emotes & poses: switching rapidly between emotes or poses no longer briefly flashes a weapon-draw animation on non-weapon emotes.
+- Examine & Showcase: custom Showcase lighting no longer bleeds onto subsequent Examine targets, and uses the struct's typed `CameraManager` field directly.
+- Dye preview & batch apply: pending dyes now clear cleanly when closing the window, entering Examine/Try On, or switching jobs; shared Spectrum dye stock is no longer double-counted across colours; the top pending-dye bar stays visible while right-hand drawers are open and stays out of clean window photos.
+- See-through under game menus: ESC and gamepad inputs yield cleanly while see-through is active, open Gearlight popups close automatically, and window names are localized.
+- Glamourer & Profile: live Facewear (Glasses) changes in Glamourer now mirror on stage; visor state is preserved when Gearlight's override is off; Search Info handles Unicode characters and control bytes safely; photos taken within the same second no longer overwrite each other.
+- Guided tour: interactive steps now allow clicking context menus, and the "What's new" tour shows only steps added since the last seen version.
+
 ## 0.1.52
 
 - Window border: one smooth gold line with clean rounded corners. The corners no longer look jagged, and the thin dark sliver that peeked out past the gold curve is gone.

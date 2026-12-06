@@ -149,7 +149,7 @@ public sealed class ShowcaseService : IDisposable
             if (resp.StatusCode == HttpStatusCode.NotFound) { _cache[key] = (State.None, null, DateTime.UtcNow); return; }
             resp.EnsureSuccessStatusCode();
             var doc = JsonConvert.DeserializeObject<ShowcaseDoc>(await resp.Content.ReadAsStringAsync(_cts.Token).ConfigureAwait(false));
-            _cache[key] = (doc is { Version: 1 } ? State.Found : State.None, doc, DateTime.UtcNow);
+            _cache[key] = (doc is { Version: 1, Jobs: not null } ? State.Found : State.None, doc, DateTime.UtcNow);
         }
         catch (OperationCanceledException)
         {

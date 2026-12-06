@@ -140,6 +140,7 @@ public sealed class GearActionService : IDisposable
             _log.Information($"[Gearlight] Reparo: mensagem depois de {_repairToastElapsed:F2} s (timeline agora {tl}, animação vista: {_repairSawAnim}).");
             var msg = _repairToast;
             _repairToast = null;
+            _repairAnimWindow = 0f;
             OnActionCompleted?.Invoke(msg, false);
         }
     }
@@ -727,7 +728,7 @@ public sealed class GearActionService : IDisposable
         if (_dyeMenuWait <= 0f) return;
         _dyeMenuWait -= dt;
         var menu = GetAddon("ContextMenu");
-        if (menu == null || !menu->IsVisible) return;
+        if (menu == null || !menu->IsVisible || !menu->IsReady || menu->AtkValues == null) return;
 
         // ContextMenu: entry labels are string AtkValues from index 7; selecting entry i = callback (0, i, 0, 0, 0).
         for (var i = 7; i < menu->AtkValuesCount; i++)

@@ -777,5 +777,14 @@
   "Desbloqueia para quem é dessa Grand Company.": "Unlocks for members of this Grand Company.",
   "Desbloqueia com este job no nível máximo.": "Unlocks with this job at the level cap.",
   "Cada job lembra a sua moldura, junto com o fundo.": "Each job remembers its frame, together with its background.",
-  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "The same frame for every job (see \"Different background per job\" in the background gallery)."
+  "A mesma moldura em todos os jobs (veja \"Fundo diferente para cada job\" na galeria de fundos).": "The same frame for every job (see \"Different background per job\" in the background gallery).",
+  "Baú de Armaria": "Armoury Chest",
+  "Personagem": "Character",
+  "Examinar": "Examine",
+  "Menu": "Menu",
+  "Tintura": "Dye",
+  "Mentor PvE": "Battle Mentor",
+  "Mentor DoH/L": "Trade Mentor",
+  "Mentor": "Mentor",
+  "Rank {0}/{1}": "Rank {0}/{1}"
 }

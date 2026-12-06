@@ -122,6 +122,12 @@ public sealed partial class ArmoryWindow
         _padCollect = _padMode;
         var pad = Gamepad;
         if (pad == null || !_config.EnableGamepad || !IsOpen) return;
+        if (_passThrough)
+        {
+            if (_padMode) ReleasePadButtons();
+            SetPadBlocking(false);
+            return;
+        }
 
         var io = ImGui.GetIO();
         var dt = Math.Clamp(io.DeltaTime, 0f, 0.05f);
