@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.56
+
+- Try On: exiting Try On now holds the frame briefly while restoring your pose and facial expression, eliminating the brief expression flash on the standing pose.
+
 ## 0.1.55
 
 - Emotes: fixed non-Portrait one-shot emotes (such as *Blown Away*) that previously got cancelled by the stage portrait pose and twitched instead of playing, and prevented the emote enforcer from overriding active Portrait emotes.

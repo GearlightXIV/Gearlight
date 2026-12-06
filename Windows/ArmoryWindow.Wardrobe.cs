@@ -146,6 +146,8 @@ public sealed partial class ArmoryWindow
             && (!string.IsNullOrWhiteSpace(stash.CustomPosePath) || stash.EmoteTimelineId > 0 || stash.PoseId > 0)
             && current != null && UndoKeyBesidesPose(current) == UndoKeyBesidesPose(stash))
         {
+            // hold the current frame briefly so the restored expression doesn't flash on Standing 1 before the pose lands
+            _stageRenderer.HoldFrameBriefly(0.25, replace: true);
             // the face first: the pose restored next (re)starts and picks the expression up
             if (stash.State.FacialEmoteTimelineId != 0) _stageRenderer.SetFacialEmote(stash.State.FacialEmoteTimelineId);
             else if (_stageRenderer.ExpressionId != stash.State.ExpressionId) _stageRenderer.SetExpression(stash.State.ExpressionId);
