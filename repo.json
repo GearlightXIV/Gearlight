@@ -3,7 +3,7 @@
     "Author": "SyntheticG",
     "Name": "Gearlight",
     "InternalName": "Gearlight",
-    "AssemblyVersion": "0.1.56.0",
+    "AssemblyVersion": "0.1.57.0",
     "Punchline": "Cinematic 3D armory: pose and photograph your character, manage gearsets and gear, preview glamours, dyes and BiS.",
     "Description": "A cinematic 3D character, armory, glamour and examine viewer for FFXIV.\n\nPose, light and photograph your character with portrait poses, emotes, custom .pose files, reusable studio presets, region backdrops and native supersampling. Manage gearsets, swap gear from the stage, preview Glamour Plates and batch dyes, try on any item with shareable look codes, check Market Board prices (Universalis) and track BiS. Examine other players in 3D with their synced mods and opt-in Showcases. Works with Penumbra, Glamourer, Customize+ and Honorific.\n\nOpen with /gearlight (or /gearlight <job>). UI in EN, JA, DE, FR and PT-BR.",
     "ApplicableVersion": "any",
@@ -25,7 +25,7 @@
     "DownloadLinkTesting": "https://github.com/GearlightXIV/Gearlight/releases/latest/download/latest.zip",
     "IsTestingExclusive": false,
     "IconUrl": "https://raw.githubusercontent.com/GearlightXIV/Gearlight/main/images/icon.png",
-    "LastUpdate": 1796574408,
-    "Changelog": "- Try On: exiting Try On now holds the frame briefly while restoring your pose and facial expression, eliminating the brief expression flash on the standing pose."
+    "LastUpdate": 1796756780,
+    "Changelog": "Gearlight 0.1.57"
   }
 ]
