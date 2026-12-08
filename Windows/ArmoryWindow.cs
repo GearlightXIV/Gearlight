@@ -245,11 +245,13 @@ public sealed partial class ArmoryWindow : Window, IDisposable
         _jobsOpen = false;
         _classOverviewOpen = false;
         var hadTryOn = _tryOnMode || _stageRenderer.TryOnCount > 0;
+        var hadManualSwaps = _stageRenderer.HasManualSwappedSlots;
+        _stageRenderer.ClearManualSwappedSlots();
         if (_tryOnMode) ExitTryOnMode(); // leaving Try On undoes the tried pieces
         else if (_stageRenderer.TryOnCount > 0) _stageRenderer.RevertAllTryOn();
-        if (hadTryOn)
+        if (hadTryOn || hadManualSwaps)
         {
-            // drop the hibernated render target (which still shows the tried-on piece) so reopening fades in clean
+            // drop the hibernated render target so reopening fades in clean (with Glamourer automation restored)
             _reloadLocalOnOpen = true;
             _stageRenderer.ReleaseView();
         }
@@ -1529,6 +1531,7 @@ public sealed partial class ArmoryWindow : Window, IDisposable
                 ImGui.EndPopup();
             }
             DrawGearDyePopup(slot, capMin, capMin + capSize, isLeftSide);
+            DrawCastGlamourPopup(slot, gearset, uiScale, capMin, capMin + capSize, isLeftSide);
         }
 
         // 1. Hairline glowing white/gold connector line + diamond anchor pointing toward the 3D Hero!

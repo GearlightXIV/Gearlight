@@ -79,6 +79,14 @@ public sealed partial class ArmoryWindow
             _gearDyeEquipped = isEquipped;
             _openGearDyeNextFrame = true;
         }
+        if (_inspect == null && isEquipped && _previewingPlateNumber == 0 && ImGui.MenuItem(Loc.T("Aplicar Glamour")))
+        {
+            _castGlamourSlot = slot.SlotIndex;
+            _castGlamourSearch = string.Empty;
+            _castGlamourCandidates = null;
+            _castGlamourSelected = null;
+            _openCastGlamourNextFrame = true;
+        }
 
         // Try On on our own stage (never the game's Try On window).
         // When inspecting someone else, try on the piece they are visually wearing (glamour + dyes) on our own character.
@@ -256,7 +264,9 @@ public sealed partial class ArmoryWindow
         if (!st.Pending)
         {
             ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + gridW);
-            ImGui.TextColored(ColTextDim, Loc.T("Passe o mouse para ver a cor; clique para pintar a peça. Dá para pintar várias peças e aplicar tudo no fim."));
+            ImGui.TextColored(ColTextDim, slot.SlotIndex < 2
+                ? Loc.T("Clique em uma cor para ver na arma. Dá para pintar várias peças e aplicar tudo no fim.")
+                : Loc.T("Passe o mouse para ver a cor; clique para pintar a peça. Dá para pintar várias peças e aplicar tudo no fim."));
             ImGui.PopTextWrapPos();
             // legend: a sample swatch with the same corner
             var ls = MathF.Round(13f * ImGuiHelpers.GlobalScale);
@@ -289,11 +299,15 @@ public sealed partial class ArmoryWindow
                 (st.Pick0, st.Pick1) = (st.Orig0, st.Orig1);
         }
 
-        var want = hover ?? (st.Pick0, st.Pick1);
+        // Weapons require a CharaView rebuild to show new dyes, so preview them on click rather than on every hover swatch.
+        var want = slot.SlotIndex < 2 ? (st.Pick0, st.Pick1) : (hover ?? (st.Pick0, st.Pick1));
         if (want != (st.Shown0, st.Shown1))
         {
             (st.Shown0, st.Shown1) = want;
-            _stageRenderer.PreviewDye(slot.SlotIndex, st.Item, want.Item1, want.Item2);
+            if (slot.SlotIndex < 2 && want == (st.Orig0, st.Orig1))
+                _stageRenderer.RevertTryOn(slot.SlotIndex);
+            else
+                _stageRenderer.PreviewDye(slot.SlotIndex, st.Item, want.Item1, want.Item2);
         }
     }
 
@@ -304,7 +318,10 @@ public sealed partial class ArmoryWindow
         {
             foreach (var (slot, st) in _dyePreview)
                 if ((st.Shown0, st.Shown1) != (st.Orig0, st.Orig1))
-                    _stageRenderer.PreviewDye(slot, st.Item, st.Orig0, st.Orig1);
+                {
+                    if (slot < 2) _stageRenderer.RevertTryOn(slot);
+                    else _stageRenderer.PreviewDye(slot, st.Item, st.Orig0, st.Orig1);
+                }
         }
         _dyePreview.Clear();
         _dyeApplyQueue.Clear();
@@ -334,10 +351,13 @@ public sealed partial class ArmoryWindow
         {
             var st = _dyePreview[slot];
             if (popupOpen && slot == _gearDyeSlot && !rebuilt) continue; // the popup drives it
-            if (rebuilt || (st.Shown0, st.Shown1) != (st.Pick0, st.Pick1))
+            if ((rebuilt && slot >= 2) || (st.Shown0, st.Shown1) != (st.Pick0, st.Pick1))
             {
                 (st.Shown0, st.Shown1) = (st.Pick0, st.Pick1);
-                _stageRenderer.PreviewDye(slot, st.Item, st.Pick0, st.Pick1);
+                if (slot < 2 && (st.Pick0, st.Pick1) == (st.Orig0, st.Orig1))
+                    _stageRenderer.RevertTryOn(slot);
+                else
+                    _stageRenderer.PreviewDye(slot, st.Item, st.Pick0, st.Pick1);
             }
             if (!st.Pending && !(popupOpen && slot == _gearDyeSlot)) _dyePreview.Remove(slot);
         }
@@ -665,6 +685,219 @@ public sealed partial class ArmoryWindow
         }
     }
 
+    private int _castGlamourSlot = -1;
+    private bool _openCastGlamourNextFrame;
+    private string _castGlamourSearch = string.Empty;
+    private List<GlamourCandidate>? _castGlamourCandidates;
+    private GlamourCandidate? _castGlamourSelected;
+    private uint _castGlamourPreviewedId;
+    private const uint GlamourPrismItemId = 21800;
+
+    /// <summary>
+    /// Gearlight's own Cast Glamour popup beside the slot: browse your Armoury Chest and Inventory items for that slot,
+    /// hover to preview live on the 3D stage, and apply via Glamourer or open the game's Cast Glamour to spend a Prism.
+    /// </summary>
+    private void DrawCastGlamourPopup(GearSlotInfo slot, GearsetInfo gearset, float uiScale, Vector2 capMin, Vector2 capMax, bool isLeftSide)
+    {
+        if (_openCastGlamourNextFrame && _castGlamourSlot == slot.SlotIndex)
+        {
+            _openCastGlamourNextFrame = false;
+            ImGui.OpenPopup("##CastGlamourPopup");
+        }
+        if (_castGlamourSlot != slot.SlotIndex) return;
+
+        var s = Math.Clamp(uiScale * 0.68f, 0.96f, 1.08f);
+        var winMin = ImGui.GetWindowPos();
+        var winMax = winMin + ImGui.GetWindowSize();
+        var w = MathF.Round(390f * s);
+        var h = MathF.Min(MathF.Round(410f * s), winMax.Y - winMin.Y - 24f * s);
+        var margin = MathF.Round(10f * s);
+        var x = isLeftSide ? capMax.X + 8f * s - w : capMin.X - 8f * s;
+        x = Math.Clamp(x, winMin.X + margin, winMax.X - w - margin);
+        var y = Math.Clamp((capMin.Y + capMax.Y) * 0.5f - h * 0.5f, winMin.Y + margin, winMax.Y - h - margin);
+        ImGui.SetNextWindowPos(new Vector2(x, y), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new Vector2(w, h), ImGuiCond.Always);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowRounding, 10f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(10f, 10f) * s);
+        ImGui.PushStyleColor(ImGuiCol.PopupBg, new Vector4(0.035f, 0.042f, 0.062f, 0.96f));
+        ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.92f, 0.85f, 0.66f, 0.34f));
+        if (!ImGui.BeginPopup("##CastGlamourPopup", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
+        {
+            ImGui.PopStyleColor(2);
+            ImGui.PopStyleVar(2);
+            if (_castGlamourPreviewedId != 0)
+            {
+                _stageRenderer.RevertTryOn(slot.SlotIndex);
+                _castGlamourPreviewedId = 0;
+            }
+            _castGlamourSlot = -1;
+            _castGlamourCandidates = null;
+            _castGlamourSelected = null;
+            return;
+        }
+
+        _castGlamourCandidates ??= _gameData.GetGlamourCandidates(slot.SlotIndex, gearset.ClassJobId, slot.ItemId);
+        var prisms = _gameData.CountInventoryItem(GlamourPrismItemId);
+
+        // Header: slot on the left (truncated cleanly) + Glamour Prism count on the right
+        var dl0 = ImGui.GetWindowDrawList();
+        var hp = ImGui.GetCursorScreenPos();
+        using (_fonts.MiedingerSmall.Push())
+        {
+            var th = ImGui.GetTextLineHeight();
+            var availHdr = ImGui.GetContentRegionAvail().X;
+            var prismText = $"PRISM: {prisms}";
+            var ps = ImGui.CalcTextSize(prismText);
+            var titleMaxW = MathF.Max(60f, availHdr - ps.X - 22f * s);
+            var title = TruncateText($"{Loc.T("APLICAR GLAMOUR")} · {slot.SlotName.ToUpperInvariant()}", titleMaxW, "...");
+            StageBackdropRenderer.DrawDiamondFilled(dl0, new Vector2(hp.X + 3.5f * s, hp.Y + th * 0.5f), 2.8f * s, ImGui.ColorConvertFloat4ToU32(ColGold));
+            dl0.AddText(new Vector2(MathF.Round(hp.X + 11f * s), MathF.Round(hp.Y)), ImGui.ColorConvertFloat4ToU32(ColGold), title);
+            dl0.AddText(new Vector2(MathF.Round(hp.X + availHdr - ps.X), MathF.Round(hp.Y)),
+                ImGui.ColorConvertFloat4ToU32(prisms > 0 ? ColTextDim : new Vector4(1f, 0.48f, 0.40f, 1f)), prismText);
+            ImGui.Dummy(new Vector2(1f, th + 6f * s));
+        }
+
+        ImGui.SetNextItemWidth(-1f);
+        if (ImGui.IsWindowAppearing()) ImGui.SetKeyboardFocusHere();
+        ImGui.InputTextWithHint("##CastGlamSearch", Loc.T("Buscar peça no inventário / Armoury..."), ref _castGlamourSearch, 48);
+
+        var q = _castGlamourSearch.Trim();
+        var filtered = q.Length == 0
+            ? _castGlamourCandidates
+            : _castGlamourCandidates.Where(c => c.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var footerH = MathF.Round(38f * s);
+        uint hoveredId = 0;
+        byte hoveredS0 = 0, hoveredS1 = 0;
+
+        ImGui.PushStyleColor(ImGuiCol.ChildBg, ColGlassWell);
+        if (ImGui.BeginChild("##CastGlamList", new Vector2(0f, -footerH), false))
+        {
+            if (filtered.Count == 0)
+            {
+                ImGui.TextWrapped(Loc.T("Nenhuma peça compatível no inventário ou Armoury Chest para este slot."));
+            }
+            else
+            {
+                var dl = ImGui.GetWindowDrawList();
+                var rowH = MathF.Round(34f * s);
+                var availW = ImGui.GetContentRegionAvail().X;
+                foreach (var c in filtered)
+                {
+                    var pos = ImGui.GetCursorScreenPos();
+                    var selected = _castGlamourSelected?.Container == c.Container && _castGlamourSelected?.Slot == c.Slot;
+                    if (ImGui.InvisibleButton($"##cg_{c.Container}_{c.Slot}", new Vector2(availW, rowH)))
+                    {
+                        _castGlamourSelected = c;
+                        if (_castGlamourPreviewedId != c.ItemId)
+                        {
+                            _stageRenderer.TryOnStage(c.ItemId, slot.SlotIndex, c.Stain0, c.Stain1);
+                            _castGlamourPreviewedId = c.ItemId;
+                        }
+                    }
+                    var hov = ImGui.IsItemHovered();
+                    if (hov)
+                    {
+                        hoveredId = c.ItemId;
+                        hoveredS0 = c.Stain0;
+                        hoveredS1 = c.Stain1;
+                        ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    }
+                    var max = pos + new Vector2(availW, rowH);
+                    if (selected || hov)
+                        dl.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(selected
+                            ? new Vector4(0.32f, 0.25f, 0.11f, 0.55f)
+                            : new Vector4(0.24f, 0.20f, 0.12f, 0.36f)), 4f * s);
+                    if (selected)
+                        dl.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(ColGold with { W = 0.70f }), 4f * s);
+
+                    var rarityCol = GameDataService.GetRarityColor(c.Rarity);
+                    var iconSz = rowH - 6f * s;
+                    var iMin = pos + new Vector2(4f * s, 3f * s);
+                    if (_textureProvider.TryGetIcon(c.IconId, false, false) is { } ic)
+                        dl.AddImageRounded(ic.Handle, iMin, iMin + new Vector2(iconSz), Vector2.Zero, Vector2.One, 0xFFFFFFFF, 3f * s, ImDrawFlags.RoundCornersAll);
+                    dl.AddRect(iMin, iMin + new Vector2(iconSz), ImGui.ColorConvertFloat4ToU32(rarityCol with { W = 0.7f }), 3f * s);
+
+                    var tx = iMin.X + iconSz + 8f * s;
+                    var lineH = ImGui.GetTextLineHeight();
+                    var nameY = MathF.Round(pos.Y + rowH * 0.5f - lineH + 1f * s);
+                    dl.PushClipRect(new Vector2(tx, pos.Y), max - new Vector2(6f * s, 0f), true);
+                    dl.AddText(new Vector2(MathF.Round(tx), nameY), ImGui.ColorConvertFloat4ToU32(hov || selected ? ColGold : rarityCol), c.Name);
+                    dl.AddText(new Vector2(MathF.Round(tx), nameY + lineH), ImGui.ColorConvertFloat4ToU32(ColTextDim), $"ILV {c.ItemLevel} · {c.Location}");
+                    dl.PopClipRect();
+                }
+            }
+        }
+        ImGui.EndChild();
+        ImGui.PopStyleColor();
+
+        // Live 3D preview of hovered (or selected) item
+        var wantId = hoveredId != 0 ? hoveredId : (_castGlamourSelected?.ItemId ?? 0u);
+        var wantS0 = hoveredId != 0 ? hoveredS0 : (_castGlamourSelected?.Stain0 ?? (byte)0);
+        var wantS1 = hoveredId != 0 ? hoveredS1 : (_castGlamourSelected?.Stain1 ?? (byte)0);
+        if (wantId != _castGlamourPreviewedId)
+        {
+            if (wantId != 0) _stageRenderer.TryOnStage(wantId, slot.SlotIndex, wantS0, wantS1);
+            else _stageRenderer.RevertTryOn(slot.SlotIndex);
+            _castGlamourPreviewedId = wantId;
+        }
+
+        // Footer actions
+        ImGui.Spacing();
+        var availFooter = ImGui.GetContentRegionAvail().X;
+        var btnH = MathF.Round(24f * s);
+        var gap = MathF.Round(6f * s);
+        var btnW = MathF.Floor((availFooter - gap) * 0.5f);
+
+        ImGui.BeginDisabled(_castGlamourSelected == null);
+        if (DrawFf80MiedingerButton("##cgGlamourer", "Glamourer", new Vector2(btnW, btnH), primaryGold: false, dScale: s)
+            && _castGlamourSelected is { } picked)
+        {
+            _stageRenderer.RevertTryOn(slot.SlotIndex);
+            _castGlamourPreviewedId = 0;
+            var res = _stageRenderer.ApplyLookWithGlamourer([(slot.SlotIndex, picked.ItemId, picked.Stain0, picked.Stain1)]);
+            ShowToast(res < 0
+                ? Loc.T("Glamourer não encontrado: instale ou ative o Glamourer para usar isto.")
+                : Loc.T("Glamour aplicado via Glamourer: {0}.", picked.Name));
+            if (res >= 0) ImGui.CloseCurrentPopup();
+        }
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(Loc.T("Aplica visualmente via Glamourer na hora, sem gastar Glamour Prism."));
+        ImGui.SameLine(0, gap);
+
+        var canApplyPrism = _castGlamourSelected != null && prisms > 0 && !_gearActions.IsBusy;
+        ImGui.BeginDisabled(!canApplyPrism);
+        if (DrawFf80MiedingerButton("##cgGame", Loc.T("Aplicar (1 Prism)"), new Vector2(btnW, btnH), primaryGold: canApplyPrism, dScale: s)
+            && _castGlamourSelected is { } pickedPrism)
+        {
+            _stageRenderer.MarkSlotManuallyChanged(slot.SlotIndex);
+            if (_gearActions.CastGlamourHeadless(slot.SlotIndex, pickedPrism.ItemId, pickedPrism.IconId, pickedPrism.Name, _gameData.GetCastGlamourMenuLabels()))
+            {
+                // Keep the 3D preview visible while the prism casts so the weapon doesn't flash back to the old look before the reload.
+                _castGlamourPreviewedId = 0;
+            }
+            else
+            {
+                _stageRenderer.RevertTryOn(slot.SlotIndex);
+                _castGlamourPreviewedId = 0;
+                ShowToast(Loc.T("Não foi possível aplicar o glamour agora."));
+            }
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.EndDisabled();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(prisms <= 0
+                ? Loc.T("Você não tem Glamour Prism no inventário.")
+                : _castGlamourSelected == null
+                    ? Loc.T("Selecione uma peça na lista acima para aplicar o Glamour.")
+                    : Loc.T("Aplica o Glamour de verdade neste equipamento (gasta 1 Glamour Prism)."));
+
+        ImGui.EndPopup();
+        ImGui.PopStyleColor(2);
+        ImGui.PopStyleVar(2);
+    }
+
     private int _equipPickerSlot = -1;
     private float _equipPickerMaxListH = 330f;
     private List<EquipCandidate>? _equipPickerCandidates;
@@ -747,6 +980,7 @@ public sealed partial class ArmoryWindow
                     if (DrawEquipPickerCard($"##eq_{c.Container}_{c.Slot}", c.IconId, c.IsHq, c.Name, c.Rarity, c.ItemLevel,
                             (int)c.ItemLevel - (int)slot.ItemLevel, c.Location, c.Materias, c.SafeSlots, c.ItemId == bisId, current: false, s))
                     {
+                        _stageRenderer.MarkSlotManuallyChanged(slot.SlotIndex);
                         _gearActions.EquipItem(c.Container, c.Slot, slot.SlotIndex);
                         _equipPickerSlot = -1;
                         ImGui.CloseCurrentPopup();

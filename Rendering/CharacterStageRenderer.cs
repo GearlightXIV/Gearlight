@@ -1072,6 +1072,7 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
             if (_gameData.GetLiveGlasses() is { } liveGlasses) (glasses0, glasses1) = liveGlasses;
 
             var liveSlots = _gameData.ReadLiveEquippedSlots();
+            TrackManualSlotSwaps(jobId, liveSlots);
             var data = BuildCleanCharacterData(
                 jobId, activeGsId, liveSlots,
                 glasses0, glasses1,
@@ -1098,6 +1099,51 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
         {
             _log.Error(ex, "Erro ao inicializar CharaViewPortrait do jogador local");
             StatusText = Loc.T("Não foi possível carregar o personagem 3D.");
+        }
+    }
+
+    private readonly HashSet<int> _manualSwappedSlots = new();
+    private readonly Dictionary<int, (uint ItemId, uint GlamourId)> _lastSeenEquipped = new();
+    private uint _lastSeenEquippedJob;
+
+    /// <summary>True when any equipped slot was swapped while the window stayed open on the same job.</summary>
+    public bool HasManualSwappedSlots => _manualSwappedSlots.Count > 0;
+
+    /// <summary>Marks a slot as manually changed so Glamourer automation won't overwrite it until job switch or window reopen.</summary>
+    public void MarkSlotManuallyChanged(int slot)
+    {
+        if (slot is >= 0 and < 14) _manualSwappedSlots.Add(slot);
+    }
+
+    /// <summary>Clears manual slot overrides (called on job change and window close so Glamourer automation re-applies).</summary>
+    public void ClearManualSwappedSlots()
+    {
+        _manualSwappedSlots.Clear();
+        _lastSeenEquipped.Clear();
+        _lastSeenEquippedJob = 0;
+    }
+
+    private void TrackManualSlotSwaps(uint jobId, List<GearSlotInfo> liveSlots)
+    {
+        if (jobId == 0) return;
+        if (jobId != _lastSeenEquippedJob)
+        {
+            // Job changed (or first load after open): re-enable Glamourer automation for every slot.
+            _manualSwappedSlots.Clear();
+            _lastSeenEquipped.Clear();
+            _lastSeenEquippedJob = jobId;
+            foreach (var s in liveSlots)
+                _lastSeenEquipped[s.SlotIndex] = (s.ItemId, s.GlamourId);
+            return;
+        }
+        foreach (var s in liveSlots)
+        {
+            if (_lastSeenEquipped.TryGetValue(s.SlotIndex, out var prev)
+                && (prev.ItemId != s.ItemId || prev.GlamourId != s.GlamourId))
+            {
+                _manualSwappedSlots.Add(s.SlotIndex);
+            }
+            _lastSeenEquipped[s.SlotIndex] = (s.ItemId, s.GlamourId);
         }
     }
 
@@ -1192,6 +1238,20 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
                     appearanceOnly: glamourerAppearanceOnly,
                     liveAppearance: forceLiveGlamourer || (_previewingGearsetId == null && !glamourerAppearanceOnly), // worn look: Glamourer's live face/hair
                     liveGear: !inspect && _previewingGearsetId == null && !glamourerAppearanceOnly); // and the gear changed by hand in Glamourer
+
+                // Keep slots the player swapped/glamoured while Gearlight stayed open on this job instead of
+                // overwriting them with Glamourer automation (switching jobs or closing/reopening re-applies automation).
+                if (!inspect && _previewingGearsetId == null && !glamourerAppearanceOnly && _manualSwappedSlots.Count > 0)
+                {
+                    foreach (var slot in slots)
+                    {
+                        if (!_manualSwappedSlots.Contains(slot.SlotIndex) || slot.SlotIndex < 0 || slot.SlotIndex >= itemIds.Length)
+                            continue;
+                        itemIds[slot.SlotIndex] = slot.ItemId == 0 ? 0u : (slot.GlamourId != 0 ? slot.GlamourId : slot.ItemId);
+                        stain0[slot.SlotIndex] = slot.ItemId == 0 ? (byte)0 : slot.Stain0Id;
+                        stain1[slot.SlotIndex] = slot.ItemId == 0 ? (byte)0 : slot.Stain1Id;
+                    }
+                }
             }
 
             // weapons tried on in the Try On drawer (they can't be swapped live, see _weaponTryOn)
@@ -3065,6 +3125,12 @@ public sealed unsafe class CharacterStageRenderer : IDisposable
     public void PreviewDye(int slot, uint displayItemId, byte stain0, byte stain1)
     {
         if (_charaView == null || !IsReady || slot < 0 || slot > 13 || displayItemId == 0) return;
+        if (slot < 2)
+        {
+            // Weapons can't be updated in-place on CharaView without disappearing: rebuild via _weaponTryOn.
+            TryOnStage(displayItemId, slot, stain0, stain1);
+            return;
+        }
         _charaView->SetItemSlotData((byte)slot, displayItemId % 1_000_000, stain0, stain1, 0, false);
     }
 

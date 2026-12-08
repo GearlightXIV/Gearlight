@@ -33,6 +33,7 @@ public sealed partial class ArmoryWindow
         if (mgr == null) return null;
         var origin = ImGui.GetMainViewport().Pos;
         var ignoreInspect = _config.UseGearlightInspect || _inspect != null;
+        var ignoreGlamour = _gearActions.IsCastingGlamour;
         ref var list = ref mgr->AtkUnitManager.FocusedUnitsList;
         var entries = list.Entries;
         for (var i = 0; i < list.Count && i < entries.Length; i++)
@@ -44,6 +45,7 @@ public sealed partial class ArmoryWindow
             var name = u->NameString;
             if (string.IsNullOrEmpty(name) || name.StartsWith('_')) continue;
             if (ignoreInspect && name.StartsWith("CharacterInspect", StringComparison.Ordinal)) continue;
+            if (ignoreGlamour && (name.StartsWith("MiragePrism", StringComparison.Ordinal) || name == "ContextMenu")) continue;
             var ignored = false;
             foreach (var p in PassThroughIgnored)
                 if (name.StartsWith(p, StringComparison.Ordinal)) { ignored = true; break; }
@@ -69,6 +71,7 @@ public sealed partial class ArmoryWindow
         "CharacterInspect" => Loc.T("Examinar"),
         "ContextMenu" or "AddonContextSub" => Loc.T("Menu"),
         "ColorantColoring" or "ColorantEquipment" => Loc.T("Tintura"),
+        _ when addon.StartsWith("MiragePrism", StringComparison.Ordinal) => Loc.T("Glamour"),
         _ => addon,
     };
 

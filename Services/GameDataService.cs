@@ -153,6 +153,18 @@ public sealed record SlotMeldCapabilities(
     int CurrentMateriaCount,
     bool CanMeldMore);
 
+public sealed record GlamourCandidate(
+    InventoryType Container,
+    int Slot,
+    uint ItemId,
+    string Name,
+    uint IconId,
+    uint ItemLevel,
+    byte Rarity,
+    string Location,
+    byte Stain0,
+    byte Stain1);
+
 public sealed record GlamourPlateSlotPreview(
     int SlotIdx,
     uint ItemId,
@@ -2001,6 +2013,12 @@ public sealed class GameDataService
         return _dyeMenuLabels;
     }
 
+    private List<string>? _castGlamourMenuLabels;
+
+    /// <summary>The item context menu's "Cast Glamour" label in the client language.</summary>
+    public IReadOnlyList<string> GetCastGlamourMenuLabels()
+        => _castGlamourMenuLabels ??= ["Cast Glamour", "武具投影", "Projizieren", "Projeter un mirage"];
+
     /// <summary>CharaView equipment slot (0..12) an item goes in, from its EquipSlotCategory; -1 if not wearable.</summary>
     public int GetEquipSlotIndex(uint itemId)
     {
@@ -2271,6 +2289,54 @@ public sealed class GameDataService
             }
         }
         return result.OrderByDescending(x => x.ItemLevel).ThenBy(x => x.Name).ToList();
+    }
+
+    /// <summary>Counts an item (e.g. Glamour Prism 21800) across the player's inventory bags.</summary>
+    public unsafe int CountInventoryItem(uint itemId)
+    {
+        var inv = InventoryManager.Instance();
+        if (inv == null || itemId == 0) return 0;
+        return inv->GetInventoryItemCount(itemId, false, false, false, 0)
+             + inv->GetInventoryItemCount(itemId, true, false, false, 0);
+    }
+
+    /// <summary>
+    /// Pieces in the player's Armoury Chest and Inventory that can be glamoured onto <paramref name="equipSlot"/>.
+    /// </summary>
+    public unsafe List<GlamourCandidate> GetGlamourCandidates(int equipSlot, uint classJobId, uint excludeItemId)
+    {
+        var result = new List<GlamourCandidate>();
+        var inv = InventoryManager.Instance();
+        if (inv == null) return result;
+        var sex = GetLocalSex();
+        var containers = new List<(InventoryType Type, string Label)>
+        {
+            (InventoryType.Inventory1, "Inventário"), (InventoryType.Inventory2, "Inventário"),
+            (InventoryType.Inventory3, "Inventário"), (InventoryType.Inventory4, "Inventário"),
+        };
+        if (ArmouryFor(equipSlot) is { } armoury) containers.Insert(0, (armoury, "Armoury Chest"));
+
+        foreach (var (type, label) in containers)
+        {
+            var c = inv->GetInventoryContainer(type);
+            if (c == null || !c->IsLoaded) continue;
+            for (var i = 0; i < c->Size; i++)
+            {
+                var it = c->GetInventorySlot(i);
+                if (it == null || it->ItemId == 0) continue;
+                var id = it->ItemId % 1_000_000;
+                if (id == excludeItemId) continue;
+                var target = GetEquipSlotIndex(id);
+                var fits = target == equipSlot || (equipSlot is 11 or 12 && target is 11 or 12);
+                if (!fits) continue;
+                var row = _items?.GetRowOrDefault(id);
+                if (row is not { } r || !FitsSex((byte)r.EquipRestriction.RowId, sex)) continue;
+                if (equipSlot <= 1 && classJobId > 0 && !IsItemEquippableByJob(id, classJobId)) continue;
+                result.Add(new GlamourCandidate(type, i, id, r.Name.ExtractText(), r.Icon, r.LevelItem.RowId, r.Rarity,
+                    Loc.T(label), it->GetStain(0), it->GetStain(1)));
+            }
+        }
+        return result.OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     /// <summary>

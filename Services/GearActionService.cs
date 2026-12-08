@@ -25,6 +25,15 @@ public sealed class GearActionService : IDisposable
         MeldMateria = 2,
         RetrieveMateria = 3,
         EquipRecommended = 4,
+        CastGlamour = 5,
+    }
+
+    private enum CastGlamourStep
+    {
+        OpenMenu = 0,
+        SelectGlamour = 1,
+        ConfirmExecute = 2,
+        WaitFinish = 3,
     }
 
     private enum ExtractStep
@@ -61,6 +70,16 @@ public sealed class GearActionService : IDisposable
     private ExtractStep _extractStep;
     private MeldStep _meldStep;
     private RetrieveStep _retrieveStep;
+    private CastGlamourStep _castGlamourStep;
+
+    private int _glamourTargetSlot = -1;
+    private uint _glamourTargetItemId;
+    private uint _glamourTargetIconId;
+    private string _glamourTargetName = string.Empty;
+    private int _glamourTryPhase;
+    private bool _glamourSawPrompt;
+    private (short X, short Y, bool Saved) _savedMiragePrismPos;
+    private (short X, short Y, bool Saved) _savedMirageExecPos;
 
     private readonly Queue<int> _extractQueue = new();
     private int _extractTargetSlot = -1;
@@ -149,6 +168,9 @@ public sealed class GearActionService : IDisposable
 
     /// <summary>Extracting materia right now (the stage shows a progress bar).</summary>
     public bool IsExtracting => _activeTask == TaskKind.ExtractMateria;
+
+    /// <summary>True while Gearlight is driving Cast Glamour headlessly offscreen.</summary>
+    public bool IsCastingGlamour => _activeTask == TaskKind.CastGlamour;
 
     /// <summary>Any materia action whose animation the stage copies (extract, meld — success or failure — and retrieve).</summary>
     public bool IsMateriaAnimating =>
@@ -270,6 +292,13 @@ public sealed class GearActionService : IDisposable
             _activeTask = TaskKind.None;
             BusyStatusText = string.Empty;
         }
+        else if (!yes && _activeTask == TaskKind.CastGlamour)
+        {
+            RestoreAndCloseAddon("MiragePrismExecute", ref _savedMirageExecPos);
+            RestoreAndCloseAddon("MiragePrism", ref _savedMiragePrismPos);
+            _activeTask = TaskKind.None;
+            BusyStatusText = string.Empty;
+        }
     }
     public string BusyStatusText { get; private set; } = string.Empty;
 
@@ -286,13 +315,27 @@ public sealed class GearActionService : IDisposable
         _toastGui = toastGui;
         _log = log;
         _lifecycle.RegisterListener(AddonEvent.PostSetup, PlateWindow, OnPlateWindowSetup);
+        _lifecycle.RegisterListener(AddonEvent.PostSetup, "MiragePrism", OnMirageWindowSetup);
+        _lifecycle.RegisterListener(AddonEvent.PostSetup, "MiragePrismExecute", OnMirageWindowSetup);
         _toastGui.ErrorToast += OnErrorToast;
+    }
+
+    private unsafe void OnMirageWindowSetup(AddonEvent type, AddonArgs args)
+    {
+        if (_activeTask != TaskKind.CastGlamour || args.Addon.Address == 0) return;
+        var addon = (AtkUnitBase*)args.Addon.Address;
+        if (args.AddonName == "MiragePrism")
+            HideAddonOffscreen(addon, ref _savedMiragePrismPos);
+        else
+            HideAddonOffscreen(addon, ref _savedMirageExecPos);
     }
 
     private void OnErrorToast(ref Dalamud.Game.Text.SeStringHandling.SeString message, ref bool isHandled)
     {
         if (_activeTask == TaskKind.MeldMateria)
             _log.Warning($"[Gearlight] Meld ErrorToast do jogo: '{message.TextValue}'");
+        else if (_activeTask == TaskKind.CastGlamour)
+            _log.Warning($"[Gearlight] CastGlamour ErrorToast do jogo: '{message.TextValue}'");
     }
 
     // ---------- filling the game's open Glamour Plate editor (Try On "build this look on a plate") ----------
@@ -684,6 +727,48 @@ public sealed class GearActionService : IDisposable
     public bool OpenDyeWindow(int equippedSlot, IEnumerable<string> dyeLabels)
         => equippedSlot is >= 0 and < 14 && OpenItemMenuEntry(InventoryType.EquippedItems, equippedSlot, dyeLabels, "tintura");
 
+    /// <summary>
+    /// Applies a real in-game Glamour (consuming 1 Glamour Prism) to an equipped slot headlessly by driving
+    /// MiragePrism and MiragePrismExecute offscreen so the vanilla windows never flash on screen.
+    /// </summary>
+    public unsafe bool CastGlamourHeadless(int equippedSlot, uint glamourItemId, uint glamourIconId, string glamourItemName, IEnumerable<string> glamourLabels)
+    {
+        if (equippedSlot is < 0 or >= 14 || glamourItemId == 0 || string.IsNullOrWhiteSpace(glamourItemName))
+            return false;
+        if (!CanActNow(out var reason))
+        {
+            OnActionCompleted?.Invoke(reason, false);
+            return false;
+        }
+        var inv = InventoryManager.Instance();
+        var cur = inv != null ? inv->GetInventorySlot(InventoryType.EquippedItems, equippedSlot) : null;
+        if (cur == null || cur->ItemId == 0)
+        {
+            OnActionCompleted?.Invoke(Loc.T("Nenhum item equipado neste slot."), false);
+            return false;
+        }
+
+        _glamourTargetSlot = equippedSlot;
+        _glamourTargetItemId = glamourItemId % 1_000_000;
+        _glamourTargetIconId = glamourIconId;
+        _glamourTargetName = glamourItemName.Trim();
+        _glamourTryPhase = 0;
+        _glamourSawPrompt = false;
+        _savedMiragePrismPos = default;
+        _savedMirageExecPos = default;
+
+        if (!OpenItemMenuEntry(InventoryType.EquippedItems, equippedSlot, glamourLabels, "glamour"))
+            return false;
+
+        _activeTask = TaskKind.CastGlamour;
+        _castGlamourStep = CastGlamourStep.OpenMenu;
+        _stepTimer = 0f;
+        _waitAfterAnim = 0f;
+        BusyStatusText = Loc.T("Aplicando glamour...");
+        _log.Information($"[Gearlight] CastGlamour: iniciando slot {equippedSlot} -> '{_glamourTargetName}' ({_glamourTargetItemId}).");
+        return true;
+    }
+
     private string _menuPurpose = string.Empty;
 
     /// <summary>
@@ -730,22 +815,26 @@ public sealed class GearActionService : IDisposable
         var menu = GetAddon("ContextMenu");
         if (menu == null || !menu->IsVisible || !menu->IsReady || menu->AtkValues == null) return;
 
-        // ContextMenu: entry labels are string AtkValues from index 7; selecting entry i = callback (0, i, 0, 0, 0).
+        // ContextMenu: entry labels are contiguous string AtkValues starting at the first string >= index 7 (index 8 in 7.x).
+        // Using the actual first string index (instead of hardcoded 7) avoids off-by-one shifts that hit the next entry.
+        var firstStrIdx = -1;
         for (var i = 7; i < menu->AtkValuesCount; i++)
         {
             var v = menu->AtkValues[i];
             if (v.Type is not (AtkValueType.String or AtkValueType.ManagedString or AtkValueType.ConstString)) continue;
+            if (firstStrIdx < 0) firstStrIdx = i;
             var text = v.String.ToString()?.Trim();
             if (string.IsNullOrEmpty(text) || !_dyeLabels.Contains(text)) continue;
 
+            var entryIdx = i - firstStrIdx;
             var values = stackalloc AtkValue[5];
             values[0] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
-            values[1] = new AtkValue { Type = AtkValueType.Int, Int = i - 7 };
+            values[1] = new AtkValue { Type = AtkValueType.Int, Int = entryIdx };
             values[2] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
             values[3] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
             values[4] = new AtkValue { Type = AtkValueType.Int, Int = 0 };
             menu->FireCallback(5, values, true);
-            _log.Information($"[Gearlight] Menu do item ({_menuPurpose}): entrada '{text}' ({i - 7}) acionada.");
+            _log.Information($"[Gearlight] Menu do item ({_menuPurpose}): entrada '{text}' (idx={entryIdx}, atk={i}) acionada.");
             _dyeMenuWait = 0f;
             return;
         }
@@ -790,7 +879,231 @@ public sealed class GearActionService : IDisposable
             case TaskKind.EquipRecommended:
                 TickEquipRecommended();
                 break;
+            case TaskKind.CastGlamour:
+                TickCastGlamour(dt);
+                break;
         }
+    }
+
+    private unsafe void TickCastGlamour(float dt)
+    {
+        var mp = GetAddon("MiragePrism");
+        if (mp != null) HideAddonOffscreen(mp, ref _savedMiragePrismPos);
+        var ex = GetAddon("MiragePrismExecute");
+        if (ex != null) HideAddonOffscreen(ex, ref _savedMirageExecPos);
+        var itemTip = GetAddon("ItemDetail");
+        if (itemTip != null && itemTip->IsVisible) itemTip->IsVisible = false;
+
+        var timeout = _castGlamourStep == CastGlamourStep.WaitFinish ? 6.0f : 3.5f;
+        if (_stepTimer > timeout && !(_castGlamourStep == CastGlamourStep.WaitFinish && IsGamePromptVisible()))
+        {
+            AbortTask(Loc.T("Tempo limite atingido ao aplicar glamour."));
+            return;
+        }
+
+        switch (_castGlamourStep)
+        {
+            case CastGlamourStep.OpenMenu:
+                if (mp == null || !mp->IsReady || mp->AtkValues == null || mp->AtkValuesCount <= 2314) return;
+                _castGlamourStep = CastGlamourStep.SelectGlamour;
+                _glamourTryPhase = 0;
+                _stepTimer = 0f;
+                break;
+
+            case CastGlamourStep.SelectGlamour:
+            {
+                if (ex != null && ex->IsReady)
+                {
+                    _castGlamourStep = CastGlamourStep.ConfirmExecute;
+                    _stepTimer = 0f;
+                    return;
+                }
+                if (mp == null || !mp->IsReady || mp->AtkValues == null || _stepTimer < 0.06f) return;
+
+                var idx = FindMiragePrismGlamourIndex(mp, _glamourTargetName, out var matchedAtk);
+                if (idx < 1)
+                {
+                    if (_stepTimer < 0.5f) return;
+                    _log.Warning($"[Gearlight] CastGlamour: '{_glamourTargetName}' não encontrado na lista de MiragePrism.");
+                    AbortTask(Loc.T("Peça não encontrada na lista de Glamour do jogo."));
+                    return;
+                }
+
+                if (_glamourTryPhase == 0)
+                {
+                    _glamourTryPhase = 1;
+                    var rightList = FindMiragePrismRightList(mp, out var listNodeId, out var listLen);
+                    if (rightList != null && idx < listLen)
+                    {
+                        rightList->SelectItem(idx);
+                        rightList->DispatchItemEvent(idx, AtkEventType.ListItemClick);
+                        _log.Information($"[Gearlight] CastGlamour: DispatchItemEvent(ListItemClick, idx={idx}) na lista direita (node={listNodeId}, len={listLen}, atk={matchedAtk}).");
+                    }
+                    else
+                    {
+                        _log.Warning($"[Gearlight] CastGlamour: lista direita não encontrada ou idx={idx} >= len={listLen} (node={listNodeId}).");
+                    }
+                }
+                else if (_glamourTryPhase == 1 && _stepTimer > 0.40f)
+                {
+                    _glamourTryPhase = 2;
+                    var rightList = FindMiragePrismRightList(mp, out var listNodeId, out var listLen);
+                    if (rightList != null && idx < listLen)
+                    {
+                        rightList->DispatchItemEvent(idx, AtkEventType.ListItemDoubleClick);
+                        _log.Information($"[Gearlight] CastGlamour: fallback DispatchItemEvent(ListItemDoubleClick, idx={idx}) (node={listNodeId}).");
+                    }
+                }
+                else if (_glamourTryPhase == 2 && _stepTimer > 0.80f)
+                {
+                    _glamourTryPhase = 3;
+                    var rightList = FindMiragePrismRightList(mp, out var listNodeId, out var listLen);
+                    if (rightList != null && idx < listLen && rightList->ItemRendererList != null)
+                    {
+                        var renderer = rightList->ItemRendererList[idx].AtkComponentListItemRenderer;
+                        if (renderer != null && ClickAddonButton(mp, &renderer->AtkComponentButton, out var evtParam))
+                            _log.Information($"[Gearlight] CastGlamour: fallback ClickAddonButton(idx={idx}, node={listNodeId}, param={evtParam}).");
+                    }
+                }
+                break;
+            }
+
+            case CastGlamourStep.ConfirmExecute:
+            {
+                if (ex == null || !ex->IsReady || ex->AtkValues == null || ex->AtkValuesCount <= 6) return;
+                var v6 = ex->AtkValues[6];
+                var execVal = v6.Type == AtkValueType.UInt ? v6.UInt
+                    : v6.Type == AtkValueType.Int ? (uint)v6.Int
+                    : 0u;
+                // AtkValues[6] holds the glamour item's IconId in MiragePrismExecute.
+                if (execVal != _glamourTargetIconId && execVal % 1_000_000 != _glamourTargetItemId)
+                {
+                    _log.Warning($"[Gearlight] CastGlamour: MiragePrismExecute mostra valor {execVal}, esperado icon={_glamourTargetIconId}/item={_glamourTargetItemId} — abortando por segurança.");
+                    AbortTask(Loc.T("Não foi possível confirmar a peça escolhida no Glamour."));
+                    return;
+                }
+                if (ex->AtkValuesCount > 21 && ex->AtkValues[21].Type == AtkValueType.Int && ex->AtkValues[21].Int == 0)
+                {
+                    _log.Warning($"[Gearlight] CastGlamour: MiragePrismExecute indicou canCast=0 para {_glamourTargetItemId}.");
+                    AbortTask(Loc.T("Não foi possível aplicar o glamour (verifique nível, classe ou Glamour Prism)."));
+                    return;
+                }
+
+                FireSingleInt(ex, 0, true);
+                _log.Information($"[Gearlight] CastGlamour: confirmado MiragePrismExecute (icon={execVal}, item={_glamourTargetItemId}) via cb(0).");
+                _castGlamourStep = CastGlamourStep.WaitFinish;
+                _stepTimer = 0f;
+                _waitAfterAnim = 0f;
+                break;
+            }
+
+            case CastGlamourStep.WaitFinish:
+            {
+                if (IsGamePromptVisible())
+                {
+                    _glamourSawPrompt = true;
+                    _stepTimer = 0f;
+                    _waitAfterAnim = 0f;
+                    return;
+                }
+                _waitAfterAnim += dt;
+                var inv = InventoryManager.Instance();
+                var cur = inv != null ? inv->GetInventorySlot(InventoryType.EquippedItems, _glamourTargetSlot) : null;
+                var curGlam = cur != null ? cur->GlamourId % 1_000_000 : 0u;
+                var applied = curGlam == _glamourTargetItemId;
+
+                if (_glamourSawPrompt && !applied && _waitAfterAnim >= 0.35f && (ex == null || !ex->IsVisible))
+                {
+                    _log.Information($"[Gearlight] CastGlamour: cancelado na confirmação do jogo (slot {_glamourTargetSlot}).");
+                    RestoreAndCloseAddon("MiragePrismExecute", ref _savedMirageExecPos);
+                    RestoreAndCloseAddon("MiragePrism", ref _savedMiragePrismPos);
+                    _activeTask = TaskKind.None;
+                    BusyStatusText = string.Empty;
+                    return;
+                }
+
+                if (!applied && _waitAfterAnim < 4.5f) return;
+
+                RestoreAndCloseAddon("MiragePrismExecute", ref _savedMirageExecPos);
+                RestoreAndCloseAddon("MiragePrism", ref _savedMiragePrismPos);
+                _activeTask = TaskKind.None;
+                BusyStatusText = string.Empty;
+
+                if (applied)
+                {
+                    _log.Information($"[Gearlight] CastGlamour: sucesso no slot {_glamourTargetSlot} -> '{_glamourTargetName}' ({_glamourTargetItemId}) em {_waitAfterAnim:F2} s.");
+                    ScheduleDelayedRefresh(0.35f, reload3D: true, Loc.T("Glamour aplicado: {0}.", _glamourTargetName));
+                }
+                else
+                {
+                    _log.Warning($"[Gearlight] CastGlamour: sem alteração no slot {_glamourTargetSlot} após {_waitAfterAnim:F2} s (glam={curGlam}, esperado={_glamourTargetItemId}).");
+                    OnActionCompleted?.Invoke(Loc.T("Não foi possível aplicar o glamour (verifique nível, classe ou Glamour Prism)."), false);
+                }
+                break;
+            }
+        }
+    }
+
+    private static unsafe AtkComponentList* FindMiragePrismRightList(AtkUnitBase* mp, out uint nodeId, out int listLen)
+    {
+        nodeId = 0;
+        listLen = 0;
+        if (mp == null || mp->UldManager.NodeList == null) return null;
+        AtkComponentList* best = null;
+        var bestX = float.MinValue;
+        for (var i = 0; i < mp->UldManager.NodeListCount; i++)
+        {
+            var node = mp->UldManager.NodeList[i];
+            if (node == null) continue;
+            var compNode = node->GetAsAtkComponentNode();
+            if (compNode == null || compNode->Component == null) continue;
+            if (compNode->Component->GetComponentType() != ComponentType.List) continue;
+            var list = (AtkComponentList*)compNode->Component;
+            // MiragePrism has two item lists: left (equipped/source) and right (glamour candidates). Pick the rightmost list.
+            if (node->X > bestX)
+            {
+                bestX = node->X;
+                best = list;
+                nodeId = node->NodeId;
+                listLen = list->ListLength;
+            }
+        }
+        return best;
+    }
+
+    private static unsafe int FindMiragePrismGlamourIndex(AtkUnitBase* mp, string targetName, out int matchedAtk)
+    {
+        matchedAtk = -1;
+        if (mp == null || mp->AtkValues == null) return -1;
+        const int baseIdx = 2313; // 2313 is 'Remove' (list index 0), 2314+ are glamour items (list index 1+)
+        var limit = Math.Min((int)mp->AtkValuesCount, 4000);
+        var partialIdx = -1;
+        var partialAtk = -1;
+        for (var k = baseIdx + 1; k < limit; k++)
+        {
+            var v = mp->AtkValues[k];
+            if (v.Type is not (AtkValueType.String or AtkValueType.ManagedString or AtkValueType.ConstString)) continue;
+            var rawPtr = (nint)v.String.Value;
+            if (rawPtr == 0) continue;
+            var text = Dalamud.Memory.MemoryHelper.ReadSeStringNullTerminated(rawPtr).TextValue.Trim();
+            if (string.IsNullOrEmpty(text)) continue;
+            if (string.Equals(text, targetName, StringComparison.OrdinalIgnoreCase))
+            {
+                matchedAtk = k;
+                return k - baseIdx;
+            }
+            if (partialIdx < 0 && text.Contains(targetName, StringComparison.OrdinalIgnoreCase))
+            {
+                partialIdx = k - baseIdx;
+                partialAtk = k;
+            }
+        }
+        if (partialIdx >= 1)
+        {
+            matchedAtk = partialAtk;
+            return partialIdx;
+        }
+        return -1;
     }
 
     // ==================== STATE MACHINES ====================
@@ -1630,9 +1943,10 @@ public sealed class GearActionService : IDisposable
         {
             TaskKind.MeldMateria => _meldStep.ToString(),
             TaskKind.RetrieveMateria => _retrieveStep.ToString(),
+            TaskKind.CastGlamour => _castGlamourStep.ToString(),
             _ => _extractStep.ToString(),
         };
-        _log.Warning($"[Gearlight] Ação de matéria interrompida ({_activeTask}, passo {stepName}): {message}");
+        _log.Warning($"[Gearlight] Ação interrompida ({_activeTask}, passo {stepName}): {message}");
         RestoreAndCloseAddon("MaterializeDialog", ref _savedMaterializeDlgPos);
         RestoreAndCloseAddon("Materialize", ref _savedMaterializePos);
         if (_activeTask == TaskKind.ExtractMateria) HideMaterializeAgent();
@@ -1640,6 +1954,8 @@ public sealed class GearActionService : IDisposable
         RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
         if (_activeTask == TaskKind.MeldMateria) HideMateriaAttachAgent();
         RestoreAndCloseAddon("MateriaRetrieveDialog", ref _savedRetrieveDlgPos);
+        RestoreAndCloseAddon("MiragePrismExecute", ref _savedMirageExecPos);
+        RestoreAndCloseAddon("MiragePrism", ref _savedMiragePrismPos);
 
         _extractQueue.Clear();
         _activeTask = TaskKind.None;
@@ -1771,6 +2087,8 @@ public sealed class GearActionService : IDisposable
             RestoreAndCloseAddon("MateriaAttach", ref _savedMeldPos);
             HideMateriaAttachAgent();
             RestoreAndCloseAddon("MateriaRetrieveDialog", ref _savedRetrieveDlgPos);
+            RestoreAndCloseAddon("MiragePrismExecute", ref _savedMirageExecPos);
+            RestoreAndCloseAddon("MiragePrism", ref _savedMiragePrismPos);
             _activeTask = TaskKind.None;
             BusyStatusText = string.Empty;
         }
@@ -1791,6 +2109,8 @@ public sealed class GearActionService : IDisposable
     public void Dispose()
     {
         _lifecycle.UnregisterListener(AddonEvent.PostSetup, PlateWindow, OnPlateWindowSetup);
+        _lifecycle.UnregisterListener(AddonEvent.PostSetup, "MiragePrism", OnMirageWindowSetup);
+        _lifecycle.UnregisterListener(AddonEvent.PostSetup, "MiragePrismExecute", OnMirageWindowSetup);
         _toastGui.ErrorToast -= OnErrorToast;
         CleanupAllPendingUi();
     }
